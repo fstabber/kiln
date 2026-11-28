@@ -136,8 +136,8 @@ impl Workspace {
     /// A veil over the window while files from another app hover over it.
     /// Dropping them anywhere attaches them to the open thread's draft.
     pub(super) fn render_file_drop(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        // Kiln starts no drags of its own, so any drag is a file drag from outside.
-        if !cx.has_active_drag() {
+        // Kiln's only drag of its own moves a thread; any other is files from outside.
+        if !cx.has_active_drag() || self.thread_drag.upgrade().is_some() {
             return None;
         }
         let id = self.selected.filter(|&id| self.store.thread(id).is_some())?;

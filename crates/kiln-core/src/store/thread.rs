@@ -68,6 +68,9 @@ pub struct Thread {
     /// been seen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// Place among the pinned threads, lowest first; `None` when not pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<u32>,
 }
 
 fn is_project_checkout(checkout: &Checkout) -> bool {
@@ -96,6 +99,7 @@ impl Thread {
             handoff: false,
             queue: vec![],
             unread: false,
+            pin: None,
         }
     }
 

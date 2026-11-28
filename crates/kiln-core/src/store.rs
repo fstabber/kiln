@@ -33,6 +33,9 @@ pub struct Store {
     /// Whether the sidebar hides settled threads.
     #[serde(default)]
     pub settled_collapsed: bool,
+    /// Whether the sidebar hides pinned threads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned_collapsed: bool,
     /// The last choices made in the composer, independent of thread history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_agent: Option<Agent>,
@@ -296,23 +299,62 @@ impl Store {
     }
 
     pub fn has_settled_threads(&self) -> bool {
-        self.threads().any(|t| t.settled)
+        self.threads().any(|t| t.settled && t.pin.is_none())
     }
 
-    /// The active or the settled threads, latest activity
+    /// The unpinned active or settled threads, latest activity
     /// first and newer threads first among equals.
     pub fn thread_ids(&self, settled: bool) -> Vec<u64> {
         let mut threads: Vec<&Thread> = self
             .threads()
-            .filter(|t| t.settled == settled)
+            .filter(|t| t.pin.is_none() && t.settled == settled)
             .collect();
         threads.sort_unstable_by_key(|t| std::cmp::Reverse((t.updated_at, t.id)));
         threads.into_iter().map(|t| t.id).collect()
     }
 
-    /// The thread at the top of the list: active ones come before settled ones.
+    /// The pinned threads, in the order the user placed them.
+    pub fn pinned_ids(&self) -> Vec<u64> {
+        let mut threads: Vec<(u32, u64)> = self
+            .threads()
+            .filter_map(|t| Some((t.pin?, t.id)))
+            .collect();
+        threads.sort_unstable();
+        threads.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Pin thread `id` in the place of the pinned thread `at`, which moves
+    /// aside, or last when `at` is `None` or not pinned. A pinned thread moves
+    /// to that place.
+    pub fn pin(&mut self, id: u64, at: Option<u64>) -> bool {
+        if self.thread(id).is_none() {
+            return false;
+        }
+        let mut order = self.pinned_ids();
+        let place = at.and_then(|at| order.iter().position(|&other| other == at));
+        order.retain(|&other| other != id);
+        order.insert(place.unwrap_or(order.len()).min(order.len()), id);
+        for (place, id) in (0..).zip(order) {
+            if let Some(thread) = self.thread_mut(id) {
+                thread.pin = Some(place);
+            }
+        }
+        true
+    }
+
+    pub fn unpin(&mut self, id: u64) -> bool {
+        let Some(thread) = self.thread_mut(id) else { return false };
+        thread.pin = None;
+        true
+    }
+
+    /// The thread at the top of the list: pinned ones come first, then
+    /// active ones, then settled ones.
     pub fn first_thread_id(&self) -> Option<u64> {
-        self.thread_ids(false).first().or(self.thread_ids(true).first()).copied()
+        self.pinned_ids().first()
+            .or(self.thread_ids(false).first())
+            .or(self.thread_ids(true).first())
+            .copied()
     }
 
     /// Test fixture: one project with two threads.
@@ -687,6 +729,39 @@ mod tests {
             assert!(s.thread_mut(id).unwrap().settle());
         }
         assert_eq!(s.first_thread_id(), Some(first));
+    }
+
+    #[test]
+    fn pinned_threads_keep_their_place_apart_from_the_others() {
+        let mut s = Store::sample();
+        let (a, b) = (s.projects[0].threads[0].id, s.projects[0].threads[1].id);
+        let c = s.add_projectless_thread(Agent::Claude, 0);
+        assert!(s.pin(b, None) && s.pin(c, None));
+        assert_eq!(s.pinned_ids(), [b, c]);
+        assert_eq!(s.thread_ids(false), [a]);
+        assert_eq!(s.first_thread_id(), Some(b));
+
+        // A thread dropped on a pinned one takes its place, from either side.
+        assert!(s.pin(c, Some(b)));
+        assert_eq!(s.pinned_ids(), [c, b]);
+        assert!(s.pin(c, Some(b)));
+        assert_eq!(s.pinned_ids(), [b, c]);
+        assert!(s.pin(c, Some(c)));
+        assert_eq!(s.pinned_ids(), [b, c]);
+        assert!(s.pin(a, Some(c)));
+        assert_eq!(s.pinned_ids(), [b, a, c]);
+        assert!(s.pin(b, Some(404)));
+        assert_eq!(s.pinned_ids(), [a, c, b]);
+        assert!(s.pin(b, Some(a)));
+        assert_eq!(s.pinned_ids(), [b, a, c]);
+
+        // A pinned settled thread stays pinned and out of the settled group.
+        assert!(s.thread_mut(a).unwrap().settle());
+        assert!(!s.has_settled_threads());
+        assert!(s.unpin(a));
+        assert_eq!(s.thread_ids(true), [a]);
+        assert_eq!(s.pinned_ids(), [b, c]);
+        assert!(!s.pin(404, None));
     }
 
     #[test]

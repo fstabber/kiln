@@ -17,8 +17,8 @@ use crate::{assets, file_reference, media, visualization};
 use gpui::{
     anchored, deferred, div, img, list, point, prelude::*, px, rgb, svg, AnchoredPositionMode,
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, MouseButton, PathPromptOptions, Pixels, Render, RenderImage, ScrollHandle,
-    SharedString, Task, Window,
+    ListState, MouseButton, PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollHandle,
+    SharedString, Task, WeakEntity, Window,
 };
 use kiln_agent::{
     claude, codex, process::Process, project, worktree, AgentEvent, ApprovalId, ApprovalRequest,
@@ -144,6 +144,10 @@ pub struct Workspace {
     shell_highlights: HashMap<usize, Option<Vec<shell::Span>>>,
     /// The dropdown menu that is open, if any.
     pub(crate) menu: Option<Menu>,
+    /// Where the open thread context menu was asked for, in window coordinates.
+    pub(crate) menu_at: Point<Pixels>,
+    /// The preview of a thread being dragged; gone once the drag ends.
+    pub(crate) thread_drag: WeakEntity<sidebar::ThreadDrag>,
     model_scroll: ScrollHandle,
     model_scroll_grab: Rc<Cell<Option<Pixels>>>,
     /// The open project menu reports that the picked file is no icon.
@@ -177,6 +181,8 @@ pub(crate) enum Menu {
     Permissions,
     Project,
     Checkout,
+    /// A sidebar thread's context menu.
+    Thread { id: u64 },
 }
 
 impl Workspace {
@@ -284,6 +290,8 @@ impl Workspace {
             parsed: HashMap::new(),
             shell_highlights: HashMap::new(),
             menu: None,
+            menu_at: Point::default(),
+            thread_drag: WeakEntity::new_invalid(),
             model_scroll: ScrollHandle::new(),
             model_scroll_grab: Rc::default(),
             icon_rejected: false,
@@ -1428,6 +1436,10 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
             }));
         deferred(
             anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.)))
@@ -1436,7 +1448,7 @@ impl Workspace {
         .with_priority(1)
     }
 
-    fn menu_surface(&self, id: &'static str) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn menu_surface(&self, id: &'static str) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         div().id(id).flex().flex_col().p_1().rounded(px(10.)).bg(theme.card)
             .border_1().border_color(theme.border).shadow_lg().occlude()

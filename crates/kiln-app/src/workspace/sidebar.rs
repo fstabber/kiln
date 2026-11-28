@@ -1,13 +1,13 @@
-//! The sidebar: all threads in one list, active ones as cards
-//! above the settled ones.
+//! The sidebar: all threads in one list, pinned ones first, then active
+//! ones as cards above the settled ones.
 use crate::assets::{self, Icon};
 use crate::theme::Theme;
 use crate::tooltip::tip;
 use crate::workspace::{agent_icon, Menu, Workspace, TOOLBAR};
 use gpui::{
-    anchored, deferred, div, img, list, prelude::*, px, rgb, Anchor, Animation, AnimationExt,
-    Context, Div, ElementId, Focusable, FontWeight, IntoElement, ListOffset,
-    SharedString, Stateful, Window,
+    anchored, deferred, div, img, list, prelude::*, px, rgb, Anchor, AnchoredPositionMode,
+    Animation, AnimationExt, Context, Div, ElementId, Focusable, FontWeight, IntoElement,
+    ListOffset, MouseButton, MouseDownEvent, Render, SharedString, Stateful, Window,
 };
 use kiln_core::{Checkout, Project, Status, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,27 +16,66 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const ROW: &str = "thread-row";
 pub(crate) const NO_PROJECT: &str = "No project";
 
+/// A part of the sidebar's list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Pinned,
+    Active,
+    Settled,
+}
+
 /// One entry of the virtualized list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Row {
-    /// The title above the active or the settled threads.
-    Header { settled: bool },
-    /// `settled` is part of the row so that moving between groups remeasures it.
-    Thread { id: u64, settled: bool },
+    /// The title above a group.
+    Header { group: Group },
+    /// `group` and `settled` are part of the row so that a change of either,
+    /// which changes its layout, remeasures it.
+    Thread { id: u64, group: Group, settled: bool },
+}
+
+/// What a dragged thread row carries: the thread's id.
+#[derive(Clone, Copy)]
+pub(crate) struct DraggedThread(u64);
+
+/// The title that follows the pointer while a thread is dragged.
+pub(crate) struct ThreadDrag {
+    title: SharedString,
+    theme: Theme,
+}
+
+impl Render for ThreadDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div().max_w(px(220.)).px_2().py_1().rounded(px(8.)).bg(theme.card)
+            .border_1().border_color(theme.border).shadow_lg()
+            .text_sm().text_color(theme.text).truncate()
+            .child(self.title.clone())
+    }
 }
 
 impl Workspace {
     /// Rebuild the list after threads or their visibility change.
     pub(crate) fn sync_rows(&mut self) {
         let mut rows = Vec::new();
-        for settled in [false, true] {
+        let is_settled = |id| self.store.thread(id).is_some_and(|t| t.settled);
+        let pinned = self.store.pinned_ids();
+        if !pinned.is_empty() {
+            rows.push(Row::Header { group: Group::Pinned });
+            if !self.store.pinned_collapsed {
+                rows.extend(pinned.into_iter().map(|id| {
+                    Row::Thread { id, group: Group::Pinned, settled: is_settled(id) }
+                }));
+            }
+        }
+        for (group, settled) in [(Group::Active, false), (Group::Settled, true)] {
             if settled && self.store.settled_collapsed {
                 continue;
             }
             let ids = self.store.thread_ids(settled);
             if !ids.is_empty() {
-                rows.push(Row::Header { settled });
-                rows.extend(ids.into_iter().map(|id| Row::Thread { id, settled }));
+                rows.push(Row::Header { group });
+                rows.extend(ids.into_iter().map(|id| Row::Thread { id, group, settled }));
             }
         }
         // Replace only what changed, so the list keeps its scroll position.
@@ -65,8 +104,11 @@ impl Workspace {
         let threads = list(self.thread_list.clone(), move |ix, _, cx| {
             this.update(cx, |this, cx| this.thread_row(ix, cx))
         })
-        .flex_1()
-        .min_h_0();
+        .size_full();
+        // Pinned rows take a dropped thread first; anywhere else in the list unpins it.
+        let threads = div().id("thread-list").flex_1().min_h_0().child(threads)
+            .on_drop(cx.listener(|this, &DraggedThread(id), _, cx| this.unpin(id, cx)));
+        let drop_to_pin = self.thread_drag.upgrade().is_some() && self.store.pinned_ids().is_empty();
         let footer_button = |id| div().id(id).flex().flex_shrink_0().items_center().gap_2()
             .px_2().h(px(30.)).rounded_md().text_sm().text_color(theme.muted)
             .cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text));
@@ -81,27 +123,129 @@ impl Workspace {
         div().flex().flex_col().flex_shrink_0().gap_2().w(px(260.)).h_full().pt(px(top))
             .bg(theme.sidebar).border_r_1().border_color(theme.border)
             .child(brand)
+            .when(drop_to_pin, |d| d.child(self.pin_drop_zone(cx)))
             .child(threads)
             .when(show_settled_disclosure, |d| {
                 d.child(div().flex_shrink_0().mx_2p5().child(self.settled_disclosure(cx)))
             })
             .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().child(add).child(settings))
+            .children(self.thread_menu(window, cx))
     }
 
-    fn settled_disclosure(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Where a dragged thread can be dropped to pin it while none is pinned.
+    fn pin_drop_zone(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
-        let (chevron, hint) = if self.store.settled_collapsed {
-            (Icon::ChevronRight, "Expand settled threads")
+        div().id("pin-drop-zone").flex().flex_shrink_0().items_center().justify_center().gap_1p5()
+            .mx_2p5().h(px(36.)).rounded(px(8.)).border_1().border_dashed()
+            .border_color(theme.border).text_xs().text_color(theme.muted)
+            .drag_over::<DraggedThread>(move |s, _, _, _| {
+                s.border_color(theme.accent).text_color(theme.text).bg(theme.hover)
+            })
+            .on_drop(cx.listener(|this, &DraggedThread(id), _, cx| this.pin(id, None, cx)))
+            .child(assets::icon(Icon::Pin, 12.))
+            .child("Drop here to pin")
+    }
+
+    /// The menu a right click on a thread opens, at the pointer.
+    fn thread_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let Some(Menu::Thread { id }) = self.menu else { return None };
+        let thread = self.store.thread(id)?;
+        let item = |key, label: &'static str| self.menu_item(format!("{key}-{id}"), None, label, None, false);
+        let pinned = thread.pin.is_some();
+        let mut menu = self.menu_surface("thread-menu").w(px(180.))
+            .child(item("thread-pin", if pinned { "Unpin" } else { "Pin" }).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    if pinned { this.unpin(id, cx) } else { this.pin(id, None, cx) }
+                }),
+            ));
+        let unread = thread.unread;
+        menu = menu.child(
+            item("thread-unread", if unread { "Mark as read" } else { "Mark as unread" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.set_unread(id, !unread, cx);
+                })),
+        );
+        let settled = thread.settled;
+        if settled || thread.can_settle() {
+            menu = menu.child(item("thread-settle", if settled { "Unsettle" } else { "Settle" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.set_settled(id, !settled, cx);
+                })));
+        }
+        if thread.status != Status::Running {
+            menu = menu.child(item("thread-delete", "Delete thread")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.delete_thread(id, cx);
+                })));
+        }
+        Some(div().child(self.backdrop(window, cx)).child(
+            deferred(
+                anchored().position_mode(AnchoredPositionMode::Window).position(self.menu_at)
+                    .snap_to_window().child(menu),
+            )
+            .with_priority(2),
+        ))
+    }
+
+    pub(crate) fn pin(&mut self, id: u64, at: Option<u64>, cx: &mut Context<Self>) {
+        if self.store.pin(id, at) {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn unpin(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.store.thread(id).is_some_and(|t| t.pin.is_some()) && self.store.unpin(id) {
+            self.save();
+            cx.notify();
+        }
+    }
+
+    fn set_unread(&mut self, id: u64, unread: bool, cx: &mut Context<Self>) {
+        let Some(thread) = self.store.thread_mut(id) else { return };
+        thread.unread = unread;
+        self.save();
+        cx.notify();
+    }
+
+    /// The title of a group that can be folded away, with its chevron.
+    fn disclosure(&self, id: &'static str, label: &'static str, collapsed: bool) -> Stateful<Div> {
+        let theme = self.theme;
+        let (chevron, hint) = if collapsed {
+            (Icon::ChevronRight, "Expand")
         } else {
-            (Icon::ChevronDown, "Collapse settled threads")
+            (Icon::ChevronDown, "Collapse")
         };
-        div().id("toggle-settled").flex().items_center().justify_between()
-            .px_2().h(px(26.)).text_xs().font_weight(FontWeight::SEMIBOLD)
+        div().id(id).flex().items_center().justify_between()
+            .px_2().h(px(26.)).rounded_md().text_xs().font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.muted).cursor_pointer()
             .hover(|h| h.text_color(theme.text))
             .tooltip(tip(hint, theme))
-            .child("Settled")
+            .child(label)
             .child(assets::icon(chevron, 12.))
+    }
+
+    /// The pinned group's title, which folds the group and takes dropped
+    /// threads as the first pin.
+    fn pinned_disclosure(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
+        let first = self.store.pinned_ids().first().copied();
+        self.disclosure("toggle-pinned", "Pinned", self.store.pinned_collapsed)
+            .drag_over::<DraggedThread>(move |s, _, _, _| s.bg(theme.hover).text_color(theme.text))
+            .on_drop(cx.listener(move |this, &DraggedThread(id), _, cx| this.pin(id, first, cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.pinned_collapsed = !this.store.pinned_collapsed;
+                this.save();
+                cx.notify();
+            }))
+    }
+
+    fn settled_disclosure(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.disclosure("toggle-settled", "Settled", self.store.settled_collapsed)
             .on_click(cx.listener(|this, _, _, cx| {
                 let settled_start = this.rows.len();
                 this.store.settled_collapsed = !this.store.settled_collapsed;
@@ -179,12 +323,12 @@ impl Workspace {
 
     fn thread_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = match self.rows.get(ix) {
-            Some(&Row::Header { settled }) => {
-                let heading = if settled {
-                    self.settled_disclosure(cx).into_any_element()
-                } else {
-                    div().px_2().text_xs().font_weight(FontWeight::SEMIBOLD)
-                        .text_color(self.theme.muted).child("Active").into_any_element()
+            Some(&Row::Header { group }) => {
+                let heading = match group {
+                    Group::Pinned => self.pinned_disclosure(cx).into_any_element(),
+                    Group::Settled => self.settled_disclosure(cx).into_any_element(),
+                    Group::Active => div().px_2().text_xs().font_weight(FontWeight::SEMIBOLD)
+                        .text_color(self.theme.muted).child("Active").into_any_element(),
                 };
                 return div().px_2p5().when(ix > 0, |d| d.pt_3()).pb_1()
                     .child(heading)
@@ -193,6 +337,7 @@ impl Workspace {
             Some(&Row::Thread { id, .. }) => self.store.thread(id),
             None => None,
         };
+        let pinned = matches!(self.rows.get(ix), Some(Row::Thread { group: Group::Pinned, .. }));
         let Some(thread) = row else {
             return div().into_any_element();
         };
@@ -201,15 +346,43 @@ impl Workspace {
         let mark = project.map_or_else(|| assets::icon(Icon::MessageSquare, 16.), |p| self.project_mark(p));
         let theme = self.theme;
         let active = self.selected == Some(id);
+        let workspace = cx.weak_entity();
         let base = div().id(("thread", id)).group(ROW).rounded(px(8.)).px_2().cursor_pointer()
             .when(active, |d| d.bg(theme.selected))
             .when(!active, |d| d.hover(|h| h.bg(theme.hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select(Some(id), cx);
                 window.focus(&this.input.focus_handle(cx), cx);
-            }));
+            }))
+            // A right click, or a two-finger click or Control-click on macOS.
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.menu = Some(Menu::Thread { id });
+                this.menu_at = event.position;
+                cx.notify();
+            }))
+            .on_drag(DraggedThread(id), move |_, _, _, cx| {
+                let preview = |this: &mut Self, cx: &mut Context<Self>| {
+                    let title = this.store.thread(id).map_or_else(SharedString::default, |t| t.title.clone().into());
+                    let preview = cx.new(|_| ThreadDrag { title, theme: this.theme });
+                    this.thread_drag = preview.downgrade();
+                    this.menu = None;
+                    preview
+                };
+                workspace.update(cx, preview).unwrap_or_else(|_| {
+                    cx.new(|_| ThreadDrag { title: SharedString::default(), theme })
+                })
+            })
+            .when(pinned, |d| {
+                d.drag_over::<DraggedThread>(move |s, _, _, _| s.bg(theme.hover))
+                    .on_drop(cx.listener(move |this, &DraggedThread(dragged), _, cx| {
+                        this.pin(dragged, Some(id), cx);
+                    }))
+            });
         let age = age(thread.updated_at, now());
-        let status = |color| div().flex().items_center().gap_1().text_xs().text_color(color);
+        // Marked unread by hand, or a turn ended unseen without the "Done" label.
+        let dot = thread.unread && (thread.settled || thread.status != Status::Idle);
+        let status = move |color| div().flex().items_center().gap_1().text_xs().text_color(color)
+            .when(dot, |d| d.child(div().size(px(6.)).rounded_full().bg(theme.accent)));
         let status_icon = |color, icon, label| {
             status(color).child(assets::icon(icon, 12.)).child(label)
         };
