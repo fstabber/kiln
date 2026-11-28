@@ -22,7 +22,7 @@ pub enum Entry {
     /// A contiguous run of tool calls. Its children remain virtualized.
     ToolGroup { start: usize, count: usize },
     GroupedTool(usize),
-    /// Live turn status at the beginning of the current response.
+    /// Live turn status below the current response.
     Activity,
     /// Streamed text after the current turn's recorded messages.
     LiveReply,
@@ -33,15 +33,19 @@ pub fn worked(ms: u64) -> String {
     if ms == 0 {
         return "Worked".into();
     }
-    let secs = (ms / 1000).max(1);
+    format!("Worked for {}", duration((ms / 1000).max(1)))
+}
+
+/// Elapsed seconds in the two largest units, shared by live and completed work.
+pub fn duration(secs: u64) -> String {
     let (large, small) = match secs {
-        0..60 => return format!("Worked for {secs}s"),
+        0..60 => return format!("{secs}s"),
         60..3600 => ((secs / 60, "m"), (secs % 60, "s")),
         _ => ((secs / 3600, "h"), (secs % 3600 / 60, "m")),
     };
     match small.0 {
-        0 => format!("Worked for {}{}", large.0, large.1),
-        _ => format!("Worked for {}{} {}{}", large.0, large.1, small.0, small.1),
+        0 => format!("{}{}", large.0, large.1),
+        _ => format!("{}{} {}{}", large.0, large.1, small.0, small.1),
     }
 }
 
@@ -108,14 +112,8 @@ pub fn entries(
         start = end;
     }
     if running {
-        let first = messages.iter().rposition(|m| m.role == Role::User).map_or(0, |i| i + 1);
-        let at = out.iter().position(|entry| match *entry {
-            Entry::Message(i) | Entry::GroupedTool(i) => i >= first,
-            Entry::ToolGroup { start, .. } | Entry::Work { start, .. } => start >= first,
-            _ => false,
-        }).unwrap_or(out.len());
-        out.insert(at, Entry::Activity);
         out.push(Entry::LiveReply);
+        out.push(Entry::Activity);
     }
     out
 }
@@ -244,15 +242,15 @@ mod tests {
         messages.extend(turn());
         assert_eq!(
             entries(&messages[..5], true, |_| false, |_| false),
-            [M(0), work(1, 3), M(3), M(4), Activity, Entry::LiveReply]
+            [M(0), work(1, 3), M(3), M(4), Entry::LiveReply, Activity]
         );
         assert_eq!(
             entries(&messages[..5], true, |at| at == 1, |_| false),
-            [M(0), work(1, 3), M(1), M(2), M(3), M(4), Activity, Entry::LiveReply]
+            [M(0), work(1, 3), M(1), M(2), M(3), M(4), Entry::LiveReply, Activity]
         );
         assert_eq!(
             entries(&messages, true, |_| false, |_| false),
-            [M(0), work(1, 3), M(3), M(4), Activity, M(5), M(6), M(7), Entry::LiveReply]
+            [M(0), work(1, 3), M(3), M(4), M(5), M(6), M(7), Entry::LiveReply, Activity]
         );
         assert_eq!(
             entries(&messages, false, |_| false, |_| false),
@@ -261,13 +259,13 @@ mod tests {
     }
 
     #[test]
-    fn activity_stays_above_the_live_turn_until_it_ends() {
+    fn activity_follows_all_output_until_the_turn_ends() {
         let mut messages = vec![Message::user("go")];
-        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), Activity, Entry::LiveReply]);
+        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), Entry::LiveReply, Activity]);
         messages.push(Message::agent("Looking."));
-        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), Activity, M(1), Entry::LiveReply]);
+        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), M(1), Entry::LiveReply, Activity]);
         messages.push(Message::agent("Done."));
-        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), Activity, M(1), M(2), Entry::LiveReply]);
+        assert_eq!(entries(&messages, true, |_| false, |_| false), [M(0), M(1), M(2), Entry::LiveReply, Activity]);
         assert_eq!(entries(&messages, false, |_| false, |_| false), [M(0), M(1), M(2)]);
     }
 
@@ -289,13 +287,13 @@ mod tests {
         );
         assert_eq!(
             entries(&messages, true, |_| false, |start| start == 1),
-            [M(0), Activity, group, Entry::GroupedTool(1), Entry::GroupedTool(2), M(3), M(4), M(5), Entry::LiveReply],
+            [M(0), group, Entry::GroupedTool(1), Entry::GroupedTool(2), M(3), M(4), M(5), Entry::LiveReply, Activity],
         );
         assert_eq!(
             entries(&messages[..3], true, |_| false, |_| false),
-            [M(0), Activity, group, Entry::LiveReply],
+            [M(0), group, Entry::LiveReply, Activity],
         );
-        assert_eq!(entries(&messages[..2], true, |_| false, |_| false), [M(0), Activity, M(1), Entry::LiveReply]);
+        assert_eq!(entries(&messages[..2], true, |_| false, |_| false), [M(0), M(1), Entry::LiveReply, Activity]);
     }
 
     #[test]

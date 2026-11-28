@@ -1,7 +1,7 @@
 //! The sidebar: all threads in one list, pinned ones first, then active
 //! ones as cards above the settled ones.
 use crate::assets::{self, Icon};
-use crate::theme::Theme;
+use crate::theme::{Theme, MONO};
 use crate::tooltip::tip;
 use crate::workspace::{agent_icon, Menu, Workspace, TOOLBAR};
 use gpui::{
@@ -400,7 +400,9 @@ impl Workspace {
                 Status::Running if self.has_live_approval(id) => {
                     status_icon(theme.warn, Icon::Hand, "Approval")
                 }
-                Status::Running => status(theme.accent).child(working_label(id, theme)),
+                Status::Running => status(theme.accent).child(working_label(
+                    id, theme, self.turns.get(&id).map(|turn| turn.started),
+                )),
                 Status::NeedsInput => status_icon(theme.warn, Icon::CircleAlert, "Failed"),
                 Status::Stopped => status_icon(theme.muted, Icon::CircleStop, "Stopped"),
                 Status::Idle if thread.unread => status_icon(theme.accent, Icon::Check, "Done"),
@@ -507,14 +509,97 @@ impl Workspace {
     }
 }
 
-pub(super) fn working_label(id: u64, theme: Theme) -> impl IntoElement {
-    // Animate one text run: changing per-letter runs can change kerning while shaping.
-    div().flex_shrink_0().whitespace_nowrap().child("Working").with_animation(
-        ("working-label", id),
-        Animation::new(Duration::from_millis(2400)).repeat().with_max_fps(20.),
-        move |label, phase| {
-            let glow = (1. - (phase * std::f32::consts::TAU).cos()) * 0.5;
-            label.text_color(theme.muted.blend(theme.accent.opacity(0.35 + 0.65 * glow)))
+pub(super) fn working_label(id: u64, theme: Theme, started: Option<std::time::Instant>) -> impl IntoElement {
+    let brand = Theme {
+        muted: theme.accent,
+        text: theme.accent.blend(theme.text.opacity(0.45)),
+        ..theme
+    };
+    div().flex().flex_shrink_0().items_center().gap_1().whitespace_nowrap().text_color(theme.accent)
+        .child(assets::icon(Icon::CircleDashed, 12.))
+        .child(shimmer_label(id, "Working", brand))
+        .when_some(started, |row, started| {
+            row.child(div().font_family(MONO).with_animation(
+                ("sidebar-working-time", id),
+                Animation::new(Duration::from_secs(1)).repeat().with_max_fps(1.),
+                move |label, _| {
+                    let seconds = started.elapsed().as_secs();
+                    let minutes = seconds / 60;
+                    let elapsed = if seconds < 60 {
+                        format!("{seconds}s")
+                    } else if minutes < 60 {
+                        format!("{minutes}m")
+                    } else {
+                        format!("{}h {}m", minutes / 60, minutes % 60)
+                    };
+                    label.child(elapsed)
+                },
+            ))
+        })
+}
+
+pub(super) fn activity_label(
+    id: u64,
+    theme: Theme,
+    started: Option<std::time::Instant>,
+    thinking: bool,
+) -> impl IntoElement {
+    let label = match (thinking, started.is_some()) {
+        (true, true) => "Thinking for",
+        (false, true) => "Working for",
+        (true, false) => "Thinking",
+        (false, false) => "Working",
+    };
+    div().flex().items_center().gap_1p5().flex_shrink_0().whitespace_nowrap()
+        .when(thinking, |row| row.child(assets::icon(Icon::Brain, 13.)))
+        .child(shimmer_label(id, label, theme))
+        .when_some(started, |row, started| {
+            row.child(div().font_family(crate::theme::MONO).with_animation(
+                ("working-time", id),
+                Animation::new(Duration::from_secs(1)).repeat().with_max_fps(1.),
+                move |label, _| {
+                    let seconds = started.elapsed().as_secs();
+                    label.child(crate::transcript::duration(seconds))
+                },
+            ))
+        })
+}
+
+/// Sweep light over a single shaped text run, keeping glyph positions fixed.
+fn shimmer_label(id: u64, label: &'static str, theme: Theme) -> impl IntoElement {
+    div().relative().text_color(theme.muted).child(label).with_animation(
+        ("activity-shimmer", id),
+        Animation::new(Duration::from_millis(2200)).repeat().with_max_fps(14.),
+        move |text, phase| {
+            let phase = (phase * 30.).floor() / 30.;
+            text.child(gpui::canvas(
+                move |_, window, _| {
+                    let style = window.text_style();
+                    let font_size = style.font_size.to_pixels(window.rem_size());
+                    // A fixed number of paint strips approximates the soft light mask.
+                    std::array::from_fn::<_, 12, _>(|strip| {
+                        let position = (strip as f32 + 0.5) / 12.;
+                        let light = (1. - (position * 2. - 1.).abs()).powf(1.6);
+                        let mut run = style.to_run(label.len());
+                        run.color = theme.muted.blend(theme.text.opacity(light)).into();
+                        window.text_system().shape_line(label.into(), font_size, &[run], None)
+                    })
+                },
+                move |bounds, lines, window, cx| {
+                    let width = px(72.);
+                    let left = bounds.left() - width + (bounds.size.width + width) * phase;
+                    for (strip, line) in lines.into_iter().enumerate() {
+                        let mask = gpui::Bounds::new(
+                            gpui::point(left + px(strip as f32 * 6.), bounds.top()),
+                            gpui::size(px(6.), bounds.size.height),
+                        ).intersect(&bounds);
+                        if mask.size.width <= px(0.) { continue; }
+                        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                            let _ = line.paint(bounds.origin, bounds.size.height, gpui::TextAlign::Left, None, window, cx);
+                        });
+                    }
+                },
+            ).absolute().inset_0())
         },
     )
 }

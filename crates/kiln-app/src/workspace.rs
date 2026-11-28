@@ -1332,9 +1332,11 @@ impl Workspace {
 
     /// Have the list measure the live row of thread `id` again, as its height changed.
     fn remeasure_activity(&mut self, id: u64) {
-        if self.transcript_thread == Some(id) && self.entries.last() == Some(&Entry::LiveReply) {
-            let row = self.entries.len() - 1;
-            self.transcript.remeasure_items(row..row + 1);
+        if self.transcript_thread == Some(id)
+            && self.entries.ends_with(&[Entry::LiveReply, Entry::Activity])
+        {
+            let row = self.entries.len() - 2;
+            self.transcript.remeasure_items(row..self.entries.len());
         }
     }
 

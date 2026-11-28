@@ -123,6 +123,7 @@ impl Workspace {
         let button = div().id(("work", start)).flex().items_center().gap_1().ml(px(-6.))
             .px_1p5().py_0p5().rounded_md().cursor_pointer()
             .hover(|h| h.bg(theme.hover).text_color(theme.text))
+            .child(assets::icon(assets::Icon::Clock, 13.))
             .child(transcript::worked(ran))
             .child(assets::icon(chevron, 13.))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_work(id, start, cx)));
@@ -192,8 +193,9 @@ impl Workspace {
                     }))
                     .into_any_element()
             }
-            (None, Role::Notice) => body.text_xs().text_color(theme.muted)
-                .child(document.plain(m.body.clone()))
+            (None, Role::Notice) => body.flex().items_start().gap_2().text_xs().text_color(theme.muted)
+                .child(div().pt(px(2.)).child(assets::icon(notice_icon(&m.body), 13.)))
+                .child(div().flex_1().min_w_0().child(document.plain(m.body.clone())))
                 .into_any_element(),
         };
         let user = m.role == Role::User && m.tool.is_none();
@@ -280,11 +282,13 @@ impl Workspace {
     fn turn_activity(&self, id: u64) -> impl IntoElement {
         let theme = self.theme;
         let label = if self.is_stopping(id) {
-            div().child("Stopping…")
+            div().flex().items_center().gap_2().child(assets::icon(assets::Icon::CircleStop, 13.)).child("Stopping…")
         } else if self.has_live_approval(id) {
-            div().text_color(theme.warn).child("Waiting for approval")
+            div().flex().items_center().gap_2().text_color(theme.warn).child(assets::icon(assets::Icon::ShieldCheck, 13.)).child("Waiting for approval")
         } else {
-            div().child(super::sidebar::working_label(id, theme))
+            let turn = self.turns.get(&id);
+            let thinking = turn.is_none_or(|turn| turn.stream.shown == 0);
+            div().child(super::sidebar::activity_label(id, theme, turn.map(|turn| turn.started), thinking))
         };
         centered(div().text_xs().text_color(theme.muted).child(label)).px_6().py_1p5()
     }
@@ -310,6 +314,25 @@ impl Workspace {
                     .px_6().py_1p5())
             });
         document.render(content, theme.accent.opacity(0.3).into())
+    }
+}
+
+/// Provider notices are free text; unknown messages keep a neutral information mark.
+fn notice_icon(body: &str) -> assets::Icon {
+    use assets::Icon;
+    let text = body.to_lowercase();
+    if text.starts_with("error:") || text.starts_with("could not ") || text.contains("unavailable") {
+        Icon::TriangleAlert
+    } else if text.contains("usage") || text.contains("rate limit") || text.contains("quota") {
+        Icon::Gauge
+    } else if text.contains("context") || text.contains("compacting") || text.contains("compacted") {
+        Icon::Layers
+    } else if text.contains("worktree") || text.starts_with("moved ") {
+        Icon::GitBranch
+    } else if text.contains("permission") {
+        Icon::ShieldCheck
+    } else {
+        Icon::Info
     }
 }
 
