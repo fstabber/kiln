@@ -115,6 +115,7 @@ mod tests {
         store.settled_collapsed = true;
         store.projects[0].icon = Some("/pictures/mark.png".into());
         store.settings = Settings {
+            system_notifications: false,
             appearance: Appearance::Dark,
             permission_mode: PermissionMode::FullAccess,
             web: Decision::Deny,

@@ -2624,6 +2624,7 @@ dependencies = [
  "kiln-agent",
  "kiln-core",
  "lucide-icons",
+ "notify-rust",
  "percent-encoding",
  "pulldown-cmark",
  "resvg",

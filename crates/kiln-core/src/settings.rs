@@ -74,6 +74,8 @@ impl Default for SpellingSettings {
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
+    /// Show system notifications for agent completion and requests for attention.
+    pub system_notifications: bool,
     /// Permission mode new threads start with when supported by their provider.
     pub permission_mode: PermissionMode,
     /// Web access new threads start with.
@@ -93,6 +95,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            system_notifications: true,
             permission_mode: PermissionMode::default(),
             web: Policy::default().network,
             branch_prefix: BranchPrefix::default(),
@@ -112,12 +115,20 @@ mod tests {
     fn defaults_follow_the_system_and_use_manual_permissions() {
         let s = Settings::default();
         assert_eq!(s.appearance, Appearance::System);
+        assert!(s.system_notifications);
         assert_eq!(s.permission_mode, PermissionMode::Manual);
         assert_eq!(s.web, Decision::Ask);
         assert_eq!(s.branch_prefix.resolve(None), "kiln");
         assert_eq!(s.fetch, Fetch::Ask);
         assert_eq!(s.follow_up, FollowUp::Queue);
         assert_eq!(FollowUp::Queue.other(), FollowUp::Steer);
+    }
+
+    #[test]
+    fn notifications_can_be_disabled_and_restored() {
+        let settings = Settings { system_notifications: false, ..Settings::default() };
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.system_notifications);
     }
 
     #[test]

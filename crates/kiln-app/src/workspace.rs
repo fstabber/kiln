@@ -838,6 +838,9 @@ impl Workspace {
         let (dir, Prompt { body: prompt, attachments }) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
+                if self.store.settings.system_notifications {
+                    crate::notifications::show("An agent encountered an error.");
+                }
                 self.apply(id, AgentEvent::Done { error: Some(error) }, permission_mode);
                 self.save();
                 cx.notify();
@@ -864,6 +867,9 @@ impl Workspace {
             Ok(started) => started,
             Err(e) => {
                 let error = Some(format!("Could not start {}: {e}", agent.name()));
+                if self.store.settings.system_notifications {
+                    crate::notifications::show("An agent encountered an error.");
+                }
                 self.apply(id, AgentEvent::Done { error }, permission_mode);
                 self.save();
                 return;
@@ -912,6 +918,10 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| {
                     let mut ev = ev;
                     let mut move_request = None;
+                    let canceled = this.turns.get(&id).is_some_and(|turn| turn.process.stop_requested());
+                    let notification = crate::notifications::for_event(
+                        &ev, this.store.settings.system_notifications, canceled,
+                    );
                     if done {
                         let turn = this.turns.remove(&id);
                         let projectless = this.store.project_of(id).is_none();
@@ -935,6 +945,9 @@ impl Workspace {
                     let shown = |this: &Self| this.turns.get(&id).map(|turn| turn.stream.shown);
                     let before = shown(this);
                     this.apply(id, ev, permission_mode);
+                    if let Some(body) = notification.filter(|_| move_request.is_none()) {
+                        crate::notifications::show(body);
+                    }
                     // Text within an unfinished word changes nothing on screen.
                     if delta && shown(this) == before {
                         return;

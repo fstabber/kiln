@@ -139,6 +139,18 @@ impl Workspace {
                 cx,
             ),
         );
+        let notifications = setting_row(
+            None,
+            "System notifications",
+            Some(hint(theme, "When an agent finishes, fails, or needs approval.")),
+            self.segmented(
+                "system-notifications",
+                settings.system_notifications,
+                [(true, "On", None), (false, "Off", None)],
+                |s, value| s.system_notifications = value,
+                cx,
+            ),
+        );
         let follow_up = setting_row(
             Some(row_icon(theme, Icon::CornerDownLeft)),
             "While an agent works, Enter",
@@ -413,7 +425,7 @@ impl Workspace {
                                 .child(settings_section(
                                     theme,
                                     "General",
-                                    [appearance, follow_up, self.spelling_settings(cx)],
+                                    [appearance, notifications, follow_up, self.spelling_settings(cx)],
                                 ))
                                 .child(settings_section(theme, "New threads", [permissions, web]))
                                 .child(settings_section(

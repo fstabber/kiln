@@ -3,6 +3,7 @@ mod commands;
 mod file_reference;
 mod media;
 mod persist;
+mod notifications;
 mod settings;
 mod spelling;
 mod text_input;
