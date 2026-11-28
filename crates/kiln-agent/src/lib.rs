@@ -1,5 +1,6 @@
 //! Adapters that run coding agents as local child processes.
 
+pub mod changes;
 pub mod claude;
 pub mod codex;
 pub mod process;

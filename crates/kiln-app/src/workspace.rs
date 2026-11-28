@@ -1,3 +1,4 @@
+mod changes;
 mod checkout_menu;
 mod composer;
 mod conversation;
@@ -89,6 +90,7 @@ struct FileIndex {
 }
 
 pub struct Workspace {
+    changes: changes::Changes,
     pub(crate) store: Store,
     /// None disables saving (e.g. the existing file could not be read).
     state_path: Option<std::path::PathBuf>,
@@ -256,6 +258,7 @@ impl Workspace {
             data_dir,
             selected,
             turns: HashMap::new(),
+            changes: changes::Changes::new(),
             input,
             prefix_input,
             focus: cx.focus_handle(),
@@ -312,6 +315,7 @@ impl Workspace {
             .map(|(branch, dir)| (dir, branch))
             .collect();
         self.load_icons(cx);
+        self.refresh_changes(cx);
         cx.notify();
     }
 
@@ -1587,6 +1591,9 @@ impl Render for Workspace {
                 }
             });
         }
+        if self.changes.root != self.selected.and_then(|id| self.checkout_dir(id)) {
+            self.refresh_changes(cx);
+        }
         self.sync_transcript();
         let control_held = window.modifiers().control;
         // No root background: the macOS sidebar lets the blur through.
@@ -1604,6 +1611,7 @@ impl Render for Workspace {
                 Some(id) => self.thread(id, window, cx),
                 None => self.empty_state(cx).into_any_element(),
             })
+            .children(self.selected.map(|_| self.changes_panel(cx)))
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))

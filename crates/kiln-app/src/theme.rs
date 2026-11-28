@@ -41,6 +41,8 @@ pub struct Theme {
     pub on_accent: Rgba,
     pub ok: Rgba,
     pub warn: Rgba,
+    /// Removed lines and other destructive changes.
+    pub danger: Rgba,
     /// The Kiln mark and lockup assets that read on this palette.
     pub logo: &'static str,
     pub lockup: &'static str,
@@ -71,6 +73,7 @@ impl Theme {
                 on_accent: rgb(0xffffff),
                 ok: rgb(0x2f7d32),
                 warn: rgb(0xa16207),
+                danger: rgb(0xc62828),
                 logo: crate::assets::LOGO_LIGHT,
                 lockup: crate::assets::LOCKUP_LIGHT,
             },
@@ -90,6 +93,7 @@ impl Theme {
                 on_accent: rgb(0x1c1917),
                 ok: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
+                danger: rgb(0xf87171),
                 logo: crate::assets::LOGO_DARK,
                 lockup: crate::assets::LOCKUP_DARK,
             },
