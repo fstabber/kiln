@@ -10,7 +10,7 @@ use gpui::{
     div, img, prelude::*, px, size, App, Asset, Bounds, Context, RenderImage, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
-use image::{ImageFormat, ImageReader, Limits, RgbaImage};
+use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use kiln_core::{Attachment, AttachmentContent};
 use resvg::{tiny_skia, usvg};
 use std::collections::hash_map::DefaultHasher;
@@ -309,6 +309,9 @@ fn decode_picture(source: Picture, thumbnail_side: Option<u32>) -> Result<Arc<Re
             } else {
                 image_info(&bytes)?.0
             };
+            if format == ImageFormat::Gif && thumbnail_side.is_none() {
+                return decode_animation(&bytes);
+            }
             let image = decode(&bytes, format)?;
             match thumbnail_side {
                 Some(side) if image.width().max(image.height()) > side => image.thumbnail(side, side).into_rgba8(),
@@ -320,6 +323,35 @@ fn decode_picture(source: Picture, thumbnail_side: Option<u32>) -> Result<Arc<Re
         pixel.swap(0, 2);
     }
     Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+}
+
+// Bound the accumulated composited frames as well as the decoder's working memory.
+fn decode_animation(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
+    const MEMORY_LIMIT: u64 = 128 * 1024 * 1024;
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+        .map_err(|err| format!("Could not decode GIF: {err}"))?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(MEMORY_LIMIT);
+    decoder.set_limits(limits).map_err(|err| err.to_string())?;
+    let mut frames = Vec::new();
+    let mut allocated = 0u64;
+    for frame in decoder.into_frames() {
+        let mut frame = frame.map_err(|err| format!("Could not decode GIF: {err}"))?;
+        allocated += frame.buffer().as_raw().len() as u64;
+        if allocated > MEMORY_LIMIT || frames.len() >= 1000 {
+            return Err("GIF exceeds the animation preview limit.".into());
+        }
+        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        frames.push(frame);
+    }
+    if frames.is_empty() {
+        return Err("GIF contains no frames.".into());
+    }
+    Ok(Arc::new(RenderImage::new(frames)))
 }
 
 #[derive(IntoElement)]
@@ -350,6 +382,7 @@ impl RenderOnce for PreviewPicture {
         let height = px(260.);
         let scale = (width / dimensions.width).min(height / dimensions.height);
         let image = img(image)
+            .id("preview-animation")
             .object_fit(gpui::ObjectFit::Fill)
             .w(dimensions.width * scale)
             .h(dimensions.height * scale)
@@ -480,6 +513,29 @@ pub(crate) fn attachment_button(id: String, attachment: &Attachment, theme: Them
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gif_previews_preserve_frames_timing_and_color() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for (color, delay) in [([255, 0, 0, 255], 100), ([0, 0, 255, 255], 250)] {
+                encoder.encode_frame(image::Frame::from_parts(
+                    RgbaImage::from_pixel(2, 2, image::Rgba(color)),
+                    0, 0, image::Delay::from_numer_denom_ms(delay, 1),
+                )).unwrap();
+            }
+        }
+        let picture = || Picture::embedded(STANDARD.encode(&bytes).into());
+        let animation = decode_picture(picture(), None).unwrap();
+        assert_eq!(animation.frame_count(), 2);
+        assert_eq!(animation.delay(0).numer_denom_ms(), (100, 1));
+        assert_eq!(animation.delay(1).numer_denom_ms(), (250, 1));
+        assert_eq!(&animation.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+        assert_eq!(&animation.as_bytes(1).unwrap()[..4], &[255, 0, 0, 255]);
+        assert_eq!(decode_picture(picture(), Some(64)).unwrap().frame_count(), 1);
+        assert!(decode_animation(&bytes[..bytes.len() / 2]).is_err());
+    }
 
     #[test]
     fn image_attachments_capture_bytes_and_reject_invalid_input() {

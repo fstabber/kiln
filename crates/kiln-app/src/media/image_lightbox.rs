@@ -191,7 +191,7 @@ impl Workspace {
             let pannable = limit.x > px(0.) || limit.y > px(0.);
             canvas = canvas
                 .child(
-                    img(image.clone())
+                    img(image.clone()).id("lightbox-animation")
                         .absolute()
                         .object_fit(gpui::ObjectFit::Fill)
                         .left(origin.x)
