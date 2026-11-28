@@ -302,14 +302,17 @@ impl Store {
         self.threads().any(|t| t.settled && t.pin.is_none())
     }
 
-    /// The unpinned active or settled threads, latest activity
-    /// first and newer threads first among equals.
+    /// The unpinned active or settled threads, with unread done threads first
+    /// in the active list, then latest activity and newer threads among equals.
     pub fn thread_ids(&self, settled: bool) -> Vec<u64> {
         let mut threads: Vec<&Thread> = self
             .threads()
             .filter(|t| t.pin.is_none() && t.settled == settled)
             .collect();
-        threads.sort_unstable_by_key(|t| std::cmp::Reverse((t.updated_at, t.id)));
+        threads.sort_unstable_by_key(|t| {
+            let done = !settled && t.status == Status::Idle && t.unread;
+            std::cmp::Reverse((done, t.updated_at, t.id))
+        });
         threads.into_iter().map(|t| t.id).collect()
     }
 
@@ -729,6 +732,30 @@ mod tests {
             assert!(s.thread_mut(id).unwrap().settle());
         }
         assert_eq!(s.first_thread_id(), Some(first));
+    }
+
+    #[test]
+    fn unread_done_threads_come_first_until_read_or_running_again() {
+        let mut s = Store::default();
+        let project = s.add_project(Path::new("/x/a"));
+        let done = s.add_thread(project, Agent::Claude, 10).unwrap();
+        let newer_done = s.add_projectless_thread(Agent::Claude, 20);
+        let working = s.add_thread(project, Agent::Claude, 30).unwrap();
+        for id in [done, newer_done, working] {
+            s.thread_mut(id).unwrap().unread = true;
+        }
+        s.thread_mut(working).unwrap().status = Status::Running;
+        assert_eq!(s.thread_ids(false), [newer_done, done, working]);
+
+        s.thread_mut(newer_done).unwrap().unread = false;
+        assert_eq!(s.thread_ids(false), [done, working, newer_done]);
+        s.thread_mut(done).unwrap().status = Status::Running;
+        assert_eq!(s.thread_ids(false), [working, newer_done, done]);
+
+        s.thread_mut(done).unwrap().status = Status::Idle;
+        s.thread_mut(done).unwrap().settle();
+        s.thread_mut(newer_done).unwrap().settle();
+        assert_eq!(s.thread_ids(true), [newer_done, done]);
     }
 
     #[test]
