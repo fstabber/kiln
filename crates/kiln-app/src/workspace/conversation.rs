@@ -193,10 +193,43 @@ impl Workspace {
                     }))
                     .into_any_element()
             }
-            (None, Role::Notice) => body.flex().items_start().gap_2().text_xs().text_color(theme.muted)
-                .child(div().pt(px(2.)).child(assets::icon(notice_icon(&m.body), 13.)))
-                .child(div().flex_1().min_w_0().child(document.plain(m.body.clone())))
-                .into_any_element(),
+            (None, Role::Notice) => {
+                let (summary, details) = m.body.split_once('\n').unwrap_or((&m.body, ""));
+                body.w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1p5()
+                    .py_2()
+                    .text_xs()
+                    .text_center()
+                    .text_color(theme.muted)
+                    .child(
+                        div()
+                            .max_w_full()
+                            .flex()
+                            .items_start()
+                            .justify_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .pt(px(2.))
+                                    .child(assets::icon(notice_icon(&m.body), 12.)),
+                            )
+                            .child(div().min_w_0().child(document.plain(summary.to_owned()))),
+                    )
+                    .when(!details.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .child(document.plain(details.to_owned())),
+                        )
+                    })
+                    .into_any_element()
+            }
             // A rule across the column: what came before it is now a summary.
             (None, Role::Compaction) => {
                 let rule = || div().flex_1().h(px(1.)).bg(theme.border);
