@@ -4,6 +4,7 @@ mod assets;
 mod browser;
 mod commands;
 mod file_reference;
+mod frame;
 mod logs;
 mod media;
 mod persist;
@@ -19,8 +20,8 @@ mod visualization;
 mod workspace;
 
 use gpui::{
-    point, px, size, App, AppContext, Bounds, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    point, px, App, AppContext, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
 
 fn main() {
@@ -48,6 +49,7 @@ fn main() {
         }
         return;
     }
+    let startup = workspace::Startup::load();
     let data_dir = persist::state_path().parent().map(std::path::PathBuf::from).unwrap_or_default();
     // Settings load with the window; until then the build's default applies.
     logs::init(logs::dir(&data_dir), cfg!(debug_assertions));
@@ -59,7 +61,7 @@ fn main() {
         settings::bind_keys(cx);
         commands::bind_keys(cx);
         commands::set_menus(cx);
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        let bounds = frame::restore(startup.window_frame(), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -78,7 +80,7 @@ fn main() {
                 app_id: Some("kiln".into()),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| workspace::Workspace::new(window, cx)),
+            |window, cx| cx.new(|cx| workspace::Workspace::new(startup, window, cx)),
         )
         .expect("failed to open window");
         cx.activate(true);

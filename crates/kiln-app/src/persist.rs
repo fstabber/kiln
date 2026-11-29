@@ -196,6 +196,7 @@ mod tests {
             sidebar_width: Some(300),
             panel_width: Some(560),
             debug_logs: Some(true),
+            window: Some(kiln_core::settings::WindowFrame { x: -1440, y: 80, width: 1100, height: 720 }),
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

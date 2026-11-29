@@ -14,6 +14,7 @@ pub(crate) mod sidebar;
 
 use self::sidebar::{now, Row};
 use crate::commands::Palette;
+use crate::frame;
 use crate::persist::{self, Loaded};
 use crate::settings::SettingsModal;
 use crate::text_input::{self, InputEvent, TextInput};
@@ -32,6 +33,7 @@ use kiln_agent::{
 };
 use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, DEFAULT_COMMIT_TYPE};
 use kiln_core::policy::PermissionMode;
+use kiln_core::settings::WindowFrame;
 use kiln_core::{
     title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, Prompt, Role, Status,
     Store, Thread, NEW_THREAD_TITLE,
@@ -54,6 +56,8 @@ const REFRESH: Duration = Duration::from_secs(30);
 const MENU_ROW_HEIGHT: f32 = 28.;
 /// How long typing pauses before the composer's draft is written to disk.
 const DRAFT_SAVE: Duration = Duration::from_secs(1);
+/// How long a window drag pauses before its frame is written to disk.
+const WINDOW_SAVE: Duration = Duration::from_millis(500);
 
 /// A turn in progress.
 struct RunningTurn {
@@ -182,6 +186,8 @@ pub struct Workspace {
     pub(crate) icon_rejected: bool,
     /// The pending write of a changed draft; replacing it restarts the wait.
     draft_save: Task<()>,
+    /// The pending write of a moved or resized window; dragging restarts the wait.
+    window_save: Task<()>,
     file_index: Option<FileIndex>,
     file_index_load: Task<()>,
     file_suggestions: Vec<String>,
@@ -218,8 +224,15 @@ pub(crate) enum Menu {
     ComparisonBase,
 }
 
-impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+/// Kiln's saved state, read before the window opens so the window can take its saved frame.
+pub struct Startup {
+    store: Store,
+    state_path: Option<PathBuf>,
+    data_dir: PathBuf,
+}
+
+impl Startup {
+    pub fn load() -> Self {
         let path = persist::state_path();
         let data_dir = path.parent().map(PathBuf::from).unwrap_or_default();
         let (store, state_path) = match persist::load(&path) {
@@ -234,7 +247,17 @@ impl Workspace {
                 (Store::default(), None)
             }
         };
-        Self::from_store(store, state_path, data_dir, false, window, cx)
+        Self { store, state_path, data_dir }
+    }
+
+    pub fn window_frame(&self) -> Option<WindowFrame> {
+        self.store.settings.window
+    }
+}
+
+impl Workspace {
+    pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::from_store(startup.store, startup.state_path, startup.data_dir, false, window, cx)
     }
 
     #[cfg(feature = "preview")]
@@ -259,6 +282,7 @@ impl Workspace {
                 }
             })
             .detach();
+            cx.observe_window_bounds(window, |this, window, cx| this.keep_window_frame(window, cx)).detach();
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(REFRESH).await;
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
@@ -365,6 +389,7 @@ impl Workspace {
             model_scroll_grab: Rc::default(),
             icon_rejected: false,
             draft_save: Task::ready(()),
+            window_save: Task::ready(()),
             file_index: None,
             file_index_load: Task::ready(()),
             file_suggestions: vec![],
@@ -594,6 +619,19 @@ impl Workspace {
         thread.draft = text.to_owned();
         self.draft_save = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE).await;
+            let _ = this.update(cx, |this, _| this.save());
+        });
+    }
+
+    /// Remember where the window is, and write it once moving or resizing pauses.
+    fn keep_window_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let frame = frame::from_window(window.window_bounds());
+        if self.store.settings.window == Some(frame) {
+            return;
+        }
+        self.store.settings.window = Some(frame);
+        self.window_save = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WINDOW_SAVE).await;
             let _ = this.update(cx, |this, _| this.save());
         });
     }

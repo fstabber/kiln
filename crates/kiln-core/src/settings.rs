@@ -102,6 +102,17 @@ pub struct Settings {
     /// Write debug logs to a file on this computer. Unset follows the build:
     /// on in development builds, off in release builds.
     pub debug_logs: Option<bool>,
+    /// Where the window was last left, once the user has moved or resized it.
+    pub window: Option<WindowFrame>,
+}
+
+/// A window's position and size in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Settings {
@@ -129,6 +140,7 @@ impl Default for Settings {
             sidebar_width: None,
             panel_width: None,
             debug_logs: None,
+            window: None,
         }
     }
 }
