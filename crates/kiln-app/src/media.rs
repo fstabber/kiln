@@ -1,5 +1,7 @@
 //! Local attachments and previews. Image loading never uses a URL client.
 
+mod video;
+
 pub(crate) mod image_lightbox;
 
 use crate::assets;
@@ -290,6 +292,13 @@ fn decode_picture(source: Picture, thumbnail_side: Option<u32>) -> Result<Arc<Re
         Picture::Local { checkout, scratch, path } => {
             let resolved = reply_image_path(checkout.as_deref(), &scratch, &path)
                 .ok_or("Image is missing or outside the checkout and thread scratch directory.")?;
+            if video::is_video(&resolved) {
+                let metadata = resolved.metadata().map_err(|err| err.to_string())?;
+                if !metadata.is_file() || metadata.len() > 100 * 1024 * 1024 {
+                    return Err("Video must be a regular file of at most 100 MB.".into());
+                }
+                return video::decode(&resolved);
+            }
             let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
             (read(&resolved, PREVIEW_LIMIT)?, extension)
         }
@@ -373,7 +382,7 @@ impl RenderOnce for PreviewPicture {
         };
         let image = match window.use_asset::<DecodePicture>(&self.picture, cx) {
             Some(Ok(image)) => image,
-            Some(Err(_)) => return status(format!("Image unavailable · {}", self.label)),
+            Some(Err(error)) => return status(format!("{} · {error}", self.label)),
             None => return status(format!("Loading {}…", self.label)),
         };
         let dimensions = image.size(0).map(|pixels| px(u32::from(pixels) as f32));

@@ -912,8 +912,8 @@ impl Workspace {
                     "This thread's scratch directory for temporary files, scripts, and previews is {path}. \
                      To display a local preview in the conversation, use Markdown image syntax \
                      with its absolute path, for example ![Preview](<{path}/preview.png>). \
-                     Animated GIFs are also supported: use ![Demo](<{path}/demo.gif>) to show \
-                     an animation of the app or a workflow in the conversation.\n\n{prompt}"
+                     When the user asks for a preview, show an image, GIF, or video inline in the conversation. Prefer headless or offscreen capture without opening an additional window. Animated GIFs are also supported: use ![Demo](<{path}/demo.gif>) to show \
+                     an animation of the app or a workflow in the conversation. For a silent looping video preview on macOS, use ![Demo](<{path}/demo.mp4>) (MP4, MOV, M4V, or system-supported WebM; up to 60 seconds and 100 MB). Use a GIF if video is unsupported.\n\n{prompt}"
                 )
             } else {
                 prompt
