@@ -268,11 +268,26 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 /// Remove the worktree at `path` of the repository at `repo`. Git refuses
 /// while it holds uncommitted or untracked files. Its branch stays.
 pub fn remove(repo: &Path, path: &Path) -> io::Result<()> {
+    remove_inner(repo, path, false)
+}
+
+/// Delete a worktree including local changes, after the caller obtains confirmation.
+/// Its branch stays. Locked worktrees still require unlocking first.
+pub fn remove_confirmed(repo: &Path, path: &Path) -> io::Result<()> {
+    remove_inner(repo, path, true)
+}
+
+fn remove_inner(repo: &Path, path: &Path, discard_changes: bool) -> io::Result<()> {
     if !path.exists() {
         // Already gone: only Git's record of it is left.
         return run(git(repo).args(["worktree", "prune"])).map(drop);
     }
-    run(git(repo).args(["worktree", "remove"]).arg(path)).map(drop)
+    let mut command = git(repo);
+    command.args(["worktree", "remove"]);
+    if discard_changes {
+        command.arg("--force");
+    }
+    run(command.arg("--").arg(path)).map(drop)
 }
 
 /// A worktree Kiln made, as Git records it.
@@ -437,6 +452,24 @@ mod tests {
         remove(&repo, b).unwrap();
         assert!(list(&repo, &root).unwrap().is_empty());
         let _ = fs::remove_dir_all(repo.parent().unwrap());
+    }
+
+    #[test]
+    fn confirmed_removal_discards_local_changes_and_keeps_branch() {
+        let repo = repo("confirmed-removal");
+        let root = repo.parent().unwrap().join("trees");
+        let created = create(&repo, &root, &plan("discard", Base::Head, false)).unwrap();
+        let (path, branch, _) = tree(&created);
+        fs::write(path.join("a.txt"), "modified").unwrap();
+        fs::write(path.join("untracked.txt"), "untracked").unwrap();
+        assert!(remove(&repo, path).is_err());
+        assert!(path.join("untracked.txt").exists());
+        remove_confirmed(&repo, path).unwrap();
+        assert!(!path.exists());
+        assert!(list(&repo, &root).unwrap().is_empty());
+        assert!(run(git(&repo).args(["show-ref", "--verify", &format!("refs/heads/{branch}")])).is_ok());
+        assert!(repo.join("a.txt").exists());
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
     }
 
     #[test]

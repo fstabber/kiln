@@ -19,6 +19,7 @@ pub(crate) struct WorktreesState {
     /// `None` until the projects have been looked through.
     found: Option<Vec<Found>>,
     removing: HashSet<PathBuf>,
+    confirming: Option<PathBuf>,
     errors: HashMap<PathBuf, String>,
 }
 
@@ -64,10 +65,11 @@ impl Workspace {
         if !modal.worktrees.removing.insert(path.clone()) {
             return;
         }
+        modal.worktrees.confirming = None;
         modal.worktrees.errors.remove(&path);
         cx.notify();
         let at = path.clone();
-        let remove = cx.background_executor().spawn(async move { worktree::remove(&repo, &at) });
+        let remove = cx.background_executor().spawn(async move { worktree::remove_confirmed(&repo, &at) });
         cx.spawn(async move |this, cx| {
             let removed = remove.await;
             let _ = this.update(cx, |this, cx| {
@@ -153,18 +155,44 @@ impl Workspace {
                 } else if state.removing.contains(path) {
                     div().text_xs().text_color(theme.muted).child("Removing…")
                 } else {
-                    let (repo, path) = (f.repo.clone(), path.clone());
+                    let path = path.clone();
                     div().child(
                         settings_button(("remove-worktree", i), theme, false)
                             .gap_1p5()
                             .child(icon(Icon::Trash2, 14.))
                             .child("Remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_listed_worktree(repo.clone(), path.clone(), cx)
+                                if let Some(modal) = &mut this.settings_modal {
+                                    modal.worktrees.confirming = Some(path.clone());
+                                    modal.worktrees.errors.remove(&path);
+                                }
+                                cx.notify();
                             })),
                     )
                 };
                 setting_row(Some(row_icon(theme, Icon::GitFork)), label, Some(hint(theme, about)), control)
+                    .children((state.confirming.as_ref() == Some(path) && user.is_none()).then(|| {
+                        let (repo, path) = (f.repo.clone(), path.clone());
+                        div().pl(px(40.)).flex().flex_col().gap_2()
+                            .child(div().text_xs().text_color(theme.warn).child(
+                                "Delete this worktree? All files in this folder, including modified and untracked files, will be permanently deleted. The branch will be kept."
+                            ))
+                            .child(div().flex().gap_2()
+                                .child(settings_button(("cancel-remove-worktree", i), theme, false)
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(modal) = &mut this.settings_modal {
+                                            modal.worktrees.confirming = None;
+                                        }
+                                        cx.notify();
+                                    })))
+                                .child(settings_button(("confirm-remove-worktree", i), theme, false)
+                                    .text_color(theme.warn)
+                                    .child("Delete worktree and changes")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_listed_worktree(repo.clone(), path.clone(), cx);
+                                    }))))
+                    }))
                     .children(state.errors.get(path).map(|e| {
                         div().pl(px(40.)).text_xs().text_color(theme.warn).child(e.clone())
                     }))
