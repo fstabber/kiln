@@ -175,6 +175,21 @@ impl Store {
         true
     }
 
+    /// Move an idle thread between registered projects while retaining its history.
+    pub fn switch_project(&mut self, id: u64, dir: &Path) -> bool {
+        let Some(target) = self.projects.iter().position(|p| p.dir == dir) else { return false };
+        let Some((source, index)) = self.locate_thread(id) else { return false };
+        if self.thread(id).is_some_and(|t| t.status == Status::Running) { return false; }
+        if source == Some(target) { return true; }
+        let mut thread = match source {
+            Some(source) => self.projects[source].threads.remove(index),
+            None => self.projectless_threads.remove(index),
+        };
+        thread.move_to(Checkout::Project);
+        self.projects[target].threads.push(thread);
+        true
+    }
+
     /// Reset turns whose child processes did not survive an app restart.
     pub fn recover_interrupted_turns(&mut self) {
         for thread in self.threads_mut() {
@@ -960,4 +975,25 @@ mod tests {
         let c = s.add_thread(0, Agent::Claude, 0).unwrap();
         assert!(c != a && c != b);
     }
+    #[test]
+    fn switching_projects_preserves_history_and_refuses_running_threads() {
+        let mut store = Store::default();
+        let source = store.add_project(Path::new("/source"));
+        let target = store.add_project(Path::new("/target"));
+        let id = store.add_thread(source, Agent::Claude, 0).unwrap();
+        let thread = store.thread_mut(id).unwrap();
+        thread.messages.push(Message::user("Continue this work"));
+        thread.session_id = Some("old-session".into());
+        thread.status = Status::Running;
+        assert!(!store.switch_project(id, Path::new("/target")));
+        store.thread_mut(id).unwrap().status = Status::Idle;
+        assert!(!store.switch_project(id, Path::new("/unknown")));
+        assert!(store.switch_project(id, Path::new("/target")));
+        assert!(store.projects[source].threads.is_empty());
+        assert_eq!(store.projects[target].threads[0].id, id);
+        let thread = store.thread(id).unwrap();
+        assert_eq!(thread.messages[0].body, "Continue this work");
+        assert!(thread.session_id.is_none() && thread.handoff);
+    }
+
 }

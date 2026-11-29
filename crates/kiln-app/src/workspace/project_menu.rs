@@ -61,6 +61,23 @@ impl Workspace {
                     })),
             );
         }
+        if !thread.can_change_agent() && thread.status != kiln_core::Status::Running {
+            let id = thread.id;
+            for (index, target) in self.store.projects.iter().enumerate() {
+                if project.is_some_and(|p| target.dir == p.dir) { continue; }
+                let dir = target.dir.clone();
+                menu = menu.child(
+                    self.menu_item(format!("switch-project-{index}"), None,
+                        format!("Move to {}", target.name), None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.switch_context(id, kiln_core::checkout::SwitchRequest {
+                            project: dir.clone(), worktree: None,
+                        }, false, cx);
+                    })),
+                );
+            }
+        }
         if let Some(project) = project {
             let dir = project.dir.clone();
             menu = menu.child(
