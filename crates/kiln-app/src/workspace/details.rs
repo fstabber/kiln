@@ -157,6 +157,10 @@ impl Workspace {
             );
         }
 
+        if self.store.settings.context_meter {
+            card = card.child(rule()).child(context_section(thread.context.as_ref(), theme));
+        }
+
         // The project's threads, running ones first.
         if let Some(project) = project.filter(|p| p.threads.len() > 1) {
             let mut threads: Vec<&Thread> = project.threads.iter().filter(|t| !t.settled || t.id == id).collect();
@@ -189,4 +193,50 @@ impl Workspace {
         }
         card
     }
+}
+
+/// How full the session's context is: a bar that fills with the window, then the counts.
+fn context_section(usage: Option<&kiln_core::ContextUsage>, theme: Theme) -> impl IntoElement {
+    use crate::transcript::tokens;
+    let percent = usage.and_then(kiln_core::ContextUsage::percent);
+    let compacts = usage.is_some_and(kiln_core::ContextUsage::compacts_next_turn);
+    let color = if compacts { theme.warn } else { theme.accent };
+    let mut lines = vec![];
+    match usage {
+        Some(usage) => {
+            lines.push(match usage.window {
+                Some(window) => format!("{} of {} tokens", tokens(usage.used), tokens(window)),
+                None => format!("{} tokens", tokens(usage.used)),
+            });
+            let mut split = vec![];
+            if let Some(cached) = usage.cached {
+                split.push(format!("Cached {}", tokens(cached)));
+                let fresh = usage.used.saturating_sub(cached).saturating_sub(usage.output.unwrap_or(0));
+                split.push(format!("New input {}", tokens(fresh)));
+            }
+            if let Some(output) = usage.output {
+                split.push(format!("Output {}", tokens(output)));
+            }
+            if !split.is_empty() {
+                lines.push(split.join(" · "));
+            }
+            lines.extend(usage.parts.iter().map(|(name, n)| format!("{name}: {}", tokens(*n))));
+            lines.push(match usage.compact_at {
+                Some(_) if compacts => "The next turn will likely compact first".into(),
+                Some(at) => format!("Compacts automatically at about {}", tokens(at)),
+                None => "Automatic compaction is off".into(),
+            });
+        }
+        None => lines.push("Usage shows once the agent finishes its next turn".into()),
+    }
+    let filled = percent.map_or(0., |p| p as f32 / 100.);
+    div().flex().flex_col().gap_1p5().px_3().py_2p5()
+        .child(div().flex().items_center().gap_2p5().text_sm()
+            .child(assets::icon(Icon::ChartPie, 15.).text_color(theme.muted))
+            .child(div().flex_1().child("Context window"))
+            .children(percent.map(|p| div().text_xs().font_family(MONO)
+                .text_color(if compacts { theme.warn } else { theme.muted }).child(format!("{p}%")))))
+        .child(div().h(px(4.)).w_full().rounded_full().bg(theme.border)
+            .child(div().h_full().rounded_full().bg(color).w(gpui::relative(filled))))
+        .children(lines.into_iter().map(|line| div().text_xs().text_color(theme.muted).child(line)))
 }

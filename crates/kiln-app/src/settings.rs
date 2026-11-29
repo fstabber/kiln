@@ -183,7 +183,7 @@ impl Workspace {
         let context_meter = setting_row(
             Some(row_icon(theme, Icon::ChartPie)),
             "Context window",
-            Some(hint(theme, "Show how full the thread's context is next to the send button.")),
+            Some(hint(theme, "Show how full the thread's context is in thread details.")),
             self.segmented(
                 "context-meter",
                 settings.context_meter,
