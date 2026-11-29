@@ -18,6 +18,12 @@ pub(crate) fn show(body: &'static str) {
     let _ = std::thread::Builder::new()
         .name("system-notification".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = initialize_macos_notifications() {
+                eprintln!("kiln: could not initialize system notifications: {error}");
+                return;
+            }
+
             if let Err(error) = notify_rust::Notification::new()
                 .appname("Kiln")
                 .summary("Kiln")
@@ -27,6 +33,22 @@ pub(crate) fn show(body: &'static str) {
                 eprintln!("kiln: could not deliver system notification: {error}");
             }
         });
+}
+
+#[cfg(target_os = "macos")]
+fn initialize_macos_notifications() -> Result<(), &'static str> {
+    static INITIALIZED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    INITIALIZED
+        .get_or_init(|| {
+            // The unbundled app uses the backend's Finder fallback explicitly.
+            // Automatic initialization looks up an app named "use_default" via
+            // AppleScript, which opens a macOS application chooser. Serialize
+            // initialization because notifications can arrive concurrently.
+            notify_rust::set_application("com.apple.Finder").map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(String::as_str)
 }
 
 #[cfg(test)]
