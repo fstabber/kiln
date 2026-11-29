@@ -45,6 +45,7 @@ impl Workspace {
             }
             Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
             Action::Hold => {}
+            Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
         }
         cx.notify();
         Ok(())

@@ -7,6 +7,7 @@ pub mod codex;
 pub mod process;
 pub mod project;
 pub mod usage;
+pub mod usage_history;
 pub mod visualization;
 pub mod worktree;
 

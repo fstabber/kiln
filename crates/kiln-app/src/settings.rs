@@ -43,7 +43,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::General, Page::Composer, Page::Agents, Page::Projects, Page::Usage];
+    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Agents, Page::Projects];
 
     fn name(self) -> &'static str {
         match self {
@@ -79,7 +79,7 @@ impl Workspace {
         self.open_settings_at(Page::General, window, cx);
     }
 
-    /// Open the Settings dialog on its Usage page.
+    /// Open the standalone usage dialog.
     pub(crate) fn open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(Page::Usage, window, cx);
     }
@@ -173,6 +173,7 @@ impl Workspace {
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
         let modal = self.settings_modal.as_ref()?;
+        if modal.page == Page::Usage { return Some(self.usage_modal(cx)); }
         let theme = self.theme;
         let settings = &self.store.settings;
 
@@ -567,7 +568,7 @@ impl Workspace {
                                             "Worktrees",
                                             self.worktree_settings(cx),
                                         )),
-                                    Page::Usage => d.children(self.usage_page(cx)),
+                                    Page::Usage => d,
                                 }),
                         )
                         .children(self.worktree_overlays(cx)),

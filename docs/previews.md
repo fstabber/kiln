@@ -70,6 +70,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `view` | `view`: one of the view names above | Change the focused view. |
 | `panel` | `open`: boolean | Show or hide the changes panel in workspace view. |
 | `scroll` | `pixels`: number | Scroll the transcript by logical pixels. |
+| `usage` | `tab`: `limits`, `activity` or `spend`; optional `hover` (chart column), `confirm` (boolean) | Open the Usage dialog on sample data. |
 | `hold` | — | Keep the current frame for its duration. |
 
 ```json

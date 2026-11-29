@@ -1,6 +1,6 @@
 //! Subscription usage limits, read from each provider's own CLI without starting a turn.
 
-use kiln_core::usage::{parse_timestamp, window_label, SubscriptionUsage, UsageWindow};
+use kiln_core::usage::{parse_timestamp, window_label, SubscriptionUsage, UsageReset, UsageResets, UsageWindow};
 use kiln_core::Agent;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Write};
@@ -45,6 +45,28 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
     match agent {
         Agent::Claude => claude_usage(&answer),
         Agent::Codex => codex_usage(&answer),
+    }
+}
+
+/// Redeem one free banked reset. The caller retains the key if the result is uncertain.
+pub fn redeem_codex_reset(credit_id: Option<&str>, key: &str) -> Result<String, String> {
+    let answer = ask(codex_command(), &[
+        json!({ "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "kiln", "version": env!("CARGO_PKG_VERSION") } } }),
+        json!({ "method": "initialized" }),
+        json!({ "id": 2, "method": "account/rateLimitResetCredit/consume", "params": { "creditId": credit_id, "idempotencyKey": key } }),
+    ], |m| m["id"] == 2).map_err(|_| "Could not confirm the reset. Refresh usage before retrying; retrying this reset uses the same request key.".to_string())?;
+    reset_outcome(&answer)
+}
+
+fn reset_outcome(answer: &Value) -> Result<String, String> {
+    if let Some(error) = answer["error"]["message"].as_str() {
+        return Err(format!("Codex could not redeem the reset: {error}"));
+    }
+    match answer["result"]["outcome"].as_str() {
+        Some("reset" | "alreadyRedeemed") => Ok("Reset redeemed. Usage may take a moment to update.".into()),
+        Some("nothingToReset") => Ok("No allowance is eligible for a reset. Your reset was not used.".into()),
+        Some("noCredit") => Ok("No banked resets are available.".into()),
+        _ => Err("Codex returned an unknown reset result. Refresh usage before trying again.".into()),
     }
 }
 
@@ -144,7 +166,7 @@ fn claude_usage(answer: &Value) -> Result<SubscriptionUsage, String> {
             })
         }).collect(),
     };
-    Ok(SubscriptionUsage { plan: usage["subscription_type"].as_str().map(Into::into), windows })
+    Ok(SubscriptionUsage { plan: usage["subscription_type"].as_str().map(Into::into), windows, resets: None })
 }
 
 fn claude_row(row: &Value) -> Option<UsageWindow> {
@@ -185,7 +207,18 @@ fn codex_usage(answer: &Value) -> Result<SubscriptionUsage, String> {
     if windows.is_empty() {
         return Err("Codex reports no usage limits for this account.".into());
     }
-    Ok(SubscriptionUsage { plan: main["planType"].as_str().map(Into::into), windows })
+    let resets = result["rateLimitResetCredits"]["availableCount"].as_u64().map(|available| UsageResets {
+        available,
+        credits: result["rateLimitResetCredits"]["credits"].as_array().into_iter().flatten()
+            .filter(|credit| credit["status"] == "available" && credit["resetType"] == "codexRateLimits")
+            .filter_map(|credit| Some(UsageReset {
+                id: credit["id"].as_str()?.into(),
+                title: credit["title"].as_str().unwrap_or("Codex allowance reset").into(),
+                description: credit["description"].as_str().map(Into::into),
+                expires_at: credit["expiresAt"].as_u64(),
+            })).collect(),
+    });
+    Ok(SubscriptionUsage { plan: main["planType"].as_str().map(Into::into), windows, resets })
 }
 
 fn codex_windows(snapshot: &Value, name: Option<&str>) -> Vec<UsageWindow> {
@@ -214,6 +247,37 @@ fn capitalized(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_banked_resets_without_confusing_unknown_with_empty() {
+        let mut answer = json!({ "result": { "rateLimits": {
+            "primary": { "usedPercent": 95 }
+        } } });
+        assert!(codex_usage(&answer).unwrap().resets.is_none());
+        answer["result"]["rateLimitResetCredits"] = json!({ "availableCount": 3, "credits": [
+            { "id": "one", "status": "available", "resetType": "codexRateLimits", "title": "Full reset", "expiresAt": 2000 },
+            { "id": "used", "status": "redeemed", "resetType": "codexRateLimits" },
+            { "id": "future", "status": "available", "resetType": "unknown" }
+        ] });
+        let resets = codex_usage(&answer).unwrap().resets.unwrap();
+        assert_eq!(resets.available, 3);
+        assert_eq!(resets.credits.len(), 1);
+        assert_eq!(resets.credits[0].id, "one");
+        assert_eq!(resets.credits[0].expires_at, Some(2000));
+        answer["result"]["rateLimitResetCredits"] = json!({ "availableCount": 2, "credits": null });
+        let resets = codex_usage(&answer).unwrap().resets.unwrap();
+        assert_eq!(resets.available, 2);
+        assert!(resets.credits.is_empty());
+    }
+
+    #[test]
+    fn explains_reset_results_and_does_not_assume_success() {
+        for outcome in ["reset", "alreadyRedeemed", "nothingToReset", "noCredit"] {
+            assert!(reset_outcome(&json!({ "result": { "outcome": outcome } })).is_ok());
+        }
+        assert!(reset_outcome(&json!({ "result": {} })).is_err());
+        assert!(reset_outcome(&json!({ "error": { "message": "Not eligible" } })).unwrap_err().contains("Not eligible"));
+    }
 
     #[test]
     fn reads_claude_usage_rows() {

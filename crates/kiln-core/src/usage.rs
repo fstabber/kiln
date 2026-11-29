@@ -6,6 +6,22 @@ pub struct SubscriptionUsage {
     /// The plan's name as the provider gives it, such as `pro`.
     pub plan: Option<String>,
     pub windows: Vec<UsageWindow>,
+    /// None when the provider does not expose banked resets.
+    pub resets: Option<UsageResets>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageResets {
+    pub available: u64,
+    pub credits: Vec<UsageReset>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageReset {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub expires_at: Option<u64>,
 }
 
 /// One allowance that refills when its window resets.

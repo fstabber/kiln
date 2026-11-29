@@ -24,6 +24,14 @@ pub(crate) enum Action {
     View { view: View },
     Panel { open: bool },
     Scroll { pixels: f32 },
+    /// Open the Usage dialog on sample data: `limits`, `activity` or `spend`.
+    Usage {
+        tab: String,
+        #[serde(default)]
+        hover: Option<usize>,
+        #[serde(default)]
+        confirm: bool,
+    },
     Hold,
 }
 
