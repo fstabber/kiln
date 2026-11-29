@@ -2,6 +2,7 @@ mod assets;
 mod browser;
 mod commands;
 mod file_reference;
+mod logs;
 mod media;
 mod persist;
 mod notifications;
@@ -40,6 +41,10 @@ fn main() {
         }
         return;
     }
+    let data_dir = persist::state_path().parent().map(std::path::PathBuf::from).unwrap_or_default();
+    // Settings load with the window; until then the build's default applies.
+    logs::init(logs::dir(&data_dir), cfg!(debug_assertions));
+    log::debug!("data in {}", data_dir.display());
     gpui_platform::application().with_assets(assets::Assets).run(|cx: &mut App| {
         assets::load_icon_font(cx).expect("failed to load the icon font");
         text_input::bind_keys(cx);

@@ -20,7 +20,7 @@ pub(crate) fn show(body: &'static str) {
         .spawn(move || {
             #[cfg(target_os = "macos")]
             if let Err(error) = initialize_macos_notifications() {
-                eprintln!("kiln: could not initialize system notifications: {error}");
+                log::warn!("could not initialize system notifications: {error}");
                 return;
             }
 
@@ -30,7 +30,7 @@ pub(crate) fn show(body: &'static str) {
                 .body(body)
                 .show()
             {
-                eprintln!("kiln: could not deliver system notification: {error}");
+                log::warn!("could not deliver system notification: {error}");
             }
         });
 }

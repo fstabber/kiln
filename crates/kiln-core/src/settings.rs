@@ -99,6 +99,16 @@ pub struct Settings {
     pub sidebar_width: Option<u32>,
     /// Width of the right panel in pixels, once the user has resized it.
     pub panel_width: Option<u32>,
+    /// Write debug logs to a file on this computer. Unset follows the build:
+    /// on in development builds, off in release builds.
+    pub debug_logs: Option<bool>,
+}
+
+impl Settings {
+    /// Whether debug logs are written, after the build's default.
+    pub fn debug_logs(&self) -> bool {
+        self.debug_logs.unwrap_or(cfg!(debug_assertions))
+    }
 }
 
 impl Default for Settings {
@@ -118,6 +128,7 @@ impl Default for Settings {
             open_in: None,
             sidebar_width: None,
             panel_width: None,
+            debug_logs: None,
         }
     }
 }
@@ -137,6 +148,7 @@ mod tests {
         assert_eq!(s.fetch, Fetch::Ask);
         assert_eq!(s.follow_up, FollowUp::Queue);
         assert_eq!(FollowUp::Queue.other(), FollowUp::Steer);
+        assert_eq!(s.debug_logs(), cfg!(debug_assertions));
     }
 
     #[test]

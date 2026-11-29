@@ -133,6 +133,38 @@ mod tests {
     }
 
     #[test]
+    fn restores_workspace_and_accepts_older_state() {
+        use kiln_core::store::{SavedPanel, SavedTab};
+        let path = temp("workspace");
+        let mut store = sample_store();
+        let id = store.first_thread_id().unwrap();
+        store.workspace.selected = Some(id);
+        store.workspace.panels.insert(id, SavedPanel {
+            open: false,
+            tabs: vec![SavedTab::Diff("src/main.rs".into()), SavedTab::Browser {
+                title: "Local preview".into(), url: "http://localhost:3000/page".into(),
+            }],
+            active: Some(1),
+        });
+        store.settings.thread_details = true;
+        save(&path, &store).unwrap();
+        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.workspace.selected, Some(id));
+        let panel = &back.workspace.panels[&id];
+        assert!(!panel.open);
+        assert_eq!(panel.active, Some(1));
+        assert!(matches!(&panel.tabs[0], SavedTab::Diff(p) if p == "src/main.rs"));
+        assert!(matches!(&panel.tabs[1], SavedTab::Browser { url, .. } if url == "http://localhost:3000/page"));
+        assert!(back.settings.thread_details);
+        let mut old = serde_json::to_value(File { version: VERSION, store }).unwrap();
+        old["store"].as_object_mut().unwrap().remove("workspace");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected legacy state") };
+        assert!(back.workspace.panels.is_empty());
+        assert_eq!(back.workspace.selected, None);
+    }
+
+    #[test]
     fn round_trips_sessions_policy_and_settings() {
         let path = temp("roundtrip");
         let mut store = sample_store();
@@ -163,6 +195,7 @@ mod tests {
             open_in: Some("dev.zed.Zed".into()),
             sidebar_width: Some(300),
             panel_width: Some(560),
+            debug_logs: Some(true),
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

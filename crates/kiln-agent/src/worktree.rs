@@ -318,6 +318,11 @@ pub struct Listed {
 /// folder Kiln makes them in. Others the user made are left out.
 pub fn list(repo: &Path, root: &Path) -> io::Result<Vec<Listed>> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    Ok(list_all(repo)?.into_iter().filter(|tree| tree.path.starts_with(&root) && tree.path != root).collect())
+}
+
+/// All Git-registered worktrees, including ones created outside Kiln.
+pub fn list_all(repo: &Path) -> io::Result<Vec<Listed>> {
     let out = run(git(repo).args(["worktree", "list", "--porcelain"]))?;
     let mut trees = vec![];
     for record in out.split("\n\n") {
@@ -332,9 +337,6 @@ pub fn list(repo: &Path, root: &Path) -> io::Result<Vec<Listed>> {
         }
         let Some(path) = path else { continue };
         let path = path.canonicalize().unwrap_or(path);
-        if !path.starts_with(&root) || path == root {
-            continue;
-        }
         let changed = path.is_dir().then(|| changed_files(&path).ok()).flatten();
         trees.push(Listed { path, branch, changed });
     }

@@ -2605,6 +2605,7 @@ dependencies = [
  "async-channel",
  "kiln-core",
  "libc",
+ "log",
  "serde_json",
 ]
 
@@ -2623,6 +2624,7 @@ dependencies = [
  "image",
  "kiln-agent",
  "kiln-core",
+ "log",
  "lucide-icons",
  "notify-rust",
  "percent-encoding",

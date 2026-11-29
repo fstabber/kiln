@@ -1,6 +1,7 @@
 //! The workspace's settings dialog.
 
 pub(crate) mod spelling;
+pub(crate) mod usage;
 mod worktrees;
 
 use crate::theme::Theme;
@@ -38,10 +39,11 @@ enum Page {
     Composer,
     Agents,
     Projects,
+    Usage,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Agents, Page::Projects];
+    const ALL: [Page; 5] = [Page::General, Page::Composer, Page::Agents, Page::Projects, Page::Usage];
 
     fn name(self) -> &'static str {
         match self {
@@ -49,6 +51,7 @@ impl Page {
             Page::Composer => "Composer",
             Page::Agents => "Agents",
             Page::Projects => "Projects",
+            Page::Usage => "Usage",
         }
     }
 }
@@ -73,7 +76,18 @@ pub(crate) struct SettingsModal {
 
 impl Workspace {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_modal.is_some() {
+        self.open_settings_at(Page::General, window, cx);
+    }
+
+    /// Open the Settings dialog on its Usage page.
+    pub(crate) fn open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Page::Usage, window, cx);
+    }
+
+    fn open_settings_at(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = &mut self.settings_modal {
+            modal.page = page;
+            self.show_settings_page(cx);
             return;
         }
         self.palette = None;
@@ -90,10 +104,18 @@ impl Workspace {
         self.settings_modal = Some(SettingsModal {
             focus,
             previous_focus,
-            page: Page::General,
+            page,
             worktrees: Default::default(),
         });
         self.load_worktrees(cx);
+        self.show_settings_page(cx);
+    }
+
+    /// Bring the current page's data up to date.
+    fn show_settings_page(&mut self, cx: &mut Context<Self>) {
+        if self.settings_modal.as_ref().is_some_and(|modal| modal.page == Page::Usage) {
+            self.refresh_usage_if_stale(cx);
+        }
         cx.notify();
     }
 
@@ -179,6 +201,24 @@ impl Workspace {
                 settings.system_notifications,
                 [(true, "On", None), (false, "Off", None)],
                 |s, value| s.system_notifications = value,
+                cx,
+            ),
+        );
+        let debug_logs = setting_row(
+            Some(row_icon(theme, Icon::Bug)),
+            "Debug logs",
+            Some(hint(
+                theme,
+                format!(
+                    "Kept only on this computer, in {}",
+                    self.log_dir().display()
+                ),
+            )),
+            self.segmented(
+                "debug-logs",
+                settings.debug_logs(),
+                [(true, "On", None), (false, "Off", None)],
+                |s, value| s.debug_logs = Some(value),
                 cx,
             ),
         );
@@ -506,7 +546,10 @@ impl Workspace {
                                 .pb_5()
                                 .map(|d| match modal.page {
                                     Page::General => {
-                                        d.child(settings_card(theme, [appearance, notifications].into_iter().chain(open_in)))
+                                        d.child(settings_card(
+                                            theme,
+                                            [appearance, notifications].into_iter().chain(open_in).chain([debug_logs]),
+                                        ))
                                     }
                                     Page::Composer => d.child(settings_card(
                                         theme,
@@ -524,6 +567,7 @@ impl Workspace {
                                             "Worktrees",
                                             self.worktree_settings(cx),
                                         )),
+                                    Page::Usage => d.children(self.usage_page(cx)),
                                 }),
                         )
                         .children(self.worktree_overlays(cx)),
@@ -562,7 +606,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(modal) = &mut this.settings_modal {
                             modal.page = page;
-                            cx.notify();
+                            this.show_settings_page(cx);
                         }
                     }))
             }))
