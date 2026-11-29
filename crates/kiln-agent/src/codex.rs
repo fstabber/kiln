@@ -28,6 +28,8 @@ pub struct Turn {
     pub effort: String,
     pub permission_mode: PermissionMode,
     pub policy: Policy,
+    /// Compact the resumed thread's context instead of sending the prompt.
+    pub compact: bool,
 }
 
 /// The live connection for replying to approvals and stopping this turn.
@@ -216,11 +218,22 @@ fn drive(
                         items.remove(id);
                     }
                 }
+                // A compaction answers without its turn id, so it comes from here.
+                "turn/started" if turn.compact => {
+                    if let Some(id) = params["turn"]["id"].as_str() {
+                        wire.0.lock().unwrap_or_else(|e| e.into_inner()).turn =
+                            Some((thread_id.clone(), id.to_string()));
+                    }
+                }
                 "turn/completed" => return turn_result(&params["turn"]),
                 _ => {}
             }
-            if let Some(event) = notification(method, params) {
-                emit(event)?;
+            match notification(method, params) {
+                Some(AgentEvent::Compacted { before, after, .. }) if turn.compact => {
+                    emit(AgentEvent::Compacted { auto: false, before, after })?;
+                }
+                Some(event) => emit(event)?,
+                None => {}
             }
             continue;
         }
@@ -274,13 +287,17 @@ fn drive(
                 if let Some(model) = result["model"].as_str() {
                     emit(AgentEvent::Model(model.to_string()))?;
                 }
-                wire.send(json!({ "id": 3, "method": "turn/start", "params": {
-                    "threadId": id,
-                    "input": turn_input(&turn.prompt, &turn.attachments),
-                    "effort": turn.effort,
-                }}))?;
+                if turn.compact {
+                    wire.send(json!({ "id": 3, "method": "thread/compact/start", "params": { "threadId": id } }))?;
+                } else {
+                    wire.send(json!({ "id": 3, "method": "turn/start", "params": {
+                        "threadId": id,
+                        "input": turn_input(&turn.prompt, &turn.attachments),
+                        "effort": turn.effort,
+                    }}))?;
+                }
             }
-            Some(3) => {
+            Some(3) if !turn.compact => {
                 let id = message["result"]["turn"]["id"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("Codex did not return a turn id"))?;
@@ -307,6 +324,7 @@ mod tests {
             effort: "medium".into(),
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
+            compact: false,
         }
     }
 
@@ -377,6 +395,29 @@ mod tests {
             AgentEvent::Done { error: None }
         );
         assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn a_requested_compaction_replaces_the_prompt_and_is_marked_manual() {
+        let mut turn = turn();
+        turn.resume = Some("session".into());
+        turn.compact = true;
+        let handshake = FIXTURE_HANDSHAKE.replace("*'\"method\":\"turn/start\"'*", "*'\"method\":\"thread/compact/start\"'*")
+            .replace(r#"echo '{"id":3,"result":{"turn":{"id":"turn"}}}'"#, r#"echo '{"id":3,"result":{}}'"#);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!(r#"{handshake}
+            echo '{{"method":"turn/started","params":{{"threadId":"session","turn":{{"id":"turn"}}}}}}'
+            echo '{{"method":"item/started","params":{{"threadId":"session","item":{{"type":"contextCompaction","id":"c"}}}}}}'
+            echo '{{"method":"item/completed","params":{{"threadId":"session","item":{{"type":"contextCompaction","id":"c"}}}}}}'
+            echo '{{"method":"turn/completed","params":{{"threadId":"session","turn":{{"status":"completed"}}}}}}'
+        "#)]);
+        let (_, _, events) = run_command(cmd, turn).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| events.recv_blocking().ok()).skip(2).collect();
+        assert_eq!(events, [
+            AgentEvent::Compacting,
+            AgentEvent::Compacted { auto: false, before: None, after: None },
+            AgentEvent::Done { error: None },
+        ]);
     }
 
     #[test]

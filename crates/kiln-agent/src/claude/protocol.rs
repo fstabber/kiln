@@ -1,7 +1,7 @@
 use super::Turn;
 use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
 use kiln_core::policy::{capability_for_tool, Capability, Decision, PermissionMode, Place};
-use kiln_core::{Attachment, AttachmentContent};
+use kiln_core::{Attachment, AttachmentContent, ContextUsage};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,17 @@ pub(super) fn parse_line(line: &str) -> Vec<AgentEvent> {
             if let Some(mode) = mode {
                 out.push(AgentEvent::PermissionMode(mode));
             }
+        }
+        Some("system") if v["subtype"] == "status" && v["status"] == "compacting" => {
+            out.push(AgentEvent::Compacting);
+        }
+        Some("system") if v["subtype"] == "compact_boundary" => {
+            let meta = &v["compact_metadata"];
+            out.push(AgentEvent::Compacted {
+                auto: meta["trigger"] == "auto",
+                before: meta["pre_tokens"].as_u64(),
+                after: meta["post_tokens"].as_u64(),
+            });
         }
         // Partial text of the main agent's message; a subagent's would interleave.
         Some("stream_event") if v["parent_tool_use_id"].is_null() => {
@@ -133,6 +144,37 @@ fn target(tool: &str, input: &Value) -> Option<PathBuf> {
         }
         _ => None,
     }
+}
+
+/// Asks how full the context is. Claude answers from the last response's
+/// usage, without calling the API.
+pub(super) const CONTEXT_REQUEST: &str = "kiln-context";
+
+pub(super) fn context_request() -> Value {
+    json!({ "type": "control_request", "request_id": CONTEXT_REQUEST,
+        "request": { "subtype": "get_context_usage", "detail": "summary" } })
+}
+
+/// The answer to `context_request`, or `None` when Claude could not tell.
+pub(super) fn context_usage(response: &Value) -> Option<ContextUsage> {
+    let usage = &response["response"];
+    let window = usage["maxTokens"].as_u64().filter(|w| *w > 0);
+    let api = &usage["apiUsage"];
+    // The rest are deferred tools, which are not loaded, and room left over.
+    let parts = usage["categories"].as_array().into_iter().flatten()
+        .filter_map(|part| Some((part["name"].as_str()?, part["tokens"].as_u64()?)))
+        .filter(|(name, tokens)| *tokens > 0
+            && !name.contains("(deferred)") && !matches!(*name, "Autocompact buffer" | "Free space"))
+        .map(|(name, tokens)| (name.to_owned(), tokens))
+        .collect();
+    Some(ContextUsage {
+        used: usage["totalTokens"].as_u64()?,
+        window,
+        compact_at: usage["autoCompactThreshold"].as_u64().filter(|_| usage["isAutoCompactEnabled"] != false),
+        cached: api["cache_read_input_tokens"].as_u64(),
+        output: api["output_tokens"].as_u64(),
+        parts,
+    })
 }
 
 pub(super) fn user_message(text: &str, attachments: &[Attachment]) -> Value {
@@ -270,6 +312,34 @@ mod tests {
         let shown = describe_input(&write);
         assert!(shown.starts_with("file_path: /p/a\ncontent: é"));
         assert!(shown.ends_with("… (5 more characters)"));
+    }
+
+    #[test]
+    fn reports_compaction_and_context_usage() {
+        assert_eq!(parse_line(r#"{"type":"system","subtype":"status","status":"compacting"}"#), vec![AgentEvent::Compacting]);
+        assert!(parse_line(r#"{"type":"system","subtype":"status","status":null}"#).is_empty());
+        assert_eq!(
+            parse_line(r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":171000}}"#),
+            vec![AgentEvent::Compacted { auto: true, before: Some(171_000), after: None }]
+        );
+        let answer = json!({ "subtype": "success", "request_id": CONTEXT_REQUEST, "response": {
+            "totalTokens": 19_866, "maxTokens": 1_000_000, "autoCompactThreshold": 967_000, "isAutoCompactEnabled": true,
+            "apiUsage": { "input_tokens": 2, "output_tokens": 4, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 19_864 },
+            "categories": [
+                { "name": "System prompt", "tokens": 2_814 },
+                { "name": "System tools (deferred)", "tokens": 12_604 },
+                { "name": "Messages", "tokens": 4_044 },
+                { "name": "Autocompact buffer", "tokens": 33_000 },
+                { "name": "Free space", "tokens": 947_134 },
+            ],
+        }});
+        assert_eq!(context_usage(&answer), Some(ContextUsage {
+            used: 19_866, window: Some(1_000_000), compact_at: Some(967_000), cached: Some(19_864), output: Some(4),
+            parts: vec![("System prompt".into(), 2_814), ("Messages".into(), 4_044)],
+        }));
+        let off = json!({ "response": { "totalTokens": 5, "maxTokens": 200_000, "autoCompactThreshold": 167_000, "isAutoCompactEnabled": false }});
+        assert_eq!(context_usage(&off).unwrap().compact_at, None);
+        assert_eq!(context_usage(&json!({ "subtype": "error", "error": "unsupported" })), None);
     }
 
     #[test]

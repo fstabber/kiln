@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Window,
 };
 use kiln_core::policy::{Decision, PermissionMode};
-use kiln_core::{Agent, Attachment, Effort, FollowUp, Prompt, Status, Thread};
+use kiln_core::{Agent, Attachment, ContextUsage, Effort, FollowUp, Prompt, Status, Thread};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -699,6 +699,30 @@ impl Workspace {
             }))
     }
 
+    /// Shown when the next message will likely make the agent compact first;
+    /// a click compacts now instead.
+    fn compact_button(&self, thread: &Thread, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let theme = self.theme;
+        let usage = thread.context.as_ref().filter(|usage| usage.compacts_next_turn())?;
+        if thread.status == Status::Running || thread.session_id.is_none() || thread.handoff {
+            return None;
+        }
+        let id = thread.id;
+        let full = usage.percent().map_or_else(|| "Context is nearly full".into(), |percent| format!("Context is {percent}% full"));
+        let detail = format!(
+            "Compact the context now\n{full}. {} will likely compact it before answering your next message.",
+            thread.agent.name(),
+        );
+        Some(div().id("compact").flex().flex_shrink_0().items_center().gap_1p5().h(px(26.)).px_2()
+            .rounded_md().text_xs().font_weight(FontWeight::MEDIUM).whitespace_nowrap()
+            .text_color(theme.text).cursor_pointer().hover(|h| h.bg(theme.hover))
+            .tooltip(tip(detail, theme))
+            .child(assets::icon(assets::Icon::FoldVertical, 13.).text_color(theme.warn))
+            .child("Compact")
+            .child(div().text_color(theme.muted).child(crate::transcript::tokens(usage.used)))
+            .on_click(cx.listener(move |this, _, _, cx| this.compact(id, cx))))
+    }
+
     fn composer_ready(&self, thread: &Thread, cx: &Context<Self>) -> bool {
         !self.attachment_jobs.contains(&thread.id)
             && (!thread.draft_attachments.is_empty() || !self.input.read(cx).text().trim().is_empty())
@@ -776,7 +800,8 @@ impl Workspace {
                 )
                 .child(
                     div().flex().items_center().gap_3().pl_0p5()
-                        .child(div().flex().items_center().gap_0p5()
+                        // The pickers give way first, so the send button stays in the card.
+                        .child(div().flex().min_w_0().overflow_hidden().items_center().gap_0p5()
                             .child(composer_tool("attach-file", assets::Icon::Paperclip, theme)
                                 .tooltip(tip("Attach text files, images or PDFs", theme))
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick_files(id, cx))))
@@ -786,6 +811,10 @@ impl Workspace {
                             .text_color(theme.muted).text_right()
                             .when(loading, |d| d.child("Adding attachments…"))
                             .when(!loading && running && !stopping, |d| d.child("Esc to stop")))
+                        .children(self.compact_button(thread, cx))
+                        .when(self.store.settings.context_meter, |d| {
+                            d.child(context_meter(thread.context.as_ref(), theme))
+                        })
                         .child(button),
                 ),
         )
@@ -794,6 +823,79 @@ impl Workspace {
         .pt_1()
         .pb_4()
     }
+}
+
+/// How full the session's context is, as a pie that fills with the window,
+/// with the counts on hover.
+fn context_meter(usage: Option<&ContextUsage>, theme: Theme) -> impl IntoElement {
+    use crate::transcript::tokens;
+    let detail = match usage {
+        Some(usage) => {
+            let mut lines = vec![match usage.percent() {
+                Some(percent) => format!("Context window · {percent}% full"),
+                None => "Context window".into(),
+            }];
+            lines.push(match usage.window {
+                Some(window) => format!("{} of {} tokens used", tokens(usage.used), tokens(window)),
+                None => format!("{} tokens used", tokens(usage.used)),
+            });
+            let mut split = vec![];
+            if let Some(cached) = usage.cached {
+                split.push(format!("Cached {}", tokens(cached)));
+                let fresh = usage.used.saturating_sub(cached).saturating_sub(usage.output.unwrap_or(0));
+                split.push(format!("New input {}", tokens(fresh)));
+            }
+            if let Some(output) = usage.output {
+                split.push(format!("Output {}", tokens(output)));
+            }
+            if !split.is_empty() {
+                lines.push(split.join(" · "));
+            }
+            lines.extend(usage.parts.iter().map(|(name, n)| format!("{name}: {}", tokens(*n))));
+            lines.push(match usage.compact_at {
+                Some(at) => format!("Compacts automatically at about {}", tokens(at)),
+                None => "Automatic compaction is off".into(),
+            });
+            lines.join("\n")
+        }
+        None => "Context window\nUsage shows once the agent finishes its next turn".into(),
+    };
+    let compacts = usage.is_some_and(ContextUsage::compacts_next_turn);
+    let color = if compacts { theme.warn } else { theme.muted };
+    let filled = usage.and_then(ContextUsage::percent).map_or(0., |percent| percent as f32 / 100.);
+    let track = theme.border;
+    div().id("context-meter").flex().flex_shrink_0().items_center().gap_1().px_1().h(px(26.))
+        .rounded_md().text_xs().whitespace_nowrap().text_color(color).hover(|h| h.bg(theme.hover))
+        .tooltip(tip(detail, theme))
+        .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) / 2.;
+            let at = |turn: f32| {
+                let angle = turn * std::f32::consts::TAU;
+                point(center.x + radius * angle.sin(), center.y - radius * angle.cos())
+            };
+            // A slice from twelve o'clock, clockwise; two arcs, as one cannot
+            // end where it starts.
+            let slice = |to: f32| {
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(center);
+                path.line_to(at(0.));
+                for end in [to / 2., to] {
+                    path.arc_to(point(radius, radius), px(0.), false, true, at(end));
+                }
+                path.close();
+                path.build().ok()
+            };
+            if let Some(path) = slice(1.) {
+                window.paint_path(path, track);
+            }
+            if filled > 0. {
+                if let Some(path) = slice(filled.min(0.999)) {
+                    window.paint_path(path, color);
+                }
+            }
+        }).size(px(13.)))
+        .when_some(usage.and_then(ContextUsage::percent), |d, percent| d.child(format!("{percent}%")))
 }
 
 fn composer_tool(id: &'static str, icon: assets::Icon, theme: Theme) -> gpui::Stateful<gpui::Div> {

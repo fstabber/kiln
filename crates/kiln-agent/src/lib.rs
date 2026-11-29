@@ -42,6 +42,13 @@ pub enum AgentEvent {
     /// The provider cleared a live request, for example on interruption.
     ApprovalResolved(ApprovalId),
     Notice(String),
+    /// The provider began compacting the conversation's context.
+    Compacting,
+    /// The provider replaced earlier turns with a summary. `auto` when it did
+    /// so on its own; the context sizes before and after, when known.
+    Compacted { auto: bool, before: Option<u64>, after: Option<u64> },
+    /// How full the session's context is now.
+    Context(kiln_core::ContextUsage),
     /// The turn finished. `error` carries a message when it failed.
     Done { error: Option<String> },
     /// The turn was stopped on request and its process has exited.

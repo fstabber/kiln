@@ -565,6 +565,12 @@ pub(super) fn activity_label(
         })
 }
 
+pub(super) fn compacting_label(id: u64, theme: Theme) -> impl IntoElement {
+    div().flex().items_center().gap_1p5().flex_shrink_0().whitespace_nowrap()
+        .child(assets::icon(Icon::FoldVertical, 13.))
+        .child(shimmer_label(id, "Compacting context", theme))
+}
+
 /// Sweep light over a single shaped text run, keeping glyph positions fixed.
 fn shimmer_label(id: u64, label: &'static str, theme: Theme) -> impl IntoElement {
     div().relative().text_color(theme.muted).child(label).with_animation(

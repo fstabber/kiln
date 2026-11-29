@@ -151,6 +151,18 @@ impl Workspace {
                 cx,
             ),
         );
+        let context_meter = setting_row(
+            Some(row_icon(theme, Icon::ChartPie)),
+            "Context window",
+            Some(hint(theme, "Show how full the thread's context is next to the send button.")),
+            self.segmented(
+                "context-meter",
+                settings.context_meter,
+                [(true, "Shown", None), (false, "Hidden", None)],
+                |s, value| s.context_meter = value,
+                cx,
+            ),
+        );
         let follow_up = setting_row(
             Some(row_icon(theme, Icon::CornerDownLeft)),
             "While an agent works, Enter",
@@ -425,7 +437,7 @@ impl Workspace {
                                 .child(settings_section(
                                     theme,
                                     "General",
-                                    [appearance, notifications, follow_up, self.spelling_settings(cx)],
+                                    [appearance, notifications, follow_up, context_meter, self.spelling_settings(cx)],
                                 ))
                                 .child(settings_section(theme, "New threads", [permissions, web]))
                                 .child(settings_section(

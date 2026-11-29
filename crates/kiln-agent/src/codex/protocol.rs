@@ -1,7 +1,7 @@
 use super::Turn;
 use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
 use kiln_core::policy::{Capability, Decision, PermissionMode, Place};
-use kiln_core::{Attachment, AttachmentContent};
+use kiln_core::{Attachment, AttachmentContent, ContextUsage};
 use serde_json::{json, Value};
 use std::{collections::HashMap, io, path::Path};
 
@@ -86,6 +86,26 @@ pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
     let item = &params["item"];
     let kind = item["type"].as_str();
     let (name, input) = match (method, kind) {
+        ("thread/tokenUsage/updated", _) => {
+            let usage = &params["tokenUsage"];
+            let last = &usage["last"];
+            let window = usage["modelContextWindow"].as_u64().filter(|w| *w > 0);
+            return Some(AgentEvent::Context(ContextUsage {
+                used: last["totalTokens"].as_u64()?,
+                window,
+                // Codex compacts at nine tenths of the model's window unless
+                // configured otherwise; it does not report the limit.
+                compact_at: window.map(|w| w / 10 * 9),
+                cached: last["cachedInputTokens"].as_u64(),
+                output: last["outputTokens"].as_u64(),
+                parts: vec![],
+            }));
+        }
+        ("item/started", Some("contextCompaction")) => return Some(AgentEvent::Compacting),
+        // The driver marks the compactions Kiln asked for.
+        ("item/completed", Some("contextCompaction")) => {
+            return Some(AgentEvent::Compacted { auto: true, before: None, after: None });
+        }
         ("item/agentMessage/delta", _) => {
             return Some(AgentEvent::TextDelta(params["delta"].as_str()?.to_string()));
         }
@@ -353,6 +373,25 @@ mod tests {
         assert!(turn_result(&json!({ "status": "completed" })).is_ok());
         let error = json!({ "status": "failed", "error": { "message": "sign in" } });
         assert_eq!(turn_result(&error).unwrap_err().to_string(), "sign in");
+    }
+
+    #[test]
+    fn reports_compaction_and_context_usage() {
+        let compaction = json!({ "item": { "type": "contextCompaction", "id": "c" } });
+        assert_eq!(notification("item/started", &compaction), Some(AgentEvent::Compacting));
+        assert_eq!(notification("item/completed", &compaction), Some(AgentEvent::Compacted { auto: true, before: None, after: None }));
+        let usage = json!({ "tokenUsage": {
+            "total": { "totalTokens": 42_959 },
+            "last": { "totalTokens": 21_507, "cachedInputTokens": 20_224, "outputTokens": 28 },
+            "modelContextWindow": 258_400,
+        }});
+        assert_eq!(
+            notification("thread/tokenUsage/updated", &usage),
+            Some(AgentEvent::Context(ContextUsage {
+                used: 21_507, window: Some(258_400), compact_at: Some(232_560),
+                cached: Some(20_224), output: Some(28), parts: vec![],
+            }))
+        );
     }
 
     #[test]

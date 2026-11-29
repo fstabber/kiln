@@ -60,6 +60,8 @@ struct RunningTurn {
     move_request: Option<ThreadMove>,
     /// The message the agent is writing.
     stream: Stream,
+    /// The agent is compacting its context.
+    compacting: bool,
 }
 
 enum ThreadMove {
@@ -833,9 +835,30 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let prepared = prepare.await;
-            let _ = this.update(cx, |this, cx| this.launch(id, prepared, cx));
+            let _ = this.update(cx, |this, cx| this.launch(id, prepared, false, cx));
         })
         .detach();
+    }
+
+    /// Have the agent compact the thread's context now, in a turn of its own.
+    /// Only a session that already holds the conversation can be compacted.
+    pub(super) fn compact(&mut self, id: u64, cx: &mut Context<Self>) {
+        let project_dir = self.store.project_dir_of(id);
+        let scratch_dir = self.scratch_dir(id);
+        let Some(thread) = self.store.thread_mut(id) else { return };
+        if thread.status == Status::Running || thread.session_id.is_none() || thread.handoff {
+            return;
+        }
+        let dir = match project_dir {
+            Some(project) => Ok(thread.checkout.dir(&project).to_path_buf()),
+            None => media::scratch_root(&scratch_dir).ok_or_else(|| format!(
+                "Could not open the thread's scratch directory at {}.", scratch_dir.display()
+            )),
+        };
+        thread.status = Status::Running;
+        thread.touch(now());
+        self.transcript_thread = None;
+        self.launch(id, dir.map(|dir| (dir, Prompt::default())), true, cx);
     }
 
     /// Start the agent process of a turn once its checkout has been checked.
@@ -843,6 +866,7 @@ impl Workspace {
         &mut self,
         id: u64,
         prepared: Result<(PathBuf, Prompt), String>,
+        compact: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.store.thread_mut(id) else {
@@ -869,11 +893,11 @@ impl Workspace {
         let started = match agent {
             Agent::Claude => claude::run(claude::Turn {
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()), effort: Some(effort),
-                permission_mode, policy,
+                permission_mode, policy, compact,
             }),
             Agent::Codex => codex::run(codex::Turn {
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
-                effort, permission_mode, policy,
+                effort, permission_mode, policy, compact,
             }),
         };
         cx.notify();
@@ -891,7 +915,7 @@ impl Workspace {
         };
         self.turns.insert(id, RunningTurn {
             process, client, started: Instant::now(), approvals: Vec::new(), move_request: None,
-            stream: Stream::default(),
+            stream: Stream::default(), compacting: compact,
         });
 
         let scratch_dir = self.scratch_dir(id);
@@ -1306,6 +1330,28 @@ impl Workspace {
                 thread.messages.push(message);
             }
             AgentEvent::Notice(text) => thread.messages.push(Message::notice(text)),
+            AgentEvent::Compacting => {
+                if let Some(turn) = self.turns.get_mut(&id) {
+                    turn.compacting = true;
+                }
+            }
+            AgentEvent::Compacted { auto, before, after } => {
+                let mut note = String::from(if auto { "Context compacted automatically" } else { "Context compacted" });
+                match (before, after) {
+                    (Some(before), Some(after)) => note.push_str(&format!(
+                        " · {} → {} tokens", transcript::tokens(before), transcript::tokens(after),
+                    )),
+                    (Some(before), None) => note.push_str(&format!(" · {} tokens summarized", transcript::tokens(before))),
+                    _ => {}
+                }
+                thread.messages.push(Message::compaction(note).at(now()));
+                // The old count is gone; the provider reports the new one.
+                thread.context = None;
+                if let Some(turn) = self.turns.get_mut(&id) {
+                    turn.compacting = false;
+                }
+            }
+            AgentEvent::Context(usage) => thread.context = Some(usage),
             AgentEvent::ApprovalRequested(request) => {
                 if let Some(turn) = self.turns.get_mut(&id).filter(|turn| !turn.process.stop_requested()) {
                     turn.approvals.push(request);

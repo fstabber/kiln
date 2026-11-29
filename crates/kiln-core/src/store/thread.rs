@@ -71,6 +71,41 @@ pub struct Thread {
     /// Place among the pinned threads, lowest first; `None` when not pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<u32>,
+    /// How full the provider session's context was after its last turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+}
+
+/// Tokens in a provider session's context, as the provider last reported them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    /// The model's context window; `None` when the provider did not say.
+    pub window: Option<u64>,
+    /// Where the provider compacts on its own; `None` when it does not.
+    pub compact_at: Option<u64>,
+    /// Of the last request's input, how much was read from the prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached: Option<u64>,
+    /// What the last response added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    /// What the context holds, by kind, when the provider breaks it down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<(String, u64)>,
+}
+
+impl ContextUsage {
+    /// Whether the next turn will likely begin by compacting the context:
+    /// it is past, or within a tenth of, the point where the provider compacts.
+    pub fn compacts_next_turn(&self) -> bool {
+        self.compact_at.is_some_and(|at| self.used >= at - at / 10)
+    }
+
+    /// Share of the window in use, in whole percent.
+    pub fn percent(&self) -> Option<u64> {
+        self.window.filter(|w| *w > 0).map(|w| (self.used.saturating_mul(100) / w).min(100))
+    }
 }
 
 fn is_project_checkout(checkout: &Checkout) -> bool {
@@ -100,6 +135,7 @@ impl Thread {
             queue: vec![],
             unread: false,
             pin: None,
+            context: None,
         }
     }
 
@@ -108,6 +144,7 @@ impl Thread {
     pub fn move_to(&mut self, checkout: Checkout) {
         self.checkout = checkout;
         self.session_id = None;
+        self.context = None;
         self.handoff = !self.messages.is_empty();
     }
 
@@ -197,5 +234,21 @@ impl Thread {
         } else {
             Prompt { body: request.body.clone(), attachments: request.attachments.clone() }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContextUsage;
+
+    #[test]
+    fn warns_within_a_tenth_of_the_compaction_point() {
+        let usage = |used| ContextUsage { used, window: Some(200_000), compact_at: Some(167_000), ..Default::default() };
+        assert!(!usage(150_000).compacts_next_turn());
+        assert!(usage(150_300).compacts_next_turn());
+        assert!(usage(180_000).compacts_next_turn());
+        assert_eq!(usage(180_000).percent(), Some(90));
+        let manual = ContextUsage { compact_at: None, ..usage(199_000) };
+        assert!(!manual.compacts_next_turn());
     }
 }

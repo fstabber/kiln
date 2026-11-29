@@ -4,7 +4,7 @@ mod thread;
 
 pub use agent::{Agent, Effort, Model};
 pub use message::{Attachment, AttachmentContent, Message, Prompt, Role};
-pub use thread::{Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
+pub use thread::{ContextUsage, Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
 
 use crate::checkout::Checkout;
 use crate::settings::Settings;
@@ -238,6 +238,10 @@ impl Store {
             source.reported_model = None;
             source.effort = None;
             source.handoff = !source.messages.is_empty();
+        }
+        if changed {
+            // Another model has another window; the next turn reports it.
+            source.context = None;
         }
         if let Some(notice) = notice {
             source.messages.push(Message::notice(notice).at(now));

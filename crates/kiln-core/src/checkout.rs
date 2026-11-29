@@ -275,7 +275,7 @@ pub fn handoff_prompt(messages: &[Message], request: &str, place: &str) -> Strin
         let who = match message.role {
             Role::User => "User",
             Role::Agent => "Agent",
-            Role::Notice => "Kiln notice",
+            Role::Notice | Role::Compaction => "Kiln notice",
         };
         prompt.push_str(&format!("{who}: {}\n", message.body));
         if let Some(tool) = &message.tool {
@@ -308,7 +308,7 @@ pub fn moved_prompt(messages: &[Message], request: &str, place: &str) -> String 
         let who = match m.role {
             Role::User => "User",
             Role::Agent => "Agent",
-            Role::Notice => continue,
+            Role::Notice | Role::Compaction => continue,
         };
         let entry = format!("{who}: {}\n\n", m.body.trim());
         if recap.chars().count() + entry.chars().count() > RECAP_CHARS {

@@ -5,11 +5,11 @@
 
 mod protocol;
 
-use protocol::{approval, describe_input, parse_line, user_message};
+use protocol::{approval, context_request, context_usage, describe_input, parse_line, user_message, CONTEXT_REQUEST};
 use crate::process::{self, Process};
 use crate::{visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
-use kiln_core::Attachment;
+use kiln_core::{Attachment, ContextUsage};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
@@ -34,6 +34,8 @@ pub struct Turn {
     pub permission_mode: PermissionMode,
     /// Decides the requests Claude makes in manual mode.
     pub policy: Policy,
+    /// Compact the resumed session's context instead of sending the prompt.
+    pub compact: bool,
 }
 
 /// The live connection for answering requests and stopping this turn.
@@ -156,11 +158,16 @@ fn drive(
     turn: &Turn,
 ) -> io::Result<()> {
     let emit = |event| events.send_blocking(event).map_err(io::Error::other);
-    wire.send(user_message(&turn.prompt, &turn.attachments))?;
+    if turn.compact {
+        wire.send(user_message("/compact", &[]))?;
+    } else {
+        wire.send(user_message(&turn.prompt, &turn.attachments))?;
+    }
     // Tool calls Claude asked about; it lists them again among its denials.
     let mut asked = HashSet::new();
     let mut visualizations = HashMap::new();
-    for line in output.lines() {
+    let mut lines = output.lines();
+    while let Some(line) = lines.next() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -204,6 +211,9 @@ fn drive(
                         emit(AgentEvent::Notice(format!("{by}: {tool}\n{summary}")))?;
                     }
                 }
+                if let Some(usage) = context_after_turn(wire, &mut lines) {
+                    emit(AgentEvent::Context(usage))?;
+                }
                 return match message["is_error"] == true {
                     true => Err(io::Error::other(message["result"].as_str().unwrap_or("agent failed"))),
                     false => Ok(()),
@@ -246,6 +256,20 @@ fn drive(
     Err(io::Error::other("claude exited without a result"))
 }
 
+/// Ask the finished turn how full its context is. Stdin closes with the
+/// question, so Claude answers and exits rather than waiting for more input.
+fn context_after_turn(wire: &Client, lines: &mut impl Iterator<Item = io::Result<String>>) -> Option<ContextUsage> {
+    let sent = wire.send(context_request());
+    wire.close();
+    sent.ok()?;
+    lines.map_while(Result::ok).find_map(|line| {
+        let message = serde_json::from_str::<Value>(&line).ok()?;
+        let response = &message["response"];
+        (message["type"] == "control_response" && response["request_id"] == CONTEXT_REQUEST)
+            .then(|| context_usage(response))
+    }).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +284,7 @@ mod tests {
             effort: None,
             permission_mode,
             policy: Policy::default(),
+            compact: false,
         }
     }
 
@@ -461,6 +486,7 @@ mod live {
             effort: None,
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
+            compact: false,
         }
     }
 

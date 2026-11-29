@@ -127,6 +127,7 @@ mod tests {
                 english: false,
                 languages: vec!["pl_PL".into()],
             },
+            context_meter: false,
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

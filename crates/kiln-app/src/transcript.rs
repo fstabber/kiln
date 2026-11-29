@@ -49,6 +49,21 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
+/// A token count at a glance: `950`, `15k`, `1.5M`.
+pub fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..999_500 => format!("{}k", (n + 500) / 1000),
+        _ => {
+            let tenths = (n + 50_000) / 100_000;
+            match tenths % 10 {
+                0 => format!("{}M", tenths / 10),
+                t => format!("{}.{t}M", tenths / 10),
+            }
+        }
+    }
+}
+
 /// The time of `at` as seen at `now`: the day is named only when it differs,
 /// and the year likewise.
 pub fn clock<Tz: TimeZone>(at: DateTime<Tz>, now: DateTime<Tz>) -> String
@@ -90,9 +105,10 @@ pub fn entries(
             out.push(Entry::Work { start, reply: start + last });
             if !work_open(start) {
                 shown = start + first;
-                // Generated images remain visible when later tool work is folded.
+                // Generated images and compactions remain visible when the work is folded.
                 out.extend((start..shown).filter(|&i| {
-                    messages[i].role == Role::Agent && !messages[i].attachments.is_empty()
+                    messages[i].role == Role::Compaction
+                        || messages[i].role == Role::Agent && !messages[i].attachments.is_empty()
                 }).map(Entry::Message));
             }
         }
@@ -170,6 +186,13 @@ mod tests {
         assert_eq!(shown("Done.\nKILN_MOVE_TO_WORKTREE {\"name\": "), "Done.\n");
         assert_eq!(shown("Done.\nKILN_MOVE_TO_WORKTREE {}\nok "), "Done.\nKILN_MOVE_TO_WORKTREE {}\nok ");
         assert_eq!(shown("KILN_THREAD_TITLE Fix the lo"), "");
+    }
+
+    #[test]
+    fn token_counts_are_rounded_to_a_unit() {
+        for (n, shown) in [(950, "950"), (14_669, "15k"), (171_000, "171k"), (999_600, "1M"), (1_000_000, "1M"), (1_480_000, "1.5M")] {
+            assert_eq!(tokens(n), shown);
+        }
     }
 
     #[test]

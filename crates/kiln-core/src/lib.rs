@@ -10,5 +10,5 @@ pub mod title;
 pub use checkout::Checkout;
 pub use settings::{Appearance, Fetch, FollowUp, Settings};
 pub use store::{
-    Agent, Attachment, AttachmentContent, Prompt, Effort, Message, Project, Role, Status, Store, Thread, NEW_THREAD_TITLE,
+    Agent, Attachment, AttachmentContent, ContextUsage, Prompt, Effort, Message, Project, Role, Status, Store, Thread, NEW_THREAD_TITLE,
 };

@@ -8,6 +8,8 @@ pub enum Role {
     Agent,
     /// Written by Kiln itself: errors and approval outcomes.
     Notice,
+    /// The provider compacted the conversation; earlier turns are summarized.
+    Compaction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +117,10 @@ impl Message {
 
     pub fn notice(body: impl Into<String>) -> Self {
         Self::new(Role::Notice, body)
+    }
+
+    pub fn compaction(body: impl Into<String>) -> Self {
+        Self::new(Role::Compaction, body)
     }
 
     pub fn tool_call(name: impl Into<String>, input: impl Into<String>) -> Self {

@@ -197,6 +197,17 @@ impl Workspace {
                 .child(div().pt(px(2.)).child(assets::icon(notice_icon(&m.body), 13.)))
                 .child(div().flex_1().min_w_0().child(document.plain(m.body.clone())))
                 .into_any_element(),
+            // A rule across the column: what came before it is now a summary.
+            (None, Role::Compaction) => {
+                let rule = || div().flex_1().h(px(1.)).bg(theme.border);
+                body.flex().items_center().gap_3().text_xs().text_color(theme.muted)
+                    .child(rule())
+                    .child(div().flex().flex_shrink_0().items_center().gap_1p5()
+                        .child(assets::icon(assets::Icon::FoldVertical, 13.))
+                        .child(document.plain(m.body.clone())))
+                    .child(rule())
+                    .into_any_element()
+            }
         };
         let user = m.role == Role::User && m.tool.is_none();
         let timestamp = (m.tool.is_none() && matches!(m.role, Role::User | Role::Agent) && m.at > 0)
@@ -285,6 +296,8 @@ impl Workspace {
             div().flex().items_center().gap_2().child(assets::icon(assets::Icon::CircleStop, 13.)).child("Stopping…")
         } else if self.has_live_approval(id) {
             div().flex().items_center().gap_2().text_color(theme.warn).child(assets::icon(assets::Icon::ShieldCheck, 13.)).child("Waiting for approval")
+        } else if self.turns.get(&id).is_some_and(|turn| turn.compacting) {
+            div().child(super::sidebar::compacting_label(id, theme))
         } else {
             let turn = self.turns.get(&id);
             let thinking = turn.is_none_or(|turn| turn.stream.shown == 0);

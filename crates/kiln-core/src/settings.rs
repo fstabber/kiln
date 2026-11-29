@@ -89,6 +89,8 @@ pub struct Settings {
     /// Preferred parent folder for new projects. When unset, ask where to put each project.
     pub new_project_root: Option<PathBuf>,
     pub spelling: SpellingSettings,
+    /// Show how full the thread's context is in the composer.
+    pub context_meter: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +105,7 @@ impl Default for Settings {
             follow_up: FollowUp::default(),
             new_project_root: None,
             spelling: SpellingSettings::default(),
+            context_meter: true,
         }
     }
 }
