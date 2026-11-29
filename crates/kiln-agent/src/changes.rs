@@ -1,4 +1,4 @@
-//! Read-only snapshots of a checkout relative to HEAD, including new files.
+//! Checkout snapshots and commit comparisons, with explicit remote refresh.
 use std::{
     io,
     path::Path,
@@ -29,16 +29,19 @@ fn checked(output: Output) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Uncommitted changes: the working tree against HEAD, including new files.
 pub fn read(root: &Path) -> io::Result<Vec<FileChange>> {
-    checked(git(root, &["rev-parse", "--show-toplevel"])?)?;
     let head = git(root, &["rev-parse", "--verify", "HEAD"])?
         .status
         .success();
-    let base = if head {
-        "HEAD"
-    } else {
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    };
+    read_since(root, if head { "HEAD" } else { EMPTY_TREE })
+}
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// The working tree against `base`, including new files.
+fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
+    checked(git(root, &["rev-parse", "--show-toplevel"])?)?;
     let mut paths = checked(git(
         root,
         &[
@@ -105,9 +108,344 @@ pub fn read(root: &Path) -> io::Result<Vec<FileChange>> {
     Ok(files)
 }
 
+/// Only `WorkingTree` and `Branch` include uncommitted files. A `None` ref is chosen automatically: the default branch for `Branch`, the
+/// tracking branch for `Incoming` and `Outgoing`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Comparison {
+    #[default]
+    WorkingTree,
+    /// Everything since HEAD left the ref, uncommitted and new files included.
+    Branch(Option<String>),
+    /// Commits on the ref that HEAD does not have.
+    Incoming(Option<String>),
+    /// Commits on HEAD that the ref does not have.
+    Outgoing(Option<String>),
+    Commit(String),
+}
+
+#[derive(Debug, Default)]
+pub struct BranchStatus {
+    pub refs: Vec<String>,
+    pub upstream: Option<String>,
+    /// The ref `Comparison::Branch(None)` compares against.
+    pub default_base: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub commits: Vec<(String, String)>,
+}
+
+pub fn branch_status(root: &Path) -> io::Result<BranchStatus> {
+    let refs = list_refs(root)?;
+    let upstream = git(
+        root,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    )?;
+    let mut status = BranchStatus {
+        refs,
+        ..Default::default()
+    };
+    if upstream.status.success() {
+        status.upstream = Some(String::from_utf8_lossy(&upstream.stdout).trim().to_owned());
+        let counts = checked(git(
+            root,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        )?)?;
+        let counts = String::from_utf8_lossy(&counts);
+        let mut counts = counts.split_whitespace();
+        status.ahead = counts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        status.behind = counts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    }
+    status.default_base = default_base(root, &status.refs)?;
+    let log = git(root, &["log", "-50", "--format=%H %s"])?;
+    if log.status.success() {
+        status.commits = String::from_utf8_lossy(&log.stdout)
+            .lines()
+            .filter_map(|s| s.split_once(' '))
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+    }
+    Ok(status)
+}
+
+/// Local and remote branches, most recent commit first.
+fn list_refs(root: &Path) -> io::Result<Vec<String>> {
+    let refs = checked(git(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?)?;
+    Ok(String::from_utf8_lossy(&refs)
+        .lines()
+        .filter(|r| !r.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The branch to compare with: of the primary remote's default branch, `main`
+/// and `master`, the first that exists, preferring the remote copy. When it is
+/// the current branch, its upstream stands in.
+fn default_base(root: &Path, refs: &[String]) -> io::Result<Option<String>> {
+    let has = |r: &str| refs.iter().any(|x| x == r);
+    let remotes = checked(git(root, &["remote"])?)?;
+    let remotes = String::from_utf8_lossy(&remotes);
+    let primary = remotes
+        .lines()
+        .find(|r| *r == "origin")
+        .or_else(|| remotes.lines().next());
+    let current = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let current = String::from_utf8_lossy(&current.stdout).trim().to_owned();
+    let mut candidates = vec![];
+    if let Some(remote) = primary {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let target = git(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--symbolic-full-name",
+                &head,
+            ],
+        )?;
+        let target = String::from_utf8_lossy(&target.stdout).trim().to_owned();
+        if let Some(name) = target.strip_prefix(&format!("refs/remotes/{remote}/")) {
+            candidates.push(name.to_owned());
+        }
+    }
+    candidates.extend(["main".to_owned(), "master".to_owned()]);
+    for candidate in candidates {
+        let remote = primary.map(|p| format!("refs/remotes/{p}/{candidate}"));
+        if candidate == current {
+            let upstream = git(root, &["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
+            let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_owned();
+            if upstream.starts_with("refs/remotes/") {
+                return Ok(Some(upstream));
+            }
+            if let Some(remote) = remote.filter(|r| has(r)) {
+                return Ok(Some(remote));
+            }
+            continue;
+        }
+        if let Some(remote) = remote.filter(|r| has(r)) {
+            return Ok(Some(remote));
+        }
+        let local = format!("refs/heads/{candidate}");
+        if has(&local) {
+            return Ok(Some(local));
+        }
+    }
+    Ok(None)
+}
+
+/// Explicit user action; remote refs are otherwise only read from local storage.
+pub fn fetch(root: &Path) -> io::Result<()> {
+    checked(git(root, &["fetch", "--all"])?)?;
+    Ok(())
+}
+
+fn resolve(root: &Path, reference: &str) -> io::Result<String> {
+    let revision = format!("{reference}^{{commit}}");
+    Ok(String::from_utf8_lossy(&checked(git(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", &revision],
+    )?)?)
+    .trim()
+    .to_owned())
+}
+
+pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChange>> {
+    if *comparison == Comparison::WorkingTree {
+        return read(root);
+    }
+    if let Comparison::Branch(reference) = comparison {
+        let reference = match reference {
+            Some(reference) => Some(reference.clone()),
+            None => default_base(root, &list_refs(root)?)?,
+        };
+        // With nothing to compare with, the branch's changes are the uncommitted ones.
+        let Some(reference) = reference else {
+            return read(root);
+        };
+        let other = resolve(root, &reference)?;
+        let base = checked(git(root, &["merge-base", "HEAD", &other])?)?;
+        return read_since(root, String::from_utf8_lossy(&base).trim());
+    }
+    let head = resolve(root, "HEAD")?;
+    let merge_base = |other: &str| -> io::Result<String> {
+        Ok(
+            String::from_utf8_lossy(&checked(git(root, &["merge-base", &head, other])?)?)
+                .trim()
+                .to_owned(),
+        )
+    };
+    let (base, tip) = match comparison {
+        Comparison::Incoming(reference) | Comparison::Outgoing(reference) => {
+            let other = resolve(root, reference.as_deref().unwrap_or("@{upstream}"))?;
+            let base = merge_base(&other)?;
+            match comparison {
+                Comparison::Incoming(_) => (base, other),
+                _ => (base, head),
+            }
+        }
+        Comparison::Commit(reference) => {
+            let tip = resolve(root, reference)?;
+            let parent = git(root, &["rev-parse", "--verify", &format!("{tip}^")])?;
+            let base = if parent.status.success() {
+                String::from_utf8_lossy(&parent.stdout).trim().to_owned()
+            } else {
+                EMPTY_TREE.to_owned()
+            };
+            (base, tip)
+        }
+        Comparison::WorkingTree | Comparison::Branch(_) => unreachable!(),
+    };
+    let paths = checked(git(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            &base,
+            &tip,
+            "--",
+        ],
+    )?)?;
+    paths
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|path| {
+            let path = std::str::from_utf8(path).map_err(io::Error::other)?;
+            let output = checked(git(
+                root,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--no-color",
+                    &base,
+                    &tip,
+                    "--",
+                    path,
+                ],
+            )?)?;
+            Ok(FileChange {
+                path: path.to_owned(),
+                lines: String::from_utf8_lossy(&output)
+                    .lines()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn branch_comparisons_include_dirty_files_and_upstream_ones_do_not() {
+        let dir = std::env::temp_dir().join(format!("kiln-compare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| checked(git(&dir, args).unwrap()).unwrap();
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        std::fs::write(dir.join("base"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "base"]);
+        assert_eq!(
+            compare(&dir, &Comparison::Commit("HEAD".into())).unwrap()[0].path,
+            "base"
+        );
+        run(&["remote", "add", "origin", "."]);
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(branch_status(&dir)
+            .unwrap()
+            .refs
+            .contains(&"refs/remotes/origin/main".to_owned()));
+        run(&["checkout", "-b", "feature"]);
+        std::fs::write(dir.join("feature"), "feature\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "feature"]);
+        assert_eq!(
+            compare(
+                &dir,
+                &Comparison::Branch(Some("refs/remotes/origin/main".into()))
+            )
+            .unwrap()[0]
+                .path,
+            "feature"
+        );
+        run(&["checkout", "main"]);
+        std::fs::write(dir.join("incoming"), "incoming\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "incoming"]);
+        run(&["checkout", "feature"]);
+        run(&["branch", "--set-upstream-to=main"]);
+        std::fs::write(dir.join("dirty"), "dirty\n").unwrap();
+        let status = branch_status(&dir).unwrap();
+        assert_eq!((status.ahead, status.behind), (1, 1));
+        assert_eq!(
+            status.default_base.as_deref(),
+            Some("refs/remotes/origin/main")
+        );
+        let paths = |comparison: Comparison| {
+            compare(&dir, &comparison)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect::<Vec<_>>()
+        };
+        // The remote copy of main is preferred to the local one.
+        assert_eq!(paths(Comparison::Branch(None)), ["feature", "dirty"]);
+        assert_eq!(
+            compare(&dir, &Comparison::Incoming(Some("refs/heads/main".into()))).unwrap()[0].path,
+            "incoming"
+        );
+        assert_eq!(
+            paths(Comparison::Branch(Some("main".into()))),
+            ["feature", "dirty"]
+        );
+        assert_eq!(
+            compare(&dir, &Comparison::Incoming(None)).unwrap()[0].path,
+            "incoming"
+        );
+        assert_eq!(
+            compare(&dir, &Comparison::Outgoing(None)).unwrap()[0].path,
+            "feature"
+        );
+        assert_eq!(
+            compare(&dir, &Comparison::Commit("HEAD".into())).unwrap()[0].path,
+            "feature"
+        );
+        assert_eq!(read(&dir).unwrap()[0].path, "dirty");
+        // On the default branch itself, its upstream is the base.
+        run(&["checkout", "main"]);
+        run(&["branch", "--set-upstream-to=origin/main"]);
+        assert_eq!(
+            branch_status(&dir).unwrap().default_base.as_deref(),
+            Some("refs/remotes/origin/main")
+        );
+        assert_eq!(paths(Comparison::Branch(None)), ["incoming", "dirty"]);
+        run(&["checkout", "feature"]);
+        assert!(compare(&dir, &Comparison::Branch(Some("--invalid".into()))).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn snapshots_staged_unstaged_deleted_and_new_files() {
         let dir = std::env::temp_dir().join(format!("kiln-diff-{}", std::process::id()));

@@ -1,9 +1,17 @@
 use super::*;
 use gpui::{AnyElement, Hsla};
-use kiln_agent::changes::FileChange;
+use crate::tooltip::tip;
+use assets::Icon;
+use gpui::Anchor;
+use kiln_agent::changes::{BranchStatus, Comparison, FileChange};
 
 pub(super) struct Changes {
     pub root: Option<PathBuf>,
+    comparison: Comparison,
+    pub status: BranchStatus,
+    fetching: bool,
+    fetched: Option<std::time::Instant>,
+    fetch_task: Task<()>,
     files: Vec<FileChange>,
     /// The file whose diff `lines` shows.
     selected: usize,
@@ -19,6 +27,11 @@ impl Changes {
     pub fn new() -> Self {
         Self {
             root: None,
+            comparison: Comparison::WorkingTree,
+            status: BranchStatus::default(),
+            fetching: false,
+            fetched: None,
+            fetch_task: Task::ready(()),
             files: vec![],
             selected: 0,
             rows: vec![],
@@ -46,6 +59,9 @@ impl Workspace {
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let root = self.selected.and_then(|id| self.checkout_dir(id));
         if self.changes.root != root {
+            self.changes.comparison = Comparison::WorkingTree;
+            self.changes.status = BranchStatus::default();
+            self.changes.fetched = None;
             self.changes.files.clear();
             self.changes.rows.clear();
             self.changes.counts.clear();
@@ -56,13 +72,15 @@ impl Workspace {
         self.changes.error = None;
         let Some(root) = root else { return };
         self.changes.loading = true;
+        let comparison = self.changes.comparison.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { kiln_agent::changes::read(&root) });
+            .spawn(async move { (kiln_agent::changes::compare(&root, &comparison), kiln_agent::changes::branch_status(&root)) });
         self.changes.load = cx.spawn(async move |this, cx| {
-            let result = read.await;
+            let (result, status) = read.await;
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.changes;
+                state.status = status.unwrap_or_default();
                 let selected = state.files.get(state.selected).map(|f| f.path.clone());
                 match result {
                     Ok(files) => {
@@ -112,6 +130,195 @@ impl Workspace {
         });
     }
 
+    /// The source of the shown changes, as the picker and thread details name it.
+    pub(super) fn comparison_label(&self) -> &'static str {
+        source_label(&self.changes.comparison)
+    }
+
+    /// The ref the shown changes are measured against, as the route shows it.
+    fn base_name(&self) -> String {
+        let status = &self.changes.status;
+        let upstream = || status.upstream.clone().unwrap_or_else(|| "upstream".into());
+        match &self.changes.comparison {
+            Comparison::WorkingTree => "HEAD".into(),
+            Comparison::Branch(Some(r)) | Comparison::Incoming(Some(r)) | Comparison::Outgoing(Some(r)) => short_ref(r).to_owned(),
+            Comparison::Branch(None) => status.default_base.as_deref().map_or_else(|| "default branch".into(), |r| short_ref(r).to_owned()),
+            Comparison::Incoming(None) | Comparison::Outgoing(None) => upstream(),
+            Comparison::Commit(hash) => {
+                let subject = status.commits.iter().find(|(h, _)| h == hash).map_or("", |(_, s)| s.as_str());
+                format!("{} {subject}", &hash[..7.min(hash.len())])
+            }
+        }
+    }
+
+    fn menu_row(&self, id: SharedString, icon: Icon, label: AnyElement, hint: Option<String>, active: bool) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div().id(id).flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().rounded_md().flex_shrink_0()
+            .text_sm().text_color(theme.text).cursor_pointer().hover(|h| h.bg(theme.hover))
+            .child(assets::icon(icon, 14.).text_color(theme.muted))
+            .child(div().flex().flex_1().min_w_0().child(label))
+            .when_some(hint, |d, hint| d.child(div().flex_shrink_0().text_xs().text_color(theme.muted).child(hint)))
+            .child(div().w(px(14.)).flex_shrink_0().text_color(theme.muted).when(active, |d| d.child(assets::icon(Icon::Check, 13.))))
+    }
+
+    /// What to show: uncommitted, branch, incoming, outgoing or commit changes.
+    fn source_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let state = &self.changes;
+        let status = &state.status;
+        let current = std::mem::discriminant(&state.comparison);
+        let mut sources = vec![(Comparison::WorkingTree, None)];
+        if status.default_base.is_some() {
+            sources.push((Comparison::Branch(None), None));
+        }
+        if status.upstream.is_some() {
+            sources.push((Comparison::Incoming(None), Some(format!("{} behind", status.behind))));
+            sources.push((Comparison::Outgoing(None), Some(format!("{} ahead", status.ahead))));
+        }
+        if let Some((hash, _)) = status.commits.first() {
+            sources.push((Comparison::Commit(hash.clone()), None));
+        }
+        let mut menu = self.menu_surface("comparison-menu").w(px(240.));
+        for (i, (comparison, hint)) in sources.into_iter().enumerate() {
+            let active = std::mem::discriminant(&comparison) == current;
+            let label = div().child(source_label(&comparison)).into_any_element();
+            menu = menu.child(self.menu_row(format!("compare-source-{i}").into(), comparison_icon(&comparison), label, hint, active)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // Keep the chosen branch or commit when the kind does not change.
+                    if std::mem::discriminant(&this.changes.comparison) == std::mem::discriminant(&comparison) {
+                        this.menu = None;
+                        cx.notify();
+                    } else {
+                        this.select_comparison(comparison.clone(), cx);
+                    }
+                })));
+        }
+        menu
+    }
+
+    /// Branches to compare against, or recent commits, filtered by the search field.
+    fn base_menu(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let state = &self.changes;
+        let query = self.comparison_input.read(cx).text().to_lowercase();
+        let matches = |label: &str| query.is_empty() || label.to_lowercase().contains(&query);
+        let mut rows = vec![];
+        if let Comparison::Commit(selected) = &state.comparison {
+            for (i, (hash, subject)) in state.status.commits.iter().enumerate().filter(|(_, (h, s))| h.starts_with(&query) || matches(s)) {
+                let label = div().flex().gap_2().min_w_0()
+                    .child(div().flex_shrink_0().font_family(MONO).text_xs().text_color(theme.muted).child(hash[..7.min(hash.len())].to_owned()))
+                    .child(div().truncate().child(subject.clone()))
+                    .into_any_element();
+                let comparison = Comparison::Commit(hash.clone());
+                rows.push(self.menu_row(format!("compare-commit-{i}").into(), Icon::GitCommitHorizontal, label, None, hash == selected)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_comparison(comparison.clone(), cx))));
+            }
+        } else {
+            let selected = match &state.comparison {
+                Comparison::Branch(r) | Comparison::Incoming(r) | Comparison::Outgoing(r) => r.as_deref(),
+                _ => None,
+            };
+            let automatic = match &state.comparison {
+                Comparison::WorkingTree => "HEAD".to_owned(),
+                Comparison::Branch(_) => state.status.default_base.as_deref().map_or("", short_ref).to_owned(),
+                _ => state.status.upstream.clone().unwrap_or_default(),
+            };
+            let row = |id: SharedString, icon: Icon, label: AnyElement, active: bool| {
+                div().id(id).flex().items_center().gap_2().h(px(30.)).px_2().rounded_md().flex_shrink_0()
+                    .text_sm().text_color(theme.text).cursor_pointer().hover(|h| h.bg(theme.hover))
+                    .when(active, |d| d.bg(theme.selected))
+                    .child(assets::icon(icon, 14.).text_color(theme.muted))
+                    .child(div().flex().flex_1().min_w_0().child(label))
+            };
+            if matches("automatic") {
+                let label = div().flex().items_baseline().gap_2().min_w_0().child("Automatic")
+                    .child(div().truncate().text_xs().text_color(theme.muted).child(automatic))
+                    .into_any_element();
+                rows.push(row("compare-ref-auto".into(), Icon::Sparkles, label, selected.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let comparison = with_ref(&this.changes.comparison, None);
+                        this.select_comparison(comparison, cx);
+                    })));
+            }
+            // One row per branch, most recent first; a chip picks its local or remote copy.
+            let current = state.root.as_ref().and_then(|root| self.branches.get(root));
+            for (i, branch) in pair_refs(&state.status.refs).into_iter().enumerate() {
+                if current == Some(&branch.name) && branch.remote.is_none() || !matches(&branch.name) {
+                    continue;
+                }
+                let active = selected.is_some_and(|s| Some(s) == branch.local.as_deref() || Some(s) == branch.remote.as_deref());
+                let chip = |key: &'static str, label: String, reference: String| {
+                    let chosen = selected == Some(reference.as_str());
+                    div().id(SharedString::from(format!("compare-ref-{i}-{key}"))).px_1p5().rounded_sm().text_xs()
+                        .text_color(if chosen { theme.text } else { theme.muted })
+                        .when(chosen, |d| d.bg(theme.fill))
+                        .hover(|d| d.text_color(theme.text))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let comparison = with_ref(&this.changes.comparison, Some(reference.clone()));
+                            this.select_comparison(comparison, cx);
+                        }))
+                };
+                let mut chips = div().flex().flex_shrink_0().items_center().gap_0p5();
+                // The current branch compares only with its remote copy.
+                if let Some(local) = branch.local.clone().filter(|_| current != Some(&branch.name)) {
+                    chips = chips.child(chip("local", "local".into(), local));
+                }
+                if let Some(remote) = branch.remote.clone() {
+                    let name = remote.trim_start_matches("refs/remotes/").split('/').next().unwrap_or("remote").to_owned();
+                    chips = chips.child(chip("remote", name, remote));
+                }
+                let preferred = branch.remote.clone().or(branch.local.clone()).unwrap_or_default();
+                let label = div().truncate().child(branch.name.clone()).into_any_element();
+                rows.push(row(format!("compare-ref-{i}").into(), Icon::GitBranch, label, active).child(chips)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let comparison = with_ref(&this.changes.comparison, Some(preferred.clone()));
+                        this.select_comparison(comparison, cx);
+                    })));
+            }
+        }
+        let empty = rows.is_empty();
+        self.menu_surface("comparison-base-menu").w(px(320.))
+            .child(div().flex().items_center().gap_2().px_2().h(px(34.)).mb_1().border_b_1().border_color(theme.border)
+                .child(assets::icon(Icon::Search, 14.).text_color(theme.muted))
+                .child(div().flex_1().child(self.comparison_input.clone())))
+            .child(div().id("comparison-options").flex().flex_col().max_h(px(360.)).overflow_y_scroll()
+                .children(rows)
+                .when(empty, |d| d.child(div().px_2().py_3().text_xs().text_color(theme.muted).child("No matches"))))
+    }
+
+    pub(super) fn select_comparison(&mut self, comparison: Comparison, cx: &mut Context<Self>) {
+        self.changes.files.clear();
+        self.changes.rows.clear();
+        self.changes.counts.clear();
+        self.changes.selected = 0;
+        self.changes.lines.reset(0);
+        self.changes.comparison = comparison;
+        self.menu = None;
+        self.refresh_changes(cx);
+        cx.notify();
+    }
+
+    fn fetch_changes(&mut self, cx: &mut Context<Self>) {
+        if self.changes.fetching { return; }
+        let Some(root) = self.changes.root.clone() else { return; };
+        self.changes.fetching = true;
+        let fetch_root = root.clone();
+        let read = cx.background_executor().spawn(async move { kiln_agent::changes::fetch(&fetch_root) });
+        self.changes.fetch_task = cx.spawn(async move |this, cx| {
+            let result = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.changes.fetching = false;
+                if this.changes.root.as_ref() != Some(&root) { return; }
+                match result {
+                    Ok(()) => { this.changes.fetched = Some(std::time::Instant::now()); this.refresh_changes(cx); }
+                    Err(error) => this.changes.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        });
+    }
+
     fn open_diff(&mut self, index: usize, cx: &mut Context<Self>) {
         let (Some(id), Some(file)) = (self.selected, self.changes.files.get(index)) else { return };
         let path = file.path.clone();
@@ -134,8 +341,7 @@ impl Workspace {
     }
 
     /// The changes overview, or with `diff` the diff of that file.
-    pub(super) fn changes_panel(&self, diff_path: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
-        use assets::Icon;
+    pub(super) fn changes_panel(&self, diff_path: Option<&str>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let state = &self.changes;
         let entity = cx.entity();
@@ -216,19 +422,6 @@ impl Workspace {
             .counts
             .iter()
             .fold((0, 0), |(a, r), (fa, fr)| (a + fa, r + fr));
-        let refresh = div()
-            .id("refresh-changes")
-            .flex_shrink_0()
-            .p_1()
-            .rounded_md()
-            .cursor_pointer()
-            .text_color(theme.muted)
-            .hover(|d| d.bg(theme.hover).text_color(theme.text))
-            .child(assets::icon(Icon::RefreshCw, 12.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.refresh_changes(cx);
-                cx.notify();
-            }));
         let header = |left: AnyElement, right: AnyElement| {
             div()
                 .flex()
@@ -245,6 +438,92 @@ impl Workspace {
                 .child(left)
                 .child(right)
         };
+        let icon_button = |key: &'static str, icon: Icon, hint: String| {
+            div().id(key).flex_shrink_0().p_1p5().rounded_md().cursor_pointer().text_color(theme.muted)
+                .hover(|d| d.bg(theme.hover).text_color(theme.text))
+                .tooltip(tip(hint, theme))
+                .child(assets::icon(icon, 14.))
+        };
+        let freshness = state.fetched.map_or("Showing local refs".to_owned(), |at| match at.elapsed().as_secs() / 60 {
+            0 => "Fetched just now".to_owned(),
+            minutes => format!("Fetched {minutes}m ago"),
+        });
+        // A floating menu under its button; the backdrop closes it.
+        let dropdown = |anchor: gpui::Stateful<gpui::Div>, menu: Option<gpui::Stateful<gpui::Div>>, cx: &mut Context<Self>| {
+            div().relative().min_w_0().child(anchor).when_some(menu, |d, menu| {
+                d.child(self.backdrop(window, cx)).child(div().absolute().bottom_0().left_0().child(
+                    deferred(anchored().anchor(Anchor::TopLeft).snap_to_window().child(menu.mt_1())).with_priority(2),
+                ))
+            })
+        };
+        let source_open = self.menu == Some(Menu::Comparison);
+        let source = div().id("comparison-picker").flex().items_center().gap_1p5().h(px(28.)).px_2p5().rounded_lg()
+            .cursor_pointer().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.text)
+            .bg(if source_open { theme.selected } else { theme.fill })
+            .hover(|d| d.bg(theme.hover))
+            .child(self.comparison_label())
+            .child(assets::icon(Icon::ChevronDown, 13.).text_color(theme.muted))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Comparison, cx)));
+        let source = dropdown(source, source_open.then(|| self.source_menu(cx)), cx).flex_shrink_0();
+
+        // Where the changes go from and to, in grey: `feature → origin/main`.
+        let status = &state.status;
+        let branch = state.root.as_ref().and_then(|root| self.branches.get(root)).cloned().unwrap_or_else(|| "HEAD".into());
+                let base_open = self.menu == Some(Menu::ComparisonBase);
+        let base_button = |label: String, cx: &mut Context<Self>| {
+            let button = div().id("comparison-base").flex().items_center().gap_1().min_w_0().h(px(28.)).px_1p5().rounded_md()
+                .cursor_pointer().when(base_open, |d| d.bg(theme.selected).text_color(theme.text))
+                .hover(|d| d.bg(theme.hover).text_color(theme.text))
+                .child(div().truncate().child(label))
+                .child(assets::icon(Icon::ChevronDown, 13.))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_menu(Menu::ComparisonBase, cx);
+                    if this.menu.is_some() {
+                        window.focus(&this.comparison_input.focus_handle(cx), cx);
+                    }
+                }));
+            dropdown(button, base_open.then(|| self.base_menu(cx)), cx).into_any_element()
+        };
+        let plain = |label: String| div().flex_shrink_0().px_1p5().max_w(px(220.)).truncate().child(label).into_any_element();
+        let base = base_button(self.base_name(), cx);
+        let (from, arrow) = match &state.comparison {
+            Comparison::WorkingTree => (plain("working tree".into()), Icon::ArrowRight),
+            Comparison::Incoming(_) => (plain(branch), Icon::ArrowLeft),
+            Comparison::Commit(hash) => (plain(format!("{}^", &hash[..7.min(hash.len())])), Icon::ArrowRight),
+            _ => (plain(branch), Icon::ArrowRight),
+        };
+        let route = div().flex().items_center().gap_0p5().min_w_0().text_sm().text_color(theme.muted)
+            .child(from)
+            .child(assets::icon(arrow, 13.))
+            .child(base);
+
+        // Commits to push and to pull, in grey; a click shows them.
+        let sync = status.upstream.as_ref().map(|upstream| {
+            let target = if status.behind > 0 || status.ahead == 0 { Comparison::Incoming(None) } else { Comparison::Outgoing(None) };
+            div().id("upstream-status").flex().flex_shrink_0().items_center().gap_2().h(px(28.)).px_1p5()
+                .rounded_md().cursor_pointer().text_xs().text_color(theme.muted)
+                .hover(|d| d.bg(theme.hover).text_color(theme.text))
+                .tooltip(tip(format!("{} outgoing · {} incoming\nTracking {upstream}\n{freshness}", status.ahead, status.behind), theme))
+                .child(div().flex().items_center().gap_0p5().child(assets::icon(Icon::ArrowUp, 11.)).child(status.ahead.to_string()))
+                .child(div().flex().items_center().gap_0p5().child(assets::icon(Icon::ArrowDown, 11.)).child(status.behind.to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_comparison(target.clone(), cx)))
+        });
+
+        let controls = div().flex().flex_col().flex_shrink_0()
+            .child(div().flex().items_center().gap_2().pl_3().pr_2().h(px(44.))
+                .child(source)
+                .child(route)
+                .child(div().flex_1())
+                .children(sync)
+                .child(icon_button("refresh-comparison", Icon::RefreshCw, "Refresh".into())
+                    .on_click(cx.listener(|this, _, _, cx| { this.refresh_changes(cx); cx.notify(); })))
+                .child(icon_button("fetch-comparison", if state.fetching { Icon::LoaderCircle } else { Icon::CloudDownload },
+                        format!("Fetch from remotes\n{freshness}"))
+                    .when(state.fetching, |d| d.text_color(theme.text))
+                    .on_click(cx.listener(|this, _, _, cx| this.fetch_changes(cx)))))
+            .when_some(state.error.clone().filter(|_| !state.files.is_empty()), |d, error| d.child(
+                div().flex().items_center().gap_2().px_4().py_1p5().text_xs().text_color(theme.danger)
+                    .child(assets::icon(Icon::CircleAlert, 12.)).child(div().truncate().child(error))));
         div()
             .flex()
             .flex_col()
@@ -252,21 +531,20 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .flex_shrink_0()
-
             .bg(theme.window)
-
-            .border_color(theme.border)
+            .child(controls)
             .when(diff_path.is_none() && !state.files.is_empty(), |d| {
                 d.child(header(
                     div()
                         .child(if state.loading {
-                            "Refreshing…"
+                            "Refreshing…".to_owned()
+                        } else if state.files.len() == 1 {
+                            "1 file changed".to_owned()
                         } else {
-                            "Working tree"
+                            format!("{} files changed", state.files.len())
                         })
                         .into_any_element(),
-                    div().flex().items_center().gap_2().child(counts(total, 11.)).child(refresh)
-                        .into_any_element(),
+                    counts(total, 11.).into_any_element(),
                 ))
                 .child(
                     div()
@@ -370,14 +648,83 @@ impl Workspace {
                                 "No project checkout"
                             } else if state.loading {
                                 "Reading changes…"
+                            } else if matches!(state.comparison, Comparison::Incoming(_)) {
+                                "Up to date with upstream"
+                            } else if state.comparison == Comparison::WorkingTree {
+                                "Working tree is clean"
                             } else {
-                                "No changes"
+                                "No differences"
                             }
                             .to_owned()
                         })),
                 )
             })
     }
+}
+
+fn source_label(comparison: &Comparison) -> &'static str {
+    match comparison {
+        Comparison::WorkingTree => "Uncommitted",
+        Comparison::Branch(_) => "Branch",
+        Comparison::Incoming(_) => "Incoming",
+        Comparison::Outgoing(_) => "Outgoing",
+        Comparison::Commit(_) => "Commit",
+    }
+}
+
+fn comparison_icon(comparison: &Comparison) -> Icon {
+    match comparison {
+        Comparison::WorkingTree => Icon::FileDiff,
+        Comparison::Branch(_) => Icon::GitCompareArrows,
+        Comparison::Incoming(_) => Icon::ArrowDownToLine,
+        Comparison::Outgoing(_) => Icon::ArrowUpFromLine,
+        Comparison::Commit(_) => Icon::GitCommitHorizontal,
+    }
+}
+
+/// The same kind of comparison against another ref; picking a ref while
+/// viewing uncommitted changes compares the branch with it.
+fn with_ref(comparison: &Comparison, reference: Option<String>) -> Comparison {
+    match comparison {
+        Comparison::WorkingTree if reference.is_none() => Comparison::WorkingTree,
+        Comparison::WorkingTree | Comparison::Branch(_) => Comparison::Branch(reference),
+        Comparison::Incoming(_) => Comparison::Incoming(reference),
+        Comparison::Outgoing(_) => Comparison::Outgoing(reference),
+        Comparison::Commit(_) => comparison.clone(),
+    }
+}
+
+struct BranchRefs {
+    name: String,
+    local: Option<String>,
+    remote: Option<String>,
+}
+
+/// Local branches paired with their `origin` copies, in the order given.
+/// Branches of other remotes keep their own rows.
+fn pair_refs(refs: &[String]) -> Vec<BranchRefs> {
+    let mut branches: Vec<BranchRefs> = vec![];
+    for reference in refs {
+        let (name, remote) = match reference.strip_prefix("refs/remotes/origin/") {
+            Some(name) => (name, true),
+            None => match reference.strip_prefix("refs/heads/") {
+                Some(name) => (name, false),
+                None => (short_ref(reference), true),
+            },
+        };
+        let index = branches.iter().position(|b| b.name == name).unwrap_or_else(|| {
+            branches.push(BranchRefs { name: name.to_owned(), local: None, remote: None });
+            branches.len() - 1
+        });
+        let slot = if remote { &mut branches[index].remote } else { &mut branches[index].local };
+        slot.get_or_insert_with(|| reference.clone());
+    }
+    branches
+}
+
+/// `refs/heads/main` as `main`, `refs/remotes/origin/main` as `origin/main`.
+fn short_ref(reference: &str) -> &str {
+    reference.strip_prefix("refs/heads/").or_else(|| reference.strip_prefix("refs/remotes/")).unwrap_or(reference)
 }
 
 struct DiffLine {
@@ -447,6 +794,18 @@ fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn branches_pair_with_their_origin_copies_in_order() {
+        let refs = ["refs/remotes/origin/feature", "refs/heads/main", "refs/remotes/upstream/main", "refs/remotes/origin/main", "refs/heads/feature"]
+            .map(str::to_owned);
+        let rows: Vec<_> = pair_refs(&refs).into_iter().map(|b| (b.name, b.local.is_some(), b.remote.is_some())).collect();
+        assert_eq!(rows, [
+            ("feature".to_owned(), true, true),
+            ("main".to_owned(), true, true),
+            ("upstream/main".to_owned(), false, true),
+        ]);
+    }
+
     #[test]
     fn unified_rows_keep_both_line_numbers_across_hunks() {
         let file = FileChange {

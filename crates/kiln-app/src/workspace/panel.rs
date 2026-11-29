@@ -226,8 +226,8 @@ impl Workspace {
         let width = self.panel_width.clamp(MIN_WIDTH, self.panel_max(window));
         let content = match panel.active_tab() {
             None => self.launcher(cx).into_any_element(),
-            Some(Tab::Changes) => self.changes_panel(None, cx).into_any_element(),
-            Some(Tab::Diff(path)) => self.changes_panel(Some(path), cx).into_any_element(),
+            Some(Tab::Changes) => self.changes_panel(None, window, cx).into_any_element(),
+            Some(Tab::Diff(path)) => self.changes_panel(Some(path), window, cx).into_any_element(),
             Some(Tab::Browser { id: tab, .. }) => {
                 if cfg!(target_os = "macos") {
                     let show = self.settings_modal.is_none() && self.palette.is_none()

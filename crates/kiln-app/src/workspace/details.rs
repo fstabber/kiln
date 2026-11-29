@@ -2,6 +2,7 @@
 //! thread works, its branch and changes, and the project's other threads.
 use super::*;
 use assets::Icon;
+use kiln_agent::changes::Comparison;
 
 /// Threads listed before the card stops adding rows.
 const THREAD_ROWS: usize = 6;
@@ -145,9 +146,27 @@ impl Workspace {
                     .child(row("details-branch".into())
                         .child(assets::icon(Icon::GitBranch, 13.).text_color(theme.muted))
                         .child(div().flex_1().min_w_0().truncate().child(branch.clone())))
+                    .when_some(self.changes.status.upstream.clone(), |d, upstream| {
+                        let status = &self.changes.status;
+                        let (ahead, behind) = (status.ahead, status.behind);
+                        let pending = |icon: Icon, count: usize| {
+                            div().flex().items_center().gap_0p5().child(assets::icon(icon, 11.)).child(count.to_string())
+                        };
+                        d.child(row("details-upstream".into()).cursor_pointer().hover(|d| d.bg(theme.hover))
+                            .child(assets::icon(Icon::Cloud, 13.).text_color(theme.muted))
+                            .child(div().flex_1().min_w_0().truncate().child(upstream))
+                            .child(div().flex().gap_2().text_xs().text_color(theme.muted)
+                                .child(pending(Icon::ArrowUp, ahead))
+                                .child(pending(Icon::ArrowDown, behind)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let comparison = if behind > 0 || ahead == 0 { Comparison::Incoming(None) } else { Comparison::Outgoing(None) };
+                                this.select_comparison(comparison, cx);
+                                this.open_tab(id, Tab::Changes, cx);
+                            })))
+                    })
                     .child(row("details-changes".into()).cursor_pointer().hover(|d| d.bg(theme.hover))
                         .child(assets::icon(Icon::FileDiff, 13.).text_color(theme.muted))
-                        .child(div().flex_1().child("Changes"))
+                        .child(div().flex_1().min_w_0().truncate().child(self.comparison_label()))
                         .child(div().flex().gap_1p5().font_family(MONO).text_xs()
                             .child(div().text_color(theme.ok).child(format!("+{added}")))
                             .child(div().text_color(theme.danger).child(format!("−{removed}"))))

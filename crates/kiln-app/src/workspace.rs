@@ -104,6 +104,7 @@ pub struct Workspace {
     #[cfg(feature = "preview")]
     preview_view: crate::preview::View,
     changes: changes::Changes,
+    comparison_input: Entity<TextInput>,
     /// Each thread's right panel; a thread without one shows the default.
     panels: HashMap<u64, Panel>,
     panel_width: f32,
@@ -211,6 +212,10 @@ pub(crate) enum Menu {
     /// A sidebar thread's context menu.
     Thread { id: u64 },
     PanelAdd,
+    /// What the changes panel shows.
+    Comparison,
+    /// The branch or commit the changes panel compares against.
+    ComparisonBase,
 }
 
 impl Workspace {
@@ -308,6 +313,8 @@ impl Workspace {
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
+        let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
+        cx.subscribe(&comparison_input, |_, _, _, cx| cx.notify()).detach();
         let mut this = Self {
             #[cfg(feature = "preview")]
             preview_view: crate::preview::View::Workspace,
@@ -317,6 +324,7 @@ impl Workspace {
             selected,
             turns: HashMap::new(),
             changes: changes::Changes::new(),
+            comparison_input,
             panels,
             panel_width,
             sidebar_width,
