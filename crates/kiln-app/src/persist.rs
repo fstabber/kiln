@@ -18,7 +18,7 @@ struct File {
 pub enum Loaded {
     /// No state file yet.
     Missing,
-    Ok(Store),
+    Ok(Box<Store>),
     /// File was unreadable; it was moved aside to the given name.
     Corrupt(std::path::PathBuf),
 }
@@ -55,7 +55,7 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
             let mut store = f.store;
             store.normalize();
             store.recover_interrupted_turns();
-            Ok(Loaded::Ok(store))
+            Ok(Loaded::Ok(Box::new(store)))
         }
         _ => {
             let aside = path.with_extension("json.corrupt");
@@ -99,6 +99,37 @@ mod tests {
         let d = std::env::temp_dir().join(format!("kiln-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d.join("state.json")
+    }
+
+    #[test]
+    fn restores_last_opened_thread_across_launches() {
+        let path = temp("last-opened");
+        let mut store = sample_store();
+        let id = store.projects[0].threads[1].id;
+        store.last_opened_thread = Some(id);
+        save(&path, &store).unwrap();
+        let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.startup_thread_id(), Some(id));
+        assert!(back.delete_thread(id));
+        assert_eq!(back.startup_thread_id(), back.first_thread_id());
+
+        let projectless = back.add_projectless_thread(Agent::Codex, 0);
+        back.last_opened_thread = Some(projectless);
+        back.thread_mut(projectless).unwrap().settle();
+        save(&path, &back).unwrap();
+        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.startup_thread_id(), Some(projectless));
+    }
+
+    #[test]
+    fn older_state_without_last_opened_thread_still_loads() {
+        let path = temp("legacy-last-opened");
+        let store = sample_store();
+        save(&path, &store).unwrap();
+        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.last_opened_thread, None);
+        assert_eq!(back.startup_thread_id(), back.first_thread_id());
+        assert_eq!(Store::default().startup_thread_id(), None);
     }
 
     #[test]

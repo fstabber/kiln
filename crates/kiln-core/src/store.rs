@@ -24,6 +24,9 @@ pub struct Project {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Store {
     pub projects: Vec<Project>,
+    /// Thread to reopen when the app starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_thread: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     projectless_threads: Vec<Thread>,
     #[serde(default)]
@@ -46,6 +49,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Restore the last open thread, falling back if it was removed.
+    pub fn startup_thread_id(&self) -> Option<u64> {
+        self.last_opened_thread.filter(|&id| self.thread(id).is_some()).or_else(|| self.first_thread_id())
+    }
+
     /// Give every thread a unique id (older state files have none).
     pub fn normalize(&mut self) {
         let mut max = self.next_id;
