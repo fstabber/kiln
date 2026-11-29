@@ -22,6 +22,7 @@ actions!(
         OpenCommandPalette,
         PaletteUp,
         PaletteDown,
+        PaletteToggleSettled,
     ]
 );
 
@@ -38,6 +39,7 @@ pub(crate) enum Command {
     StopTurn,
     AddProject,
     OpenSettings,
+    GoTo,
 }
 
 /// A command as the palette lists it. `chord` is the shortcut after the
@@ -49,6 +51,7 @@ struct Entry {
 }
 
 const ENTRIES: &[Entry] = &[
+    Entry { command: Command::GoTo, label: "Go to…", chord: None },
     Entry { command: Command::NewThread, label: "New thread", chord: Some("n") },
     Entry { command: Command::NextThread, label: "Next thread", chord: Some("alt-down") },
     Entry { command: Command::PreviousThread, label: "Previous thread", chord: Some("alt-up") },
@@ -102,6 +105,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-p", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-n", PaletteDown, Some("Palette > TextInput")),
+        KeyBinding::new("ctrl-s", PaletteToggleSettled, Some("Palette > TextInput")),
     ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-h", Hide, None)]);
@@ -156,9 +160,20 @@ pub fn set_menus(cx: &mut App) {
 enum Choice {
     Command(Command),
     Thread(u64),
+    Project(Option<usize>),
+    AddProject,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaletteStep {
+    Commands,
+    Projects,
+    Threads,
 }
 
 pub(crate) struct Palette {
+    step: PaletteStep,
+    show_settled: bool,
     previous_focus: Option<FocusHandle>,
     selected: usize,
     scroll: ScrollHandle,
@@ -172,6 +187,8 @@ impl Workspace {
         self.menu = None;
         self.palette_input.update(cx, |input, cx| input.clear(cx));
         self.palette = Some(Palette {
+            step: PaletteStep::Commands,
+            show_settled: false,
             previous_focus: window.focused(cx),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -203,6 +220,10 @@ impl Workspace {
             Command::Quit | Command::Hide => {}
             Command::Minimize => window.minimize_window(),
             Command::NewThread => self.new_thread_here(window, cx),
+            Command::GoTo => {
+                self.open_palette(window, cx);
+                self.set_palette_step(PaletteStep::Threads, cx);
+            }
             Command::NextThread => self.step_thread(1, cx),
             Command::PreviousThread => self.step_thread(-1, cx),
             Command::FocusComposer => window.focus(&self.input.focus_handle(cx), cx),
@@ -256,7 +277,17 @@ impl Workspace {
         self.select(Some(ids[next]), cx);
     }
 
-    /// The palette's rows for what is typed: commands, then threads.
+    fn set_palette_step(&mut self, step: PaletteStep, cx: &mut Context<Self>) {
+        if let Some(palette) = &mut self.palette {
+            palette.step = step;
+            palette.selected = 0;
+            palette.scroll.scroll_to_item(0);
+        }
+        self.palette_input.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    /// Search within the current step.
     fn palette_choices(&self, cx: &Context<Self>) -> Vec<(Choice, SharedString, Option<String>)> {
         let query = self.palette_input.read(cx).text().to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
@@ -269,19 +300,42 @@ impl Workspace {
             .and_then(|id| self.store.thread(id))
             .is_some_and(|t| t.status == Status::Running);
         let mut choices = Vec::new();
-        for entry in ENTRIES {
-            if entry.command == Command::StopTurn && !running {
-                continue;
+        let Some(palette) = &self.palette else { return choices };
+        if palette.step == PaletteStep::Projects {
+            if matches(NO_PROJECT) {
+                choices.push((Choice::Project(None), NO_PROJECT.into(), None));
             }
-            if matches(entry.label) {
-                choices.push((
-                    Choice::Command(entry.command),
-                    entry.label.into(),
-                    entry.chord.map(hint),
-                ));
+            for (index, project) in self.store.projects.iter().enumerate() {
+                if matches(&format!("{} {}", project.name, project.dir.display())) {
+                    choices.push((Choice::Project(Some(index)), project.name.clone().into(), None));
+                }
+            }
+            if matches("Add/create project…") {
+                choices.push((Choice::AddProject, "Add/create project…".into(), None));
+            }
+            return choices;
+        }
+        if palette.step == PaletteStep::Commands {
+            for entry in ENTRIES {
+                if entry.command == Command::StopTurn && !running {
+                    continue;
+                }
+                if matches(entry.label) {
+                    choices.push((
+                        Choice::Command(entry.command),
+                        entry.label.into(),
+                        entry.chord.map(hint),
+                    ));
+                }
             }
         }
+        if palette.step != PaletteStep::Threads {
+            return choices;
+        }
         for settled in [false, true] {
+            if settled && !palette.show_settled {
+                continue;
+            }
             for id in self.store.thread_ids(settled) {
                 let Some(thread) = self.store.thread(id) else { continue };
                 let project = self.store.project_of(id).map_or(NO_PROJECT, |p| &p.name);
@@ -289,8 +343,8 @@ impl Workspace {
                 if matches(&format!("{title} {project}")) {
                     choices.push((
                         Choice::Thread(id),
-                        format!("Go to {title}").into(),
-                        Some(project.to_owned()),
+                        title.clone().into(),
+                        Some(if settled { format!("{project} · Settled") } else { project.to_owned() }),
                     ));
                 }
             }
@@ -300,7 +354,18 @@ impl Workspace {
 
     fn pick(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
+            Choice::Command(Command::NewThread) => self.set_palette_step(PaletteStep::Projects, cx),
+            Choice::Command(Command::GoTo) => self.set_palette_step(PaletteStep::Threads, cx),
             Choice::Command(command) => self.run(command, window, cx),
+            Choice::Project(project) => {
+                self.close_palette(window, cx);
+                self.new_thread(project, cx);
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
+            Choice::AddProject => {
+                self.close_palette(window, cx);
+                self.add_project_for_thread(cx);
+            }
             Choice::Thread(id) => {
                 self.close_palette(window, cx);
                 self.select(Some(id), cx);
@@ -325,6 +390,16 @@ impl Workspace {
             palette.scroll.scroll_to_item(0);
             cx.notify();
         }
+    }
+
+    fn toggle_palette_settled(&mut self, cx: &mut Context<Self>) {
+        if let Some(palette) = &mut self.palette {
+            if palette.step != PaletteStep::Threads {
+                return;
+            }
+            palette.show_settled = !palette.show_settled;
+        }
+        self.palette_changed(cx);
     }
 
     fn move_palette(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -363,6 +438,7 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_palette(-1, cx)))
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
+        .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -434,7 +510,11 @@ impl Workspace {
                             if ev.keystroke.key == "escape" {
                                 cx.stop_propagation();
                                 if !ev.is_held {
-                                    this.close_palette(window, cx);
+                                    if this.palette.as_ref().is_some_and(|p| p.step != PaletteStep::Commands) {
+                                        this.set_palette_step(PaletteStep::Commands, cx);
+                                    } else {
+                                        this.close_palette(window, cx);
+                                    }
                                 }
                             }
                         }))
@@ -456,6 +536,19 @@ impl Workspace {
                                 .text_sm()
                                 .child(self.palette_input.clone()),
                         )
+                        .when(palette.step != PaletteStep::Commands, |d| d.child(
+                            div().flex().justify_between().px_3().py_2().text_sm()
+                                .child(div().id("palette-back").cursor_pointer().child("← Commands")
+                                    .on_click(cx.listener(|this, _, _, cx| this.set_palette_step(PaletteStep::Commands, cx))))
+                                .child(match palette.step { PaletteStep::Projects => "New thread · Select project", _ => "Go to · Search threads" })
+                        ))
+                        .when(palette.step == PaletteStep::Threads, |d| d.child(
+                            div().id("palette-settled").px_3().py_2().text_sm().cursor_pointer()
+                                .child(if palette.show_settled { "☑ Show settled threads · Ctrl+S" } else { "☐ Show settled threads · Ctrl+S" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_palette_settled(cx);
+                                }))
+                        ))
                         .child(list),
                 ),
         )

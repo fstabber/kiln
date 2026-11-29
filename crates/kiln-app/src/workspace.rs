@@ -390,6 +390,14 @@ impl Workspace {
     /// Bring the rows up to date with the shown thread, telling the list only
     /// about those that changed so it keeps its place.
     pub(crate) fn add_project(&mut self, cx: &mut Context<Self>) {
+        self.prompt_project(false, cx);
+    }
+
+    pub(crate) fn add_project_for_thread(&mut self, cx: &mut Context<Self>) {
+        self.prompt_project(true, cx);
+    }
+
+    fn prompt_project(&mut self, new_thread: bool, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -401,7 +409,7 @@ impl Workspace {
             let Some(dir) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| {
                 let p = this.store.add_project(&dir);
-                if this.store.projects[p].threads.is_empty() {
+                if new_thread || this.store.projects[p].threads.is_empty() {
                     this.new_thread(Some(p), cx);
                 } else {
                     this.save();
