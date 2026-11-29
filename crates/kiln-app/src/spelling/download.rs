@@ -15,6 +15,18 @@ const UPSTREAM: &str = "https://raw.githubusercontent.com/LibreOffice/dictionari
 const REVISION: &str = "79195b017e6d70151337856c59e7d13d311d6630";
 const MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
 
+/// How far a dictionary download has come.
+#[derive(Clone, Copy)]
+pub enum Progress {
+    Connecting,
+    /// Bytes of the word list received so far, out of its size when known.
+    Receiving {
+        received: u64,
+        total: Option<u64>,
+    },
+    Installing,
+}
+
 pub struct Language {
     pub code: &'static str,
     pub name: &'static str,
@@ -106,14 +118,27 @@ impl Language {
         parse_dictionary(&aff, &dic)
     }
 
-    pub fn download(&self, cache: &Path) -> Result<Arc<Dictionary>, String> {
+    pub fn uninstall(&self, cache: &Path) -> Result<(), String> {
+        match fs::remove_dir_all(cache.join(self.code)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Could not uninstall the dictionary. {error}")),
+        }
+    }
+
+    pub fn download(
+        &self,
+        cache: &Path,
+        progress: impl Fn(Progress),
+    ) -> Result<Arc<Dictionary>, String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
             .build()
             .into();
-        let fetch = |extension, hash| {
+        // The word list is nearly all of the download, so only it reports bytes.
+        let fetch = |extension, hash, report: bool| {
             let url = format!("{UPSTREAM}/{REVISION}/{}.{extension}", self.source);
             let mut response = agent
                 .get(&url)
@@ -125,17 +150,36 @@ impl Language {
                     response.status()
                 ));
             }
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_FILE_SIZE)
-                .read_to_vec()
-                .map_err(|e| format!("Could not read the dictionary download. {e}"))?;
+            let total = response
+                .headers()
+                .get("content-length")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok());
+            let mut reader = response.body_mut().as_reader().take(MAX_FILE_SIZE + 1);
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                let count = reader
+                    .read(&mut buffer)
+                    .map_err(|e| format!("Could not read the dictionary download. {e}"))?;
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+                if report {
+                    progress(Progress::Receiving {
+                        received: bytes.len() as u64,
+                        total,
+                    });
+                }
+            }
             verify(&bytes, hash)?;
             Ok(bytes)
         };
-        let aff = fetch("aff", self.aff_sha256)?;
-        let dic = fetch("dic", self.dic_sha256)?;
+        progress(Progress::Connecting);
+        let aff = fetch("aff", self.aff_sha256, false)?;
+        let dic = fetch("dic", self.dic_sha256, true)?;
+        progress(Progress::Installing);
         let dictionary = parse_dictionary(&aff, &dic)?;
         let dir = cache.join(self.code);
         let save = || -> io::Result<()> {
@@ -192,5 +236,8 @@ mod tests {
             .check("example"));
         save_file(&dir, "dictionary.dic", b"1\nchanged\n").unwrap();
         assert!(language.cached(cache.path()).unwrap().is_err());
+        language.uninstall(cache.path()).unwrap();
+        assert!(language.cached(cache.path()).is_none());
+        language.uninstall(cache.path()).unwrap();
     }
 }

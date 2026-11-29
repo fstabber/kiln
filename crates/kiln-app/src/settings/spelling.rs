@@ -4,13 +4,13 @@ use super::{hint, row_icon, setting_row};
 use crate::{
     assets::{icon, Icon},
     spelling::{
-        download::{Language, LANGUAGES},
+        download::{Language, Progress, LANGUAGES},
         Dictionaries,
     },
     theme::Theme,
     workspace::Workspace,
 };
-use gpui::{div, prelude::*, px, Context, Div};
+use gpui::{div, prelude::*, px, relative, Context, Div};
 use spellbook::Dictionary;
 use std::{collections::HashMap, sync::Arc};
 
@@ -21,7 +21,8 @@ pub(crate) struct SpellingState {
 }
 
 enum Status {
-    Downloading,
+    Downloading(Progress),
+    Removing,
     Ready(Arc<Dictionary>),
     Failed(String),
 }
@@ -87,17 +88,41 @@ impl Workspace {
         if !self.spelling.restored
             || matches!(
                 entries.get(language.code),
-                Some(Status::Downloading | Status::Ready(_))
+                Some(Status::Downloading(_) | Status::Removing | Status::Ready(_))
             )
         {
             return;
         }
-        entries.insert(language.code, Status::Downloading);
+        entries.insert(language.code, Status::Downloading(Progress::Connecting));
         cx.notify();
 
+        let (sender, receiver) = async_channel::unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Ok(progress) = receiver.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        if let Some(Status::Downloading(current)) =
+                            this.spelling.dictionaries.get_mut(language.code)
+                        {
+                            *current = progress;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let dir = self.dictionary_cache();
         cx.spawn(async move |this, cx| {
-            let result = blocking::unblock(move || language.download(&dir)).await;
+            let result = blocking::unblock(move || {
+                language.download(&dir, |progress| {
+                    let _ = sender.send_blocking(progress);
+                })
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 let status = match result {
                     Ok(dictionary) => Status::Ready(dictionary),
@@ -119,6 +144,44 @@ impl Workspace {
         .detach();
     }
 
+    fn uninstall_spelling_language(&mut self, language: &'static Language, cx: &mut Context<Self>) {
+        if !matches!(
+            self.spelling.dictionaries.get(language.code),
+            Some(Status::Ready(_) | Status::Failed(_))
+        ) {
+            return;
+        }
+        self.spelling
+            .dictionaries
+            .insert(language.code, Status::Removing);
+        self.store
+            .settings
+            .spelling
+            .languages
+            .retain(|code| code != language.code);
+        self.save();
+        self.update_spelling(cx);
+        cx.notify();
+        let dir = self.dictionary_cache();
+        cx.spawn(async move |this, cx| {
+            let result = blocking::unblock(move || language.uninstall(&dir)).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.spelling.dictionaries.remove(language.code);
+                    }
+                    Err(error) => {
+                        this.spelling
+                            .dictionaries
+                            .insert(language.code, Status::Failed(error));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The spell check row: one chip per language, toggled or downloaded in place.
     pub(crate) fn spelling_settings(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
@@ -128,6 +191,7 @@ impl Workspace {
             "spelling-english",
             "English (US)",
             Chip::Toggle(settings.english),
+            None,
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.store.settings.spelling.english = !this.store.settings.spelling.english;
@@ -135,19 +199,23 @@ impl Workspace {
             this.update_spelling(cx);
             cx.notify();
         }));
-        let languages =
-            LANGUAGES.iter().map(|language| {
-                let status = self.spelling.dictionaries.get(language.code);
-                let state = match status {
-                    Some(Status::Ready(_)) => {
-                        Chip::Toggle(settings.languages.iter().any(|code| code == language.code))
-                    }
-                    Some(Status::Downloading) => Chip::Busy,
-                    _ if !self.spelling.restored => Chip::Busy,
-                    Some(Status::Failed(_)) => Chip::Failed,
-                    None => Chip::Download,
-                };
-                let chip = chip(theme, language.code, language.name, state);
+        let languages = LANGUAGES.iter().map(|language| {
+            let status = self.spelling.dictionaries.get(language.code);
+            let state = match status {
+                Some(Status::Ready(_)) => {
+                    Chip::Toggle(settings.languages.iter().any(|code| code == language.code))
+                }
+                Some(Status::Downloading(_) | Status::Removing) => Chip::Busy,
+                _ if !self.spelling.restored => Chip::Busy,
+                Some(Status::Failed(_)) => Chip::Failed,
+                None => Chip::Download,
+            };
+            let progress = match status {
+                Some(Status::Downloading(progress)) => Some(*progress),
+                _ => None,
+            };
+            let chip = chip(theme, language.code, language.name, state, progress);
+            let chip =
                 match state {
                     Chip::Toggle(_) => chip.on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_spelling_language(language, cx)
@@ -158,8 +226,36 @@ impl Workspace {
                         }))
                     }
                     Chip::Busy => chip,
-                }
-            });
+                };
+            chip.when(
+                matches!(status, Some(Status::Ready(_) | Status::Failed(_))),
+                |chip| {
+                    chip.child(
+                        div()
+                            .id(gpui::SharedString::from(format!(
+                                "uninstall-{}",
+                                language.code
+                            )))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .ml_0p5()
+                            .mr(px(-6.))
+                            .rounded_full()
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme.fill).text_color(theme.danger))
+                            .tooltip(crate::tooltip::tip("Uninstall", theme))
+                            .child(icon(Icon::Trash, 11.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.uninstall_spelling_language(language, cx)
+                            })),
+                    )
+                },
+            )
+        });
         let errors = LANGUAGES.iter().filter_map(|language| {
             match self.spelling.dictionaries.get(language.code) {
                 Some(Status::Failed(error)) => Some(
@@ -176,7 +272,7 @@ impl Workspace {
             "Spell check",
             Some(hint(
                 theme,
-                "Click a language to turn it on or off. Others download from LibreOffice and then work offline.",
+                "Click a language to turn it on or off. The trash button removes a download. Other languages download from LibreOffice and then work offline.",
             )),
             div(),
         )
@@ -206,7 +302,14 @@ enum Chip {
     Failed,
 }
 
-fn chip(theme: Theme, id: &'static str, name: &'static str, state: Chip) -> gpui::Stateful<Div> {
+fn chip(
+    theme: Theme,
+    id: &'static str,
+    name: &'static str,
+    state: Chip,
+    progress: Option<Progress>,
+) -> gpui::Stateful<Div> {
+    let (fraction, label) = progress.map(progress_parts).unwrap_or_default();
     let glyph = match state {
         Chip::Toggle(true) => Some(Icon::Check),
         Chip::Toggle(false) => None,
@@ -225,6 +328,24 @@ fn chip(theme: Theme, id: &'static str, name: &'static str, state: Chip) -> gpui
         .border_1()
         .text_sm()
         .whitespace_nowrap()
+        .relative()
+        .overflow_hidden()
+        // The download fill sits behind the glyph and name.
+        .when(progress.is_some(), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(fraction))
+                    .rounded_full()
+                    .bg(gpui::Rgba {
+                        a: 0.22,
+                        ..theme.accent
+                    }),
+            )
+        })
         .map(|d| match state {
             Chip::Toggle(true) => d
                 .bg(theme.selected)
@@ -247,4 +368,23 @@ fn chip(theme: Theme, id: &'static str, name: &'static str, state: Chip) -> gpui
             })
         }))
         .child(name)
+        .children(label.map(|label| div().text_xs().text_color(theme.muted).child(label)))
+}
+
+/// How much of a downloading chip to fill, and the label beside its name.
+fn progress_parts(progress: Progress) -> (f32, Option<String>) {
+    match progress {
+        Progress::Connecting => (0., None),
+        Progress::Receiving {
+            received,
+            total: Some(total),
+        } if total > 0 => {
+            let fraction = (received as f32 / total as f32).min(1.);
+            (fraction, Some(format!("{}%", (fraction * 100.) as u32)))
+        }
+        Progress::Receiving { received, .. } => {
+            (0., Some(format!("{} KiB", received.div_ceil(1024))))
+        }
+        Progress::Installing => (1., Some("Installing".into())),
+    }
 }
