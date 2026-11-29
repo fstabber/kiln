@@ -1302,8 +1302,8 @@ impl Workspace {
                 match created {
                     Ok(created) => {
                         let mut note = String::new();
-                        if let Checkout::Worktree { path, branch, base } = &created.checkout {
-                            note = format!("Moved to a new worktree on {branch}, from {base}:\n{}", path.display());
+                        if let Checkout::Worktree { branch, base, .. } = &created.checkout {
+                            note = format!("Moved to a new worktree on {branch}, from {base}.");
                         }
                         let carried = match created.carried {
                             Some(Ok(0)) => Some("There were no uncommitted changes to carry over.".to_string()),

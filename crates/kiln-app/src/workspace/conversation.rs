@@ -1,4 +1,4 @@
-use super::{centered, Workspace, TRANSCRIPT_PADDING};
+use super::{agent_icon, centered, Workspace, TRANSCRIPT_PADDING};
 use crate::theme::MONO;
 use crate::transcript::{self, markdown, selection, shell, Entry};
 use crate::{assets, media, visualization};
@@ -8,7 +8,7 @@ use gpui::{
     Window,
 };
 use kiln_core::checkout::{self, Checkout};
-use kiln_core::{title, AttachmentContent, Role, Status};
+use kiln_core::{title, Agent, AttachmentContent, Role, Status};
 
 impl Workspace {
     pub(super) fn sync_transcript(&mut self) {
@@ -195,6 +195,23 @@ impl Workspace {
             }
             (None, Role::Notice) => {
                 let (summary, details) = m.body.split_once('\n').unwrap_or((&m.body, ""));
+                let summary_content = if let Some((from, from_model, to, to_model)) = model_switch(summary) {
+                    div().flex().flex_wrap().items_center().justify_center().gap_1()
+                        .child(document.plain("Switched from"))
+                        .child(div().flex().items_center().gap_1()
+                            .child(div().relative().top(px(-1.)).flex().items_center().justify_center().h(px(20.))
+                                .child(agent_icon(from, 12., theme.muted)))
+                            .child(document.plain(format!("{} · {from_model}", from.name()))))
+                        .child(document.plain("to"))
+                        .child(div().flex().items_center().gap_1()
+                            .child(div().relative().top(px(-1.)).flex().items_center().justify_center().h(px(20.))
+                                .child(agent_icon(to, 12., theme.muted)))
+                            .child(document.plain(format!("{} · {to_model}", to.name()))))
+                        .into_any_element()
+                } else {
+                    div().child(document.plain(summary.to_owned())).into_any_element()
+                };
+                let rule = || div().flex_1().h(px(1.)).bg(theme.border);
                 body.w_full()
                     .flex()
                     .flex_col()
@@ -208,16 +225,18 @@ impl Workspace {
                         div()
                             .max_w_full()
                             .flex()
-                            .items_start()
+                            .items_center()
                             .justify_center()
                             .gap_1p5()
+                            .w_full()
+                            .child(rule())
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .pt(px(2.))
+                                    .relative().top(px(-1.)).flex().flex_shrink_0().items_center().justify_center().h(px(20.))
                                     .child(assets::icon(notice_icon(&m.body), 12.)),
                             )
-                            .child(div().min_w_0().child(document.plain(summary.to_owned()))),
+                            .child(div().min_w_0().child(summary_content))
+                            .child(rule()),
                     )
                     .when(!details.is_empty(), |d| {
                         d.child(
@@ -361,6 +380,14 @@ impl Workspace {
             });
         document.render(content, theme.accent.opacity(0.3).into())
     }
+}
+
+fn model_switch(summary: &str) -> Option<(Agent, &str, Agent, &str)> {
+    let (from, to) = summary.strip_prefix("Switched from ")?.split_once(" to ")?;
+    let (from_agent, from_model) = from.split_once(" · ")?;
+    let (to_agent, to_model) = to.split_once(" · ")?;
+    let find = |name| Agent::ALL.into_iter().find(|agent| agent.name() == name);
+    Some((find(from_agent)?, from_model, find(to_agent)?, to_model))
 }
 
 /// Provider notices are free text; unknown messages keep a neutral information mark.
