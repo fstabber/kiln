@@ -21,8 +21,31 @@ pub struct Project {
     pub threads: Vec<Thread>,
 }
 
+/// The workspace arrangement restored on launch.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceLayout {
+    pub selected: Option<u64>,
+    pub panels: std::collections::HashMap<u64, SavedPanel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedPanel {
+    pub open: bool,
+    pub tabs: Vec<SavedTab>,
+    pub active: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SavedTab {
+    Changes,
+    Diff(String),
+    Browser { title: String, url: String },
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default)]
+    pub workspace: Box<WorkspaceLayout>,
     pub projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     projectless_threads: Vec<Thread>,

@@ -59,6 +59,34 @@ impl Panel {
     }
 }
 
+pub(super) fn restore(store: &Store) -> HashMap<u64, Panel> {
+    use kiln_core::store::SavedTab;
+    store.workspace.panels.iter().filter(|(id, _)| store.thread(**id).is_some()).map(|(&id, saved)| {
+        let tabs: Vec<_> = saved.tabs.iter().map(|tab| match tab {
+            SavedTab::Changes => Tab::Changes,
+            SavedTab::Diff(path) => Tab::Diff(path.clone()),
+            SavedTab::Browser { title, url } => Tab::Browser {
+                id: crate::browser::restore(id, url), title: title.clone().into(),
+            },
+        }).collect();
+        let active = saved.active.filter(|&i| i < tabs.len()).or((!tabs.is_empty()).then_some(0));
+        (id, Panel { open: saved.open, tabs, active })
+    }).collect()
+}
+
+pub(super) fn snapshot(selected: Option<u64>, panels: &HashMap<u64, Panel>, store: &Store) -> kiln_core::store::WorkspaceLayout {
+    use kiln_core::store::{SavedPanel, SavedTab, WorkspaceLayout};
+    let panels = panels.iter().filter(|(id, _)| store.thread(**id).is_some()).map(|(&id, panel)| {
+        let tabs = panel.tabs.iter().map(|tab| match tab {
+            Tab::Changes => SavedTab::Changes,
+            Tab::Diff(path) => SavedTab::Diff(path.clone()),
+            Tab::Browser { id, title } => SavedTab::Browser { title: title.to_string(), url: crate::browser::url(*id) },
+        }).collect();
+        (id, SavedPanel { open: panel.open, tabs, active: panel.active })
+    }).collect();
+    WorkspaceLayout { selected, panels }
+}
+
 /// What the launcher and the + menu can open.
 #[derive(Clone, Copy)]
 enum Opener {
@@ -89,6 +117,7 @@ impl Workspace {
         let Some(id) = self.selected else { return };
         let panel = self.panel_mut(id);
         panel.open = !panel.open;
+        self.save();
         cx.notify();
     }
 
@@ -99,6 +128,7 @@ impl Workspace {
             panel.open = true;
         }
         self.sync_diff();
+        self.save();
         cx.notify();
     }
 
@@ -153,6 +183,7 @@ impl Workspace {
             window.focus(&self.panel_focus, cx);
         }
         self.sync_diff();
+        self.save();
         cx.notify();
     }
 
@@ -180,6 +211,7 @@ impl Workspace {
                 }
             }
         }
+        self.save();
         cx.notify();
     }
 

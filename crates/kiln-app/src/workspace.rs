@@ -238,7 +238,8 @@ impl Workspace {
                 (Store::default(), None)
             }
         };
-        let selected = store.first_thread_id();
+        let selected = store.workspace.selected.filter(|id| store.thread(*id).is_some()).or_else(|| store.first_thread_id());
+        let panels = panel::restore(&store);
         let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
         let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
         let font = ui_font(&cx.text_system().all_font_names());
@@ -289,7 +290,7 @@ impl Workspace {
             selected,
             turns: HashMap::new(),
             changes: changes::Changes::new(),
-            panels: HashMap::new(),
+            panels,
             panel_width,
             sidebar_width,
             apps: Arc::default(),
@@ -417,6 +418,7 @@ impl Workspace {
     /// the sidebar is rebuilt too.
     pub(crate) fn save(&mut self) {
         self.sync_rows();
+        *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
         if let Some(path) = &self.state_path {
             if let Err(e) = persist::save(path, &self.store) {
                 eprintln!("kiln: could not save state: {e}");
