@@ -131,6 +131,27 @@ impl Store {
         true
     }
 
+    /// Change the project before a conversation starts, preserving the draft.
+    pub fn change_thread_project(&mut self, id: u64, dir: Option<&Path>) -> bool {
+        let Some(thread) = self.thread(id) else { return false };
+        if !thread.can_change_agent() { return false; }
+        if self.project_of(id).map(|p| p.dir.as_path()) == dir { return true; }
+        let Some((project, index)) = self.locate_thread(id) else { return false };
+        let mut thread = match project {
+            Some(project) => self.projects[project].threads.remove(index),
+            None => self.projectless_threads.remove(index),
+        };
+        thread.move_to(Checkout::Project);
+        match dir {
+            Some(dir) => {
+                let project = self.add_project(dir);
+                self.projects[project].threads.push(thread);
+            }
+            None => self.projectless_threads.push(thread),
+        }
+        true
+    }
+
     /// Reset turns whose child processes did not survive an app restart.
     pub fn recover_interrupted_turns(&mut self) {
         for thread in self.threads_mut() {
@@ -685,6 +706,49 @@ mod tests {
         let id = store.add_thread(0, Agent::Claude, 0).unwrap();
         let thread = store.thread(id).unwrap();
         assert_eq!((thread.model.as_deref(), thread.effort), (None, None));
+    }
+
+    #[test]
+    fn changing_an_empty_threads_project_preserves_its_draft_and_choices() {
+        let mut store = Store::default();
+        let a = store.add_project(Path::new("/x/a"));
+        let id = store.add_thread(a, Agent::Codex, 10).unwrap();
+        let thread = store.thread_mut(id).unwrap();
+        thread.draft = "fix this".into();
+        thread.model = Some("gpt-6.2-astra".into());
+        thread.checkout = Checkout::Worktree {
+            path: "/x/worktree".into(), branch: "feature".into(), base: "main".into(),
+        };
+        assert!(store.change_thread_project(id, Some(Path::new("/x/b"))));
+        assert!(store.projects[a].threads.is_empty());
+        assert_eq!(store.checkout_dir_of(id).as_deref(), Some(Path::new("/x/b")));
+        let thread = store.thread(id).unwrap();
+        assert_eq!(thread.draft, "fix this");
+        assert_eq!(thread.model(), "gpt-6.2-astra");
+        assert_eq!(thread.agent, Agent::Codex);
+        assert_eq!(thread.checkout, Checkout::Project);
+        assert!(store.change_thread_project(id, None));
+        assert!(store.project_of(id).is_none());
+        assert_eq!(store.thread(id).unwrap().draft, "fix this");
+        assert!(store.change_thread_project(id, Some(Path::new("/x/a"))));
+        assert_eq!(store.projects.len(), 2);
+        assert_eq!(store.projects[a].threads[0].id, id);
+    }
+
+    #[test]
+    fn project_changes_refuse_history_running_threads_and_sessions() {
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Claude, 0);
+        store.thread_mut(id).unwrap().status = Status::Running;
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        store.thread_mut(id).unwrap().status = Status::Idle;
+        store.thread_mut(id).unwrap().session_id = Some("session".into());
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        store.thread_mut(id).unwrap().session_id = None;
+        store.thread_mut(id).unwrap().messages.push(Message::user("hi"));
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        assert!(store.projects.is_empty());
+        assert!(!store.change_thread_project(999, None));
     }
 
     #[test]

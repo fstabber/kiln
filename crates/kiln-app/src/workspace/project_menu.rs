@@ -1,4 +1,4 @@
-//! The toolbar's project button and its menu, where the icon can be changed.
+//! The toolbar's project menu for choosing a project or changing its icon.
 
 use crate::assets::{self, Icon};
 use super::project_icon;
@@ -6,14 +6,15 @@ use crate::workspace::{Menu, Workspace};
 use gpui::{
     anchored, deferred, div, prelude::*, px, Anchor, Context, Div, PathPromptOptions, Window,
 };
-use kiln_core::Project;
+use kiln_core::{Project, Thread};
 use std::path::{Path, PathBuf};
 
 impl Workspace {
-    /// The project's name under the thread title; a click opens its menu.
+    /// The project under the thread title; empty threads can choose another.
     pub(crate) fn project_picker(
         &self,
-        project: &Project,
+        project: Option<&Project>,
+        thread: &Thread,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -23,8 +24,8 @@ impl Workspace {
             .px_1().rounded_md().text_xs().text_color(theme.muted).cursor_pointer()
             .when(open, |d| d.bg(theme.selected).text_color(theme.text))
             .when(!open, |d| d.hover(|h| h.bg(theme.hover).text_color(theme.text)))
-            .child(self.project_mark(project))
-            .child(div().min_w_0().truncate().child(project.name.clone()))
+            .children(project.map(|project| self.project_mark(project)))
+            .child(div().min_w_0().truncate().child(project.map_or_else(|| super::sidebar::NO_PROJECT.to_string(), |p| p.name.clone())))
             .child(assets::icon(Icon::ChevronDown, 12.))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Project, cx)));
         // The row keeps the button as narrow as its content.
@@ -35,23 +36,50 @@ impl Workspace {
             return row.child(picker);
         }
         let mut menu = self.menu_panel("project-menu", "Project").mt_1();
-        let dir = project.dir.clone();
-        menu = menu.child(
-            self.menu_item("change-icon", None, "Change icon…", None, false)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    this.choose_icon(dir.clone(), cx);
-                })),
-        );
-        if project.icon.is_some() {
-            let dir = project.dir.clone();
+        if thread.can_change_agent() {
+            let id = thread.id;
             menu = menu.child(
-                self.menu_item("detected-icon", None, "Use detected icon", None, false)
+                self.menu_item("project-none", None, super::sidebar::NO_PROJECT, None, project.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| this.change_project(id, None, cx))),
+            );
+            for (i, choice) in self.store.projects.iter().enumerate() {
+                let dir = choice.dir.clone();
+                menu = menu.child(
+                    self.menu_item(format!("project-choice-{i}"), None, choice.name.clone(), None,
+                        project.is_some_and(|p| p.dir == choice.dir))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_project(id, Some(&dir), cx);
+                        })),
+                );
+            }
+            menu = menu.child(
+                self.menu_item("project-folder", None, "Choose folder…", None, false)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
-                        this.set_icon(&dir, None, cx);
+                        this.choose_thread_project(id, cx);
+                        cx.notify();
                     })),
             );
+        }
+        if let Some(project) = project {
+            let dir = project.dir.clone();
+            menu = menu.child(
+                self.menu_item("change-icon", None, "Change icon…", None, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.choose_icon(dir.clone(), cx);
+                    })),
+            );
+            if project.icon.is_some() {
+                let dir = project.dir.clone();
+                menu = menu.child(
+                    self.menu_item("detected-icon", None, "Use detected icon", None, false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.set_icon(&dir, None, cx);
+                        })),
+                );
+            }
         }
         if self.icon_rejected {
             menu = menu.child(
@@ -70,6 +98,32 @@ impl Workspace {
                         .with_priority(2),
                 )),
         )
+    }
+
+    fn change_project(&mut self, id: u64, dir: Option<&Path>, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.store.change_thread_project(id, dir) {
+            if self.selected == Some(id) {
+                self.show_draft(cx);
+            }
+            self.save();
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_thread_project(&mut self, id: u64, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose project".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| this.change_project(id, Some(&dir), cx));
+        }).detach();
     }
 
     /// Ask for an image and make it the icon of the project in `dir`.

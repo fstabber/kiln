@@ -1629,11 +1629,12 @@ impl Workspace {
                     .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text).child(thread.title.clone()))
                     .when(project.is_none(), |d| {
-                        d.child(div().text_xs().text_color(theme.muted).child(sidebar::NO_PROJECT))
+                        d.when(thread.can_change_agent(), |d| d.child(self.project_picker(None, thread, window, cx)))
+                            .when(!thread.can_change_agent(), |d| d.child(div().text_xs().text_color(theme.muted).child(sidebar::NO_PROJECT)))
                     })
                     .when_some(project, |d, project| {
                         d.child(div().flex().min_w_0().items_center().gap_1()
-                            .child(self.project_picker(project, window, cx))
+                            .child(self.project_picker(Some(project), thread, window, cx))
                             .children(self.checkout_picker(project, thread, window, cx)))
                     }),
             )
