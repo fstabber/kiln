@@ -179,6 +179,7 @@ mod tests {
         store.projects[0].icon = Some("/pictures/mark.png".into());
         store.settings = Settings {
             system_notifications: false,
+            keep_awake: true,
             appearance: Appearance::Dark,
             permission_mode: PermissionMode::FullAccess,
             web: Decision::Deny,

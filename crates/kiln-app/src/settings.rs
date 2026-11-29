@@ -205,6 +205,20 @@ impl Workspace {
                 cx,
             ),
         );
+        let keep_awake = crate::keep_awake::SUPPORTED.then(|| {
+            setting_row(
+                Some(row_icon(theme, Icon::Coffee)),
+                "Keep awake while working",
+                Some(hint(theme, "The Mac does not idle-sleep while a thread works. The display can still turn off.")),
+                self.segmented(
+                    "keep-awake",
+                    settings.keep_awake,
+                    [(true, "On", None), (false, "Off", None)],
+                    |s, value| s.keep_awake = value,
+                    cx,
+                ),
+            )
+        });
         let debug_logs = setting_row(
             Some(row_icon(theme, Icon::Bug)),
             "Debug logs",
@@ -549,7 +563,7 @@ impl Workspace {
                                     Page::General => {
                                         d.child(settings_card(
                                             theme,
-                                            [appearance, notifications].into_iter().chain(open_in).chain([debug_logs]),
+                                            [appearance, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
                                         ))
                                     }
                                     Page::Composer => d.child(settings_card(

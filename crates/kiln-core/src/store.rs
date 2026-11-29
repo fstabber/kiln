@@ -369,6 +369,11 @@ impl Store {
         self.projects.iter().flat_map(|p| &p.threads).chain(&self.projectless_threads)
     }
 
+    /// Whether any thread is working.
+    pub fn any_running(&self) -> bool {
+        self.threads().any(|t| t.status == Status::Running)
+    }
+
     pub fn has_settled_threads(&self) -> bool {
         self.threads().any(|t| t.settled && t.pin.is_none())
     }
@@ -691,6 +696,15 @@ mod tests {
         assert_eq!(store.choose_model(id, Agent::Claude, Agent::Claude.default_model(), 3), Some(id));
         assert!(store.thread(id).unwrap().handoff);
 
+    }
+
+    #[test]
+    fn any_running_sees_projectless_threads() {
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Claude, 0);
+        assert!(!store.any_running());
+        store.thread_mut(id).unwrap().status = Status::Running;
+        assert!(store.any_running());
     }
 
     #[test]

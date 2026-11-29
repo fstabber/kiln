@@ -5,6 +5,7 @@ mod browser;
 mod commands;
 mod file_reference;
 mod frame;
+mod keep_awake;
 mod logs;
 mod media;
 mod persist;

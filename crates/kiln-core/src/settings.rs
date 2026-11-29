@@ -76,6 +76,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Show system notifications for agent completion and requests for attention.
     pub system_notifications: bool,
+    /// Keep the computer from idle sleep while any thread is working.
+    pub keep_awake: bool,
     /// Permission mode new threads start with when supported by their provider.
     pub permission_mode: PermissionMode,
     /// Web access new threads start with.
@@ -127,6 +129,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::default(),
             system_notifications: true,
+            keep_awake: false,
             permission_mode: PermissionMode::default(),
             web: Policy::default().network,
             branch_prefix: BranchPrefix::default(),
@@ -154,6 +157,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.appearance, Appearance::System);
         assert!(s.system_notifications);
+        assert!(!s.keep_awake);
         assert_eq!(s.permission_mode, PermissionMode::Manual);
         assert_eq!(s.web, Decision::Ask);
         assert_eq!(s.branch_prefix.resolve(None), "kiln");

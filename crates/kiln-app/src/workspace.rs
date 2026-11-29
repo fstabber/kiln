@@ -118,6 +118,8 @@ pub struct Workspace {
     sidebar_width: f32,
     /// Installed apps a folder can open in, found in the background at start.
     pub(crate) apps: Arc<Vec<crate::open_in::App>>,
+    /// Holds off sleep while threads work, when the setting asks for it.
+    keep_awake: crate::keep_awake::KeepAwake,
     /// The details card lists every app, not just the default.
     open_in_expanded: bool,
     /// The edge being dragged, if any.
@@ -367,6 +369,7 @@ impl Workspace {
             panel_width,
             sidebar_width,
             apps: Arc::default(),
+            keep_awake: Default::default(),
             open_in_expanded: false,
             resizing: None,
             panel_focus: cx.focus_handle(),
@@ -1908,6 +1911,8 @@ impl Render for Workspace {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         crate::browser::hide(window);
+        // Every change to a thread's status or the settings re-renders.
+        self.keep_awake.set(self.store.settings.keep_awake && self.store.any_running());
         self.theme = Theme::new(window.appearance(), self.store.settings.appearance, self.theme.font);
         let theme = self.theme;
         let selection = gpui::Rgba { a: 0.3, ..theme.accent };
