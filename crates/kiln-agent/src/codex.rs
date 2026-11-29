@@ -176,7 +176,9 @@ fn drive(
     let mut thread_id = String::new();
     let mut items = HashMap::new();
     for line in output.lines() {
-        let Ok(message) = serde_json::from_str::<Value>(&line?) else {
+        let line = line?;
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            log::debug!("codex printed a line that is not JSON: {line}");
             continue;
         };
         if let Some(method) = message["method"].as_str() {

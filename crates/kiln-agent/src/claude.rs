@@ -177,12 +177,14 @@ fn drive(
     while let Some(line) = lines.next() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            log::debug!("claude printed a line that is not JSON: {line}");
             continue;
         };
         match message["type"].as_str() {
             Some("control_request") => {
                 let request = &message["request"];
                 if request["subtype"] != "can_use_tool" {
+                    log::debug!("claude made an unsupported request: {}", request["subtype"]);
                     // Unsupported requests must receive a response so they cannot stall the turn.
                     wire.send(json!({ "type": "control_response", "response": {
                         "subtype": "error", "request_id": message["request_id"],

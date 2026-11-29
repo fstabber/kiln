@@ -204,6 +204,24 @@ impl Workspace {
                 cx,
             ),
         );
+        let debug_logs = setting_row(
+            Some(row_icon(theme, Icon::Bug)),
+            "Debug logs",
+            Some(hint(
+                theme,
+                format!(
+                    "Kept only on this computer, in {}",
+                    self.log_dir().display()
+                ),
+            )),
+            self.segmented(
+                "debug-logs",
+                settings.debug_logs(),
+                [(true, "On", None), (false, "Off", None)],
+                |s, value| s.debug_logs = Some(value),
+                cx,
+            ),
+        );
         let context_meter = setting_row(
             Some(row_icon(theme, Icon::ChartPie)),
             "Context window",
@@ -528,7 +546,10 @@ impl Workspace {
                                 .pb_5()
                                 .map(|d| match modal.page {
                                     Page::General => {
-                                        d.child(settings_card(theme, [appearance, notifications].into_iter().chain(open_in)))
+                                        d.child(settings_card(
+                                            theme,
+                                            [appearance, notifications].into_iter().chain(open_in).chain([debug_logs]),
+                                        ))
                                     }
                                     Page::Composer => d.child(settings_card(
                                         theme,

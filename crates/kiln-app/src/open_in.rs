@@ -84,7 +84,7 @@ pub fn default<'a>(apps: &'a [App], chosen: Option<&str>) -> Option<&'a App> {
 
 pub fn open(app: &App, dir: &Path) {
     if let Err(error) = std::process::Command::new("open").arg("-b").arg(app.bundle).arg(dir).spawn() {
-        eprintln!("kiln: cannot open {} in {}: {error}", dir.display(), app.name);
+        log::warn!("cannot open {} in {}: {error}", dir.display(), app.name);
     }
 }
 

@@ -231,15 +231,16 @@ impl Workspace {
         let (store, state_path) = match persist::load(&path) {
             Ok(Loaded::Ok(store)) => (store, Some(path)),
             Ok(Loaded::Corrupt(aside)) => {
-                eprintln!("kiln: unreadable state moved to {}", aside.display());
+                log::warn!("unreadable state moved to {}", aside.display());
                 (Store::default(), Some(path))
             }
             Ok(_) => (Store::default(), Some(path)),
             Err(e) => {
-                eprintln!("kiln: cannot read {}: {e}; saving disabled", path.display());
+                log::error!("cannot read {}: {e}; saving disabled", path.display());
                 (Store::default(), None)
             }
         };
+        crate::logs::set_enabled(store.settings.debug_logs());
         let selected = store.workspace.selected.filter(|id| store.thread(*id).is_some()).or_else(|| store.first_thread_id());
         let panels = panel::restore(&store);
         let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
@@ -441,11 +442,16 @@ impl Workspace {
     pub(crate) fn save(&mut self) {
         self.sync_rows();
         *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
+        crate::logs::set_enabled(self.store.settings.debug_logs());
         if let Some(path) = &self.state_path {
             if let Err(e) = persist::save(path, &self.store) {
-                eprintln!("kiln: could not save state: {e}");
+                log::error!("could not save state: {e}");
             }
         }
+    }
+
+    pub(crate) fn log_dir(&self) -> PathBuf {
+        crate::logs::dir(&self.data_dir)
     }
 
     pub(crate) fn dictionary_cache(&self) -> PathBuf {
@@ -1005,6 +1011,7 @@ impl Workspace {
         let (process, client, rx) = match started {
             Ok(started) => started,
             Err(e) => {
+                log::warn!("thread {id}: could not start {}: {e}", agent.name());
                 let error = Some(format!("Could not start {}: {e}", agent.name()));
                 if self.store.settings.system_notifications {
                     crate::notifications::show("An agent encountered an error.");
@@ -1524,6 +1531,7 @@ impl Workspace {
                 }
             }
             AgentEvent::Done { error } => {
+                log::debug!("thread {id}: turn done, error: {error:?}");
                 thread.touch(now());
                 if let Some(e) = error {
                     thread.status = Status::NeedsInput;
@@ -1533,6 +1541,7 @@ impl Workspace {
                 }
             }
             AgentEvent::Stopped => {
+                log::debug!("thread {id}: turn stopped");
                 thread.touch(now());
                 thread.stop_turn();
             }

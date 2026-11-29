@@ -164,6 +164,7 @@ mod tests {
             open_in: Some("dev.zed.Zed".into()),
             sidebar_width: Some(300),
             panel_width: Some(560),
+            debug_logs: Some(true),
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

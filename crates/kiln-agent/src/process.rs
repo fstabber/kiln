@@ -63,8 +63,11 @@ impl Process {
     }
 
     /// Wait for the exit, leaving the process free to be stopped meanwhile.
-    fn wait(&self) {
-        while matches!(self.lock().child.try_wait(), Ok(None)) {
+    fn wait(&self) -> io::Result<std::process::ExitStatus> {
+        loop {
+            if let Some(status) = self.lock().child.try_wait()? {
+                return Ok(status);
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -100,9 +103,21 @@ where
     F: FnOnce(ChildStdin, ChildStdout, &async_channel::Sender<AgentEvent>) -> io::Result<()>
         + Send + 'static,
 {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    // The child's stderr is only read when it would be logged.
+    let errors = if log::log_enabled!(log::Level::Debug) { Stdio::piped() } else { Stdio::null() };
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors).spawn()?;
+    let pid = child.id();
+    log::debug!("{program} started as {pid} in {:?}", cmd.get_current_dir());
     let input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            for line in io::BufRead::lines(io::BufReader::new(stderr)).map_while(Result::ok) {
+                log::debug!("{program} {pid} stderr: {line}");
+            }
+        });
+    }
     let process = Process::new(child, grace);
     let reader = process.clone();
     let (tx, rx) = async_channel::unbounded();
@@ -112,7 +127,8 @@ where
         if tx.is_closed() {
             reader.stop();
         }
-        reader.wait();
+        let status = reader.wait();
+        log::debug!("{pid} exited with {status:?}, stop requested: {}, driver: {result:?}", reader.stop_requested());
         let event = if reader.stop_requested() {
             AgentEvent::Stopped
         } else {
