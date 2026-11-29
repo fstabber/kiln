@@ -115,6 +115,9 @@ impl Workspace {
         let add = footer_button("add-project")
             .child(assets::icon(Icon::Plus, 14.)).child("Add Project")
             .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)));
+        let usage = footer_button("open-usage")
+            .child(assets::icon(Icon::Gauge, 14.)).child("Usage")
+            .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)));
         let settings = footer_button("open-settings")
             .child(assets::icon(Icon::Settings, 14.)).child("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
@@ -129,7 +132,7 @@ impl Workspace {
             .when(show_settled_disclosure, |d| {
                 d.child(div().flex_shrink_0().mx_2p5().child(self.settled_disclosure(cx)))
             })
-            .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().child(add).child(settings))
+            .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().child(add).child(usage).child(settings))
             .children(self.thread_menu(window, cx))
     }
 

@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 pub mod process;
 pub mod project;
+pub mod usage;
 pub mod visualization;
 pub mod worktree;
 

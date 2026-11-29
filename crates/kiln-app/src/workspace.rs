@@ -128,6 +128,7 @@ pub struct Workspace {
     pub(crate) theme: Theme,
     pub(crate) settings_modal: Option<SettingsModal>,
     pub(crate) spelling: crate::settings::spelling::SpellingState,
+    pub(crate) usage: crate::settings::usage::UsageState,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
@@ -304,6 +305,7 @@ impl Workspace {
             theme,
             settings_modal: None,
             spelling: Default::default(),
+            usage: Default::default(),
             image_lightbox: None,
             palette: None,
             palette_input,

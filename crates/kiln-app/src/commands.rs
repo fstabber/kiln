@@ -42,6 +42,7 @@ pub(crate) enum Command {
     StopTurn,
     AddProject,
     OpenSettings,
+    ShowUsage,
     GoTo,
     TogglePanel,
     NewBrowserTab,
@@ -68,6 +69,7 @@ const ENTRIES: &[Entry] = &[
     Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
     Entry { command: Command::ThreadDetails, label: "Thread details", chord: Some("i") },
     Entry { command: Command::OpenSettings, label: "Open settings", chord: Some(",") },
+    Entry { command: Command::ShowUsage, label: "Show usage limits", chord: None },
     Entry { command: Command::Minimize, label: "Minimize window", chord: Some("m") },
     Entry { command: Command::Quit, label: "Quit Kiln", chord: Some("q") },
 ];
@@ -246,6 +248,7 @@ impl Workspace {
             }
             Command::AddProject => self.add_project(cx),
             Command::OpenSettings => self.open_settings(window, cx),
+            Command::ShowUsage => self.open_usage(window, cx),
             Command::TogglePanel => self.toggle_panel(cx),
             Command::NewBrowserTab => self.new_browser_tab(cx),
             Command::ThreadDetails => self.toggle_details(cx),
