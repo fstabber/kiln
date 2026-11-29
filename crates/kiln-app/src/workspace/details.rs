@@ -55,12 +55,12 @@ impl Workspace {
         let theme = self.theme;
         let id = thread.id;
         let row = |key: SharedString| {
-            div().id(key).flex().items_center().gap_2p5().h(px(30.)).px_2().rounded_md().text_sm()
+            div().id(key).flex().items_center().gap_2().h(px(26.)).px_2().rounded_md().text_xs()
                 .text_color(theme.text)
         };
-        let section = || div().flex().flex_col().p_1();
+        let section = || div().flex().flex_col().p(px(3.));
         let rule = || div().h(px(1.)).bg(theme.border);
-        let mut card = div().id("thread-details").flex().flex_col().w(px(300.)).max_h_full().overflow_y_scroll().rounded(px(12.))
+        let mut card = div().id("thread-details").flex().flex_col().w(px(248.)).max_h_full().overflow_y_scroll().rounded(px(10.))
             .bg(theme.card).border_1().border_color(theme.border).shadow_lg().occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -75,12 +75,12 @@ impl Workspace {
             let reveal = dir.clone();
             workspace = workspace.child(
                 row("details-folder".into())
-                    .child(assets::icon(Icon::Folder, 15.).text_color(theme.muted))
+                    .child(assets::icon(Icon::Folder, 13.).text_color(theme.muted))
                     .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(div().id("details-reveal").p_1().rounded_md().cursor_pointer().text_color(theme.muted)
+                    .child(div().id("details-reveal").p(px(3.)).rounded_md().cursor_pointer().text_color(theme.muted)
                         .hover(|d| d.bg(theme.hover).text_color(theme.text))
                         .tooltip(crate::tooltip::tip(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show folder" }, theme))
-                        .child(assets::icon(Icon::FolderOpen, 14.))
+                        .child(assets::icon(Icon::FolderOpen, 12.))
                         .on_click(move |_, _, cx| cx.reveal_path(&reveal))),
             );
             if let Some(main) = crate::open_in::default(&self.apps, self.store.settings.open_in.as_deref()) {
@@ -89,14 +89,14 @@ impl Workspace {
                 let expanded = self.open_in_expanded;
                 workspace = workspace.child(
                     row("details-open-in".into()).pr_1().cursor_pointer().hover(|d| d.bg(theme.hover))
-                        .child(app_icon(main, 16.))
+                        .child(app_icon(main, 14.))
                         .child(div().flex_1().min_w_0().truncate().child(format!("Open in {}", main.name)))
                         .when(self.apps.len() > 1, |d| d.child(
-                            div().id("details-open-in-more").p_1().rounded_md().text_color(theme.muted)
+                            div().id("details-open-in-more").p(px(3.)).rounded_md().text_color(theme.muted)
                                 .when(expanded, |d| d.bg(theme.selected).text_color(theme.text))
                                 .hover(|d| d.bg(theme.hover).text_color(theme.text))
                                 .tooltip(crate::tooltip::tip("Other apps", theme))
-                                .child(assets::icon(if expanded { Icon::ChevronUp } else { Icon::ChevronDown }, 14.))
+                                .child(assets::icon(if expanded { Icon::ChevronUp } else { Icon::ChevronDown }, 12.))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.open_in_expanded = !this.open_in_expanded;
@@ -116,9 +116,9 @@ impl Workspace {
                         let other = app.bundle;
                         let dir = dir.clone();
                         others = others.child(
-                            row(format!("details-open-{other}").into()).h(px(28.)).cursor_pointer()
+                            row(format!("details-open-{other}").into()).h(px(24.)).cursor_pointer()
                                 .text_color(theme.muted).hover(|d| d.bg(theme.hover).text_color(theme.text))
-                                .child(app_icon(app, 15.))
+                                .child(app_icon(app, 13.))
                                 .child(div().flex_1().min_w_0().truncate().child(app.name))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(app) = this.apps.iter().find(|a| a.bundle == other) {
@@ -133,7 +133,7 @@ impl Workspace {
             }
         } else {
             workspace = workspace.child(row("details-folder".into()).text_color(theme.muted)
-                .child(assets::icon(Icon::MessageSquare, 15.)).child(sidebar::NO_PROJECT));
+                .child(assets::icon(Icon::MessageSquare, 13.)).child(sidebar::NO_PROJECT));
         }
         card = card.child(workspace);
 
@@ -143,10 +143,10 @@ impl Workspace {
             card = card.child(rule()).child(
                 section()
                     .child(row("details-branch".into())
-                        .child(assets::icon(Icon::GitBranch, 15.).text_color(theme.muted))
+                        .child(assets::icon(Icon::GitBranch, 13.).text_color(theme.muted))
                         .child(div().flex_1().min_w_0().truncate().child(branch.clone())))
                     .child(row("details-changes".into()).cursor_pointer().hover(|d| d.bg(theme.hover))
-                        .child(assets::icon(Icon::FileDiff, 15.).text_color(theme.muted))
+                        .child(assets::icon(Icon::FileDiff, 13.).text_color(theme.muted))
                         .child(div().flex_1().child("Changes"))
                         .child(div().flex().gap_1p5().font_family(MONO).text_xs()
                             .child(div().text_color(theme.ok).child(format!("+{added}")))
@@ -200,7 +200,7 @@ fn context_section(usage: Option<&kiln_core::ContextUsage>, theme: Theme) -> imp
     use crate::transcript::tokens;
     let percent = usage.and_then(kiln_core::ContextUsage::percent);
     let compacts = usage.is_some_and(kiln_core::ContextUsage::compacts_next_turn);
-    let color = if compacts { theme.warn } else { theme.accent };
+    let color = if compacts { theme.warn } else { theme.muted };
     let mut lines = vec![];
     match usage {
         Some(usage) => {
@@ -230,13 +230,53 @@ fn context_section(usage: Option<&kiln_core::ContextUsage>, theme: Theme) -> imp
         None => lines.push("Usage shows once the agent finishes its next turn".into()),
     }
     let filled = percent.map_or(0., |p| p as f32 / 100.);
-    div().flex().flex_col().gap_1p5().px_3().py_2p5()
-        .child(div().flex().items_center().gap_2p5().text_sm()
-            .child(assets::icon(Icon::ChartPie, 15.).text_color(theme.muted))
-            .child(div().flex_1().child("Context window"))
-            .children(percent.map(|p| div().text_xs().font_family(MONO)
-                .text_color(if compacts { theme.warn } else { theme.muted }).child(format!("{p}%")))))
-        .child(div().h(px(4.)).w_full().rounded_full().bg(theme.border)
-            .child(div().h_full().rounded_full().bg(color).w(gpui::relative(filled))))
-        .children(lines.into_iter().map(|line| div().text_xs().text_color(theme.muted).child(line)))
+    let amount = usage.map(|usage| match usage.window {
+        Some(window) => format!("{} / {}", tokens(usage.used), tokens(window)),
+        None => tokens(usage.used),
+    });
+    // A row like the others: a pie that fills in the icon slot, the counts at the end.
+    div().flex().flex_col().p(px(3.)).child(
+        div().id("details-context").flex().items_center().gap_2().h(px(26.)).px_2().rounded_md()
+            .text_xs().text_color(theme.text).hover(|d| d.bg(theme.hover))
+            .tooltip(crate::tooltip::tip(lines.join("\n"), theme))
+            .child(div().flex().flex_shrink_0().items_center().justify_center().size(px(13.))
+                .child(usage_pie(filled, color, theme.border)))
+            .child(div().flex_1().child("Context"))
+            .child(div().flex().gap_1p5().font_family(MONO).text_color(theme.muted)
+                .children(amount)
+                .children(percent.map(|p| div().text_color(if compacts { theme.warn } else { theme.muted })
+                    .child(format!("{p}%"))))),
+    )
+}
+
+/// A disc that fills clockwise from twelve o'clock with `filled` of a turn.
+fn usage_pie(filled: f32, color: gpui::Rgba, track: gpui::Rgba) -> impl IntoElement {
+    gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let center = bounds.center();
+        let radius = bounds.size.width.min(bounds.size.height) / 2.;
+        let at = |turn: f32| {
+            let angle = turn * std::f32::consts::TAU;
+            gpui::point(center.x + radius * angle.sin(), center.y - radius * angle.cos())
+        };
+        // Two arcs, as one cannot end where it starts.
+        let slice = |to: f32| {
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(center);
+            path.line_to(at(0.));
+            for end in [to / 2., to] {
+                path.arc_to(gpui::point(radius, radius), px(0.), false, true, at(end));
+            }
+            path.close();
+            path.build().ok()
+        };
+        if let Some(path) = slice(1.) {
+            window.paint_path(path, track);
+        }
+        if filled > 0. {
+            if let Some(path) = slice(filled.min(0.999)) {
+                window.paint_path(path, color);
+            }
+        }
+    })
+    .size(px(11.))
 }
