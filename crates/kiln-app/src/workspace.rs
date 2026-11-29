@@ -73,6 +73,7 @@ struct RunningTurn {
 enum ThreadMove {
     Worktree(MoveRequest),
     Project(ProjectRequest),
+    Switch(checkout::SwitchRequest),
 }
 
 /// A message arriving in pieces, shown a finished word at a time.
@@ -238,7 +239,8 @@ impl Workspace {
                 (Store::default(), None)
             }
         };
-        let selected = store.first_thread_id();
+        let selected = store.workspace.selected.filter(|id| store.thread(*id).is_some()).or_else(|| store.first_thread_id());
+        let panels = panel::restore(&store);
         let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
         let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
         let font = ui_font(&cx.text_system().all_font_names());
@@ -289,7 +291,7 @@ impl Workspace {
             selected,
             turns: HashMap::new(),
             changes: changes::Changes::new(),
-            panels: HashMap::new(),
+            panels,
             panel_width,
             sidebar_width,
             apps: Arc::default(),
@@ -365,13 +367,32 @@ impl Workspace {
     /// Reread the branches and redraw, which also brings the ages up to date.
     /// The icons follow once they are read.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.branches = self
+        let branches: HashMap<_, _> = self
             .store
             .checkout_dirs()
             .into_iter()
             .filter_map(|dir| Some((project::branch(&dir)?, dir)))
             .map(|(branch, dir)| (dir, branch))
             .collect();
+        let changed: Vec<_> = branches.iter().filter_map(|(dir, branch)| {
+            let previous = self.branches.get(dir)?;
+            (previous != branch).then(|| (dir.clone(), previous.clone(), branch.clone()))
+        }).collect();
+        let branch_changed = !changed.is_empty();
+        for (dir, previous, branch) in changed {
+            let ids: Vec<_> = self.store.projects.iter().flat_map(|p| p.threads.iter()
+                .filter(|t| t.checkout.dir(&p.dir) == dir)
+                .map(|t| t.id)).collect();
+            for id in ids {
+                if let Some(thread) = self.store.thread_mut(id) {
+                    thread.messages.push(Message::notice(format!(
+                        "Branch changed from {previous} to {branch} in {}.", dir.display()
+                    )));
+                }
+            }
+        }
+        self.branches = branches;
+        if branch_changed { self.save(); }
         self.load_icons(cx);
         self.refresh_changes(cx);
         cx.notify();
@@ -417,6 +438,7 @@ impl Workspace {
     /// the sidebar is rebuilt too.
     pub(crate) fn save(&mut self) {
         self.sync_rows();
+        *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
         if let Some(path) = &self.state_path {
             if let Err(e) = persist::save(path, &self.store) {
                 eprintln!("kiln: could not save state: {e}");
@@ -800,6 +822,8 @@ impl Workspace {
             return;
         };
         let project_dir = self.store.project_dir_of(id);
+        let registered_projects = self.store.projects.iter()
+            .map(|p| p.dir.display().to_string()).collect::<Vec<_>>().join("\n");
         let scratch_dir = self.scratch_dir(id);
         let dir = project_dir.as_deref().map(|project| thread.checkout.dir(project).to_path_buf());
         let shared = project_dir.is_some() && thread.checkout == Checkout::Project;
@@ -874,6 +898,10 @@ impl Workspace {
                     checkout::PROJECT_REQUEST,
                 )),
             };
+            let prompt = format!(
+                "<kiln-context>\nTo switch this thread to a registered project or existing worktree, end your reply with:\n{} {{\"project\": \"/absolute/project/path\", \"worktree\": null}}\nSet worktree to an absolute path to use an existing Git worktree of that project. Kiln stops this turn and continues with a recap in the target directory. Use this only when the task requires a context change.\nRegistered projects:\n{registered_projects}\n</kiln-context>\n\n{prompt}",
+                checkout::SWITCH_REQUEST,
+            );
             let prompt = match note {
                 Some(note) => format!("{note}\n\n{prompt}"),
                 None => prompt,
@@ -1073,6 +1101,9 @@ impl Workspace {
                             let fetch = this.store.settings.fetch == Fetch::Always;
                             this.move_to_worktree(id, Some(request), fetch, cx);
                         }
+                        Some(ThreadMove::Switch(request)) => {
+                            this.switch_context(id, request, true, cx);
+                        }
                         Some(ThreadMove::Project(request)) => this.create_thread_project(id, request, cx),
                         None if done && !this.send_queued(id, cx) && this.selected != Some(id) => {
                             // The result waits for the user in a thread out of view.
@@ -1157,6 +1188,58 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn switch_context(
+        &mut self, id: u64, request: checkout::SwitchRequest, resume: bool, cx: &mut Context<Self>,
+    ) {
+        let result = (|| {
+            let project = self.store.projects.iter().find(|p| p.dir == request.project)
+                .ok_or("The target project is not registered in Kiln.")?;
+            let thread = self.store.thread(id).ok_or("The thread no longer exists.")?;
+            if thread.status == Status::Running { return Err("The thread is still running."); }
+            let old = self.store.checkout_dir_of(id).unwrap_or_else(|| self.scratch_dir(id));
+            let checkout = if let Some(path) = &request.worktree {
+                // Validate membership through Git, including worktrees created outside Kiln.
+                let trees = worktree::list_all(&project.dir).map_err(|_| "Could not list project worktrees.")?;
+                let path = path.canonicalize().map_err(|_| "The worktree is missing.")?;
+                let tree = trees.into_iter().find(|t| t.path == path)
+                    .ok_or("The directory is not a worktree of the target project.")?;
+                let branch = tree.branch.unwrap_or_else(|| "detached".into());
+                Checkout::Worktree { path, base: branch.clone(), branch }
+            } else { Checkout::Project };
+            let target = checkout.dir(&project.dir).to_path_buf();
+            if !target.is_dir() { return Err("The target directory is missing."); }
+            if old == target { return Ok(None); }
+            let branch = project::branch(&target).unwrap_or_else(|| "outside Git".into());
+            let prompt = thread.messages.iter().rev().find(|m| m.role == Role::User)
+                .map(|m| Prompt { body: m.body.clone(), attachments: m.attachments.clone() });
+            if !self.store.switch_project(id, &request.project) { return Err("Could not move the thread."); }
+            let thread = self.store.thread_mut(id).unwrap();
+            thread.move_to(checkout);
+            thread.messages.push(Message::notice(format!(
+                "Switched context from {} to {} ({}).", old.display(), target.display(), branch
+            )));
+            thread.touch(now());
+            Ok(prompt)
+        })();
+        match result {
+            Ok(prompt) => {
+                self.save();
+                self.refresh(cx);
+                if resume {
+                    if let Some(prompt) = prompt { self.start_turn(id, prompt, cx); }
+                }
+            }
+            Err(error) => {
+                if let Some(thread) = self.store.thread_mut(id) {
+                    thread.messages.push(Message::notice(format!("Could not switch context: {error}")));
+                    thread.status = Status::NeedsInput;
+                }
+                self.save();
+                cx.notify();
+            }
+        }
     }
 
     /// Give the thread a new worktree of its project and run later turns there.
@@ -1351,7 +1434,10 @@ impl Workspace {
                 if let Some(title) = title {
                     thread.title = title;
                 }
-                let (text, request) = if projectless {
+                let (text, switch) = checkout::take_switch_request(&text);
+                let (text, request) = if let Some(request) = switch {
+                    (text, Some(ThreadMove::Switch(request)))
+                } else if projectless {
                     let (text, request) = checkout::take_project_request(&text);
                     (text, request.map(ThreadMove::Project))
                 } else if thread.checkout == Checkout::Project {
@@ -1629,11 +1715,12 @@ impl Workspace {
                     .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text).child(thread.title.clone()))
                     .when(project.is_none(), |d| {
-                        d.child(div().text_xs().text_color(theme.muted).child(sidebar::NO_PROJECT))
+                        d.when(thread.can_change_agent(), |d| d.child(self.project_picker(None, thread, window, cx)))
+                            .when(!thread.can_change_agent(), |d| d.child(div().text_xs().text_color(theme.muted).child(sidebar::NO_PROJECT)))
                     })
                     .when_some(project, |d, project| {
                         d.child(div().flex().min_w_0().items_center().gap_1()
-                            .child(self.project_picker(project, window, cx))
+                            .child(self.project_picker(Some(project), thread, window, cx))
                             .children(self.checkout_picker(project, thread, window, cx)))
                     }),
             )
