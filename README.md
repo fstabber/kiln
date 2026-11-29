@@ -7,6 +7,8 @@ Kiln runs agents as local processes and gives you one place to start, watch, app
 > [!WARNING]
 > Kiln is a work in progress. Expect missing features, rough edges, and breaking changes. There are no releases yet, so you have to build it from source.
 
+![Kiln showing fictional coding threads for Outlap, Mulsanne, and Kiln](assets/screenshot.png)
+
 ## Privacy
 
 - No analytics, crash reports, or remote config.
