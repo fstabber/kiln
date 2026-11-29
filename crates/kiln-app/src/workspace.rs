@@ -818,7 +818,9 @@ impl Workspace {
                 format!(
                     "This thread's scratch directory for temporary files, scripts, and previews is {path}. \
                      To display a local preview in the conversation, use Markdown image syntax \
-                     with its absolute path, for example ![Preview](<{path}/preview.png>).\n\n{prompt}"
+                     with its absolute path, for example ![Preview](<{path}/preview.png>). \
+                     Animated GIFs are also supported: use ![Demo](<{path}/demo.gif>) to show \
+                     an animation of the app or a workflow in the conversation.\n\n{prompt}"
                 )
             } else {
                 prompt
