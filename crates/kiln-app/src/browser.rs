@@ -107,6 +107,33 @@ pub fn create(thread: u64) -> u64 {
     }
 }
 
+/// Reopen a saved address in a fresh native tab.
+pub fn restore(thread: u64, url: &str) -> u64 {
+    let tab = create(thread);
+    #[cfg(target_os = "macos")]
+    if let Ok(url) = std::ffi::CString::new(url) {
+        unsafe extern "C" { fn kiln_browser_restore(tab: u64, url: *const std::ffi::c_char); }
+        unsafe { kiln_browser_restore(tab, url.as_ptr()) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = url;
+    tab
+}
+
+pub fn url(tab: u64) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" { fn kiln_browser_url(tab: u64) -> *const std::ffi::c_char; }
+        let ptr = unsafe { kiln_browser_url(tab) };
+        if !ptr.is_null() {
+            return unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = tab;
+    String::new()
+}
+
 /// Discard a browser tab and its browsing data.
 pub fn close(tab: u64) {
     #[cfg(target_os = "macos")]

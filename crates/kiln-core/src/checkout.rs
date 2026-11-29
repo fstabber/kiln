@@ -61,6 +61,24 @@ pub fn take_project_request(text: &str) -> (String, Option<ProjectRequest>) {
     (if request.is_some() { body } else { text }.trim().to_owned(), request)
 }
 
+/// Switch to a registered project and, optionally, one of its Git worktrees.
+pub const SWITCH_REQUEST: &str = "KILN_SWITCH_CONTEXT";
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchRequest {
+    pub project: PathBuf,
+    pub worktree: Option<PathBuf>,
+}
+
+pub fn take_switch_request(text: &str) -> (String, Option<SwitchRequest>) {
+    let text = text.trim_end();
+    let (body, line) = text.rsplit_once('\n').unwrap_or(("", text));
+    let request = line.trim_start().strip_prefix(SWITCH_REQUEST)
+        .filter(|payload| payload.starts_with(char::is_whitespace))
+        .and_then(|payload| serde_json::from_str(payload).ok());
+    (if request.is_some() { body } else { text }.trim().to_owned(), request)
+}
+
 /// Conventional Commits types a branch can be named after.
 pub const COMMIT_TYPES: [&str; 11] =
     ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"];
@@ -462,4 +480,23 @@ mod tests {
         assert!(prompt.contains("(earlier messages left out)"));
         assert!(prompt.contains("Agent: 19 ") && !prompt.contains("Agent: 0 "));
     }
+    #[test]
+    fn switch_requests_require_a_final_line_and_valid_paths_payload() {
+        let (body, request) = take_switch_request(
+            "Continuing there.\nKILN_SWITCH_CONTEXT {\"project\":\"/repo\",\"worktree\":\"/tree\"}"
+        );
+        assert_eq!(body, "Continuing there.");
+        let request = request.unwrap();
+        assert_eq!(request.project, Path::new("/repo"));
+        assert_eq!(request.worktree.as_deref(), Some(Path::new("/tree")));
+        for text in [
+            "Use KILN_SWITCH_CONTEXT {}",
+            "KILN_SWITCH_CONTEXT {}",
+            "KILN_SWITCH_CONTEXTS {\"project\":\"/repo\"}",
+            "KILN_SWITCH_CONTEXT {\"project\":\"/repo\"}\nLater",
+        ] {
+            assert!(take_switch_request(text).1.is_none());
+        }
+    }
+
 }

@@ -21,8 +21,31 @@ pub struct Project {
     pub threads: Vec<Thread>,
 }
 
+/// The workspace arrangement restored on launch.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceLayout {
+    pub selected: Option<u64>,
+    pub panels: std::collections::HashMap<u64, SavedPanel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedPanel {
+    pub open: bool,
+    pub tabs: Vec<SavedTab>,
+    pub active: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SavedTab {
+    Changes,
+    Diff(String),
+    Browser { title: String, url: String },
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default)]
+    pub workspace: Box<WorkspaceLayout>,
     pub projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     projectless_threads: Vec<Thread>,
@@ -128,6 +151,42 @@ impl Store {
         thread.move_to(Checkout::Project);
         let project = self.add_project(dir);
         self.projects[project].threads.push(thread);
+        true
+    }
+
+    /// Change the project before a conversation starts, preserving the draft.
+    pub fn change_thread_project(&mut self, id: u64, dir: Option<&Path>) -> bool {
+        let Some(thread) = self.thread(id) else { return false };
+        if !thread.can_change_agent() { return false; }
+        if self.project_of(id).map(|p| p.dir.as_path()) == dir { return true; }
+        let Some((project, index)) = self.locate_thread(id) else { return false };
+        let mut thread = match project {
+            Some(project) => self.projects[project].threads.remove(index),
+            None => self.projectless_threads.remove(index),
+        };
+        thread.move_to(Checkout::Project);
+        match dir {
+            Some(dir) => {
+                let project = self.add_project(dir);
+                self.projects[project].threads.push(thread);
+            }
+            None => self.projectless_threads.push(thread),
+        }
+        true
+    }
+
+    /// Move an idle thread between registered projects while retaining its history.
+    pub fn switch_project(&mut self, id: u64, dir: &Path) -> bool {
+        let Some(target) = self.projects.iter().position(|p| p.dir == dir) else { return false };
+        let Some((source, index)) = self.locate_thread(id) else { return false };
+        if self.thread(id).is_some_and(|t| t.status == Status::Running) { return false; }
+        if source == Some(target) { return true; }
+        let mut thread = match source {
+            Some(source) => self.projects[source].threads.remove(index),
+            None => self.projectless_threads.remove(index),
+        };
+        thread.move_to(Checkout::Project);
+        self.projects[target].threads.push(thread);
         true
     }
 
@@ -688,6 +747,49 @@ mod tests {
     }
 
     #[test]
+    fn changing_an_empty_threads_project_preserves_its_draft_and_choices() {
+        let mut store = Store::default();
+        let a = store.add_project(Path::new("/x/a"));
+        let id = store.add_thread(a, Agent::Codex, 10).unwrap();
+        let thread = store.thread_mut(id).unwrap();
+        thread.draft = "fix this".into();
+        thread.model = Some("gpt-6.2-astra".into());
+        thread.checkout = Checkout::Worktree {
+            path: "/x/worktree".into(), branch: "feature".into(), base: "main".into(),
+        };
+        assert!(store.change_thread_project(id, Some(Path::new("/x/b"))));
+        assert!(store.projects[a].threads.is_empty());
+        assert_eq!(store.checkout_dir_of(id).as_deref(), Some(Path::new("/x/b")));
+        let thread = store.thread(id).unwrap();
+        assert_eq!(thread.draft, "fix this");
+        assert_eq!(thread.model(), "gpt-6.2-astra");
+        assert_eq!(thread.agent, Agent::Codex);
+        assert_eq!(thread.checkout, Checkout::Project);
+        assert!(store.change_thread_project(id, None));
+        assert!(store.project_of(id).is_none());
+        assert_eq!(store.thread(id).unwrap().draft, "fix this");
+        assert!(store.change_thread_project(id, Some(Path::new("/x/a"))));
+        assert_eq!(store.projects.len(), 2);
+        assert_eq!(store.projects[a].threads[0].id, id);
+    }
+
+    #[test]
+    fn project_changes_refuse_history_running_threads_and_sessions() {
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Claude, 0);
+        store.thread_mut(id).unwrap().status = Status::Running;
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        store.thread_mut(id).unwrap().status = Status::Idle;
+        store.thread_mut(id).unwrap().session_id = Some("session".into());
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        store.thread_mut(id).unwrap().session_id = None;
+        store.thread_mut(id).unwrap().messages.push(Message::user("hi"));
+        assert!(!store.change_thread_project(id, Some(Path::new("/x/a"))));
+        assert!(store.projects.is_empty());
+        assert!(!store.change_thread_project(999, None));
+    }
+
+    #[test]
     fn adding_the_same_folder_twice_reuses_the_project() {
         let mut s = Store::default();
         let a = s.add_project(Path::new("/x/app"));
@@ -873,4 +975,25 @@ mod tests {
         let c = s.add_thread(0, Agent::Claude, 0).unwrap();
         assert!(c != a && c != b);
     }
+    #[test]
+    fn switching_projects_preserves_history_and_refuses_running_threads() {
+        let mut store = Store::default();
+        let source = store.add_project(Path::new("/source"));
+        let target = store.add_project(Path::new("/target"));
+        let id = store.add_thread(source, Agent::Claude, 0).unwrap();
+        let thread = store.thread_mut(id).unwrap();
+        thread.messages.push(Message::user("Continue this work"));
+        thread.session_id = Some("old-session".into());
+        thread.status = Status::Running;
+        assert!(!store.switch_project(id, Path::new("/target")));
+        store.thread_mut(id).unwrap().status = Status::Idle;
+        assert!(!store.switch_project(id, Path::new("/unknown")));
+        assert!(store.switch_project(id, Path::new("/target")));
+        assert!(store.projects[source].threads.is_empty());
+        assert_eq!(store.projects[target].threads[0].id, id);
+        let thread = store.thread(id).unwrap();
+        assert_eq!(thread.messages[0].body, "Continue this work");
+        assert!(thread.session_id.is_none() && thread.handoff);
+    }
+
 }

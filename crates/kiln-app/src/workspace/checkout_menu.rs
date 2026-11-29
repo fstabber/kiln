@@ -15,8 +15,7 @@ impl Workspace {
         let Some(id) = self.selected else { return };
         let Some(project) = self.store.project_of(id) else { return };
         let repo = project.dir.clone();
-        let root = self.worktree_root(&project.name);
-        let load = cx.background_executor().spawn(async move { worktree::list(&repo, &root) });
+        let load = cx.background_executor().spawn(async move { worktree::list_all(&repo) });
         cx.spawn(async move |this, cx| {
             let choices = load.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -71,34 +70,18 @@ impl Workspace {
                     })),
             );
         for (i, tree) in self.checkout_choices.iter().enumerate() {
-            if !tree.path.is_dir() { continue; }
+            if !tree.path.is_dir() || tree.path == project.dir { continue; }
             let path = tree.path.clone();
             let branch = tree.branch.clone().unwrap_or_else(|| "detached".into());
-            let checkout = project.threads.iter().find_map(|thread| match &thread.checkout {
-                Checkout::Worktree { path: at, .. } if at == &path => Some(thread.checkout.clone()),
-                _ => None,
-            }).unwrap_or_else(|| Checkout::Worktree {
-                path: path.clone(), branch: branch.clone(), base: branch.clone(),
-            });
+            let project_dir = project.dir.clone();
             let active = thread.checkout.dir(&project.dir) == path;
             menu = menu.child(
                 self.menu_item(format!("checkout-existing-{i}"), None, branch, Some("existing worktree"), active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
-                        if let Some(thread) = this.store.thread_mut(id) {
-                            if thread.status != Status::Running && thread.checkout != checkout {
-                                let has_history = !thread.messages.is_empty();
-                                thread.move_to(checkout.clone());
-                                if has_history {
-                                    thread.messages.push(kiln_core::Message::notice(format!(
-                                        "Moved to the existing worktree at {}.", path.display()
-                                    )));
-                                }
-                                thread.touch(super::sidebar::now());
-                            }
-                        }
-                        this.save();
-                        this.refresh(cx);
+                        this.switch_context(id, kiln_core::checkout::SwitchRequest {
+                            project: project_dir.clone(), worktree: Some(path.clone()),
+                        }, false, cx);
                     })),
             );
         }

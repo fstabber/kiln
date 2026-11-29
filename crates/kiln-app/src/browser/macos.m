@@ -237,6 +237,7 @@ static NSString *const CONSOLE = @R"JS(
 @property(nonatomic) uint64_t thread;
 @property(nonatomic) uint64_t tab;
 @property(nonatomic, copy) NSString *reportedTitle;
+@property(nonatomic, copy) NSString *pendingAddress;
 @property(nonatomic, strong) NSView *root;
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, strong) WKContentWorld *world;
@@ -534,7 +535,7 @@ static NSMutableDictionary<NSNumber *, KilnBrowser *> *browsers(void) {
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     [self refresh];
     NSString *title = self.web.title.length ? self.web.title : self.web.URL.host ?: @"";
-    if (![title isEqualToString:self.reportedTitle ?: @""]) {
+    if ([keyPath isEqualToString:@"URL"] || ![title isEqualToString:self.reportedTitle ?: @""]) {
         self.reportedTitle = title;
         kiln_browser_event(KILN_BROWSER_TITLE, self.thread, self.tab, title.UTF8String);
     }
@@ -551,6 +552,7 @@ static NSMutableDictionary<NSNumber *, KilnBrowser *> *browsers(void) {
 - (void)load:(NSURL *)url {
     self.error = nil;
     self.navigating = YES;
+    self.pendingAddress = url.absoluteString;
     [self.web loadRequest:[NSURLRequest requestWithURL:url]];
     [self refresh];
 }
@@ -824,6 +826,16 @@ uint64_t kiln_browser_create(uint64_t thread) {
     browser.tab = ++lastTab;
     browsers()[@(browser.tab)] = browser;
     return browser.tab;
+}
+
+void kiln_browser_restore(uint64_t tab, const char *address) {
+    NSURL *url = typedURL([NSString stringWithUTF8String:address]);
+    if (url) [browsers()[@(tab)] load:url];
+}
+
+const char *kiln_browser_url(uint64_t tab) {
+    KilnBrowser *browser = browsers()[@(tab)];
+    return (browser.web.URL.absoluteString ?: browser.pendingAddress ?: @"").UTF8String;
 }
 
 static NSArray<KilnBrowser *> *threadBrowsers(uint64_t thread) {

@@ -365,6 +365,7 @@ fn tool_icon(name: &str) -> assets::Icon {
 /// Agent text with Kiln's control lines removed.
 pub(super) fn shown_reply(text: &str, place: &Checkout, projectless: bool) -> String {
     let text = title::take_title(text).0;
+    let text = checkout::take_switch_request(&text).0;
     if projectless {
         return checkout::take_project_request(&text).0;
     }
