@@ -1693,8 +1693,9 @@ impl Workspace {
 
     fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        div().flex().flex_col().flex_1().h_full().items_center().justify_center().gap_3()
+        div().relative().flex().flex_col().flex_1().h_full().items_center().justify_center().gap_3()
             .bg(theme.window)
+            .child(Self::titlebar().absolute().top_0().left_0().w_full().h(px(TOOLBAR)))
             .child(img(theme.logo).flex_shrink_0().size(px(assets::LOGO_SIZE)))
             .child(
                 div().id("empty-new-thread").px_4().py_1p5().rounded_lg().text_sm()
@@ -1707,26 +1708,35 @@ impl Workspace {
             )
     }
 
+    /// The custom title bar uses desktop zoom rather than macOS fullscreen.
+    pub(super) fn titlebar() -> gpui::Div {
+        div().on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 {
+                window.zoom_window();
+            }
+        })
+    }
+
     fn toolbar(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let project = self.store.project_of(thread.id);
-        div().flex().flex_shrink_0().items_center().gap_3().px_5().h(px(TOOLBAR))
+        Self::titlebar().flex().flex_shrink_0().items_center().gap_3().px_5().h(px(TOOLBAR))
             .border_b_1().border_color(theme.border)
             .child(
                 div().flex().flex_col().flex_1().min_w_0()
                     .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text).child(thread.title.clone()))
                     .when(project.is_none(), |d| {
-                        d.when(thread.can_change_agent(), |d| d.child(self.project_picker(None, thread, window, cx)))
+                        d.when(thread.can_change_agent(), |d| d.child(div().occlude().child(self.project_picker(None, thread, window, cx))))
                             .when(!thread.can_change_agent(), |d| d.child(div().text_xs().text_color(theme.muted).child(sidebar::NO_PROJECT)))
                     })
                     .when_some(project, |d, project| {
-                        d.child(div().flex().min_w_0().items_center().gap_1()
+                        d.child(div().occlude().flex().min_w_0().items_center().gap_1()
                             .child(self.project_picker(Some(project), thread, window, cx))
                             .children(self.checkout_picker(project, thread, window, cx)))
                     }),
             )
-            .child(self.corner_buttons(thread, cx))
+            .child(div().occlude().child(self.corner_buttons(thread, cx)))
     }
 
     fn thread(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {

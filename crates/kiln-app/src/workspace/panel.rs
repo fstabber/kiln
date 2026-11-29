@@ -338,7 +338,7 @@ impl Workspace {
                 }
                 Tab::Browser { title, .. } => (Icon::Globe, title.clone(), None),
             };
-            div().id(("panel-tab", index)).group("panel-tab").flex().flex_shrink_0().items_center().gap_1p5()
+            div().id(("panel-tab", index)).occlude().group("panel-tab").flex().flex_shrink_0().items_center().gap_1p5()
                 .h(px(28.)).max_w(px(TAB_MAX_WIDTH)).pl_2().pr_1().rounded_md().text_xs().cursor_pointer()
                 .text_color(if active { theme.text } else { theme.muted })
                 .when(active, |d| d.bg(theme.selected))
@@ -362,7 +362,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, index, cx)))
         }).collect::<Vec<_>>();
         let icon_button = |key: &'static str, icon: Icon| {
-            div().id(key).flex_shrink_0().p_1p5().rounded_md().cursor_pointer().text_color(theme.muted)
+            div().id(key).occlude().flex_shrink_0().p_1p5().rounded_md().cursor_pointer().text_color(theme.muted)
                 .hover(|d| d.bg(theme.hover).text_color(theme.text))
                 .child(assets::icon(icon, 14.))
         };
@@ -395,7 +395,7 @@ impl Workspace {
                             .with_priority(2),
                     ))
             });
-        div().flex().items_center().gap_1().pl_2().pr_1().h(px(TOOLBAR)).flex_shrink_0()
+        Self::titlebar().flex().items_center().gap_1().pl_2().pr_1().h(px(TOOLBAR)).flex_shrink_0()
             .border_b_1().border_color(theme.border)
             .track_focus(&self.panel_focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.opener_key(ev, cx)))
