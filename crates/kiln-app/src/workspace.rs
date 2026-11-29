@@ -292,6 +292,12 @@ impl Workspace {
             })
             .detach();
             cx.observe_window_bounds(window, |this, window, cx| this.keep_window_frame(window, cx)).detach();
+            // Every change to a thread's status or the settings notifies, even
+            // while the window is hidden and nothing renders.
+            cx.observe_self(|this, _| {
+                this.keep_awake.set(this.store.settings.keep_awake && this.store.any_running());
+            })
+            .detach();
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(REFRESH).await;
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
@@ -1911,8 +1917,6 @@ impl Render for Workspace {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         crate::browser::hide(window);
-        // Every change to a thread's status or the settings re-renders.
-        self.keep_awake.set(self.store.settings.keep_awake && self.store.any_running());
         self.theme = Theme::new(window.appearance(), self.store.settings.appearance, self.theme.font);
         let theme = self.theme;
         let selection = gpui::Rgba { a: 0.3, ..theme.accent };

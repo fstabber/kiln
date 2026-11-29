@@ -209,7 +209,7 @@ impl Workspace {
             setting_row(
                 Some(row_icon(theme, Icon::Coffee)),
                 "Keep awake while working",
-                Some(hint(theme, "The Mac does not idle-sleep while a thread works. The display can still turn off.")),
+                Some(hint(theme, "The Mac and its display stay awake while a thread works.")),
                 self.segmented(
                     "keep-awake",
                     settings.keep_awake,

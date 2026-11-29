@@ -3,8 +3,8 @@
 /// Whether this platform can hold off sleep, so the setting is offered.
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
 
-/// Holds off idle system sleep while on. Released when dropped, and by the
-/// system when the app exits.
+/// Holds off idle system and display sleep while on. Released when dropped,
+/// and by the system when the app exits.
 #[derive(Default)]
 pub struct KeepAwake {
     held: bool,

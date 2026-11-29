@@ -3,11 +3,12 @@
 
 static id<NSObject> activity;
 
-// Hold off idle system sleep while `on`; the display may still sleep.
+// Hold off idle system and display sleep while `on`, so the screen does not
+// dim and lock either.
 void kiln_keep_awake(bool on) {
     @autoreleasepool {
         if (on && !activity) {
-            activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityIdleSystemSleepDisabled
+            activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityIdleSystemSleepDisabled | NSActivityIdleDisplaySleepDisabled
                                                                     reason:@"Agents are working"];
         } else if (!on && activity) {
             [NSProcessInfo.processInfo endActivity:activity];
