@@ -346,6 +346,8 @@ impl Workspace {
         let theme = self.theme;
         let label = if self.is_stopping(id) {
             div().flex().items_center().gap_2().child(assets::icon(assets::Icon::CircleStop, 13.)).child("Stopping…")
+        } else if self.has_live_question(id) {
+            div().flex().items_center().gap_2().text_color(theme.accent).child(assets::icon(assets::Icon::MessageCircleQuestionMark, 13.)).child("Waiting for your answer")
         } else if self.has_live_approval(id) {
             div().flex().items_center().gap_2().text_color(theme.warn).child(assets::icon(assets::Icon::ShieldCheck, 13.)).child("Waiting for approval")
         } else if self.turns.get(&id).is_some_and(|turn| turn.compacting) {

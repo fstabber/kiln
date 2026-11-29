@@ -71,6 +71,8 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `panel` | `open`: boolean | Show or hide the changes panel in workspace view. |
 | `scroll` | `pixels`: number | Scroll the transcript by logical pixels. |
 | `usage` | `tab`: `limits`, `activity` or `spend`; optional `hover` (chart column), `confirm` (boolean) | Open the Usage dialog on sample data. |
+| `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
+| `pick` | `choice`: option index from zero | Pick an option of the question in front. |
 | `hold` | — | Keep the current frame for its duration. |
 
 ```json

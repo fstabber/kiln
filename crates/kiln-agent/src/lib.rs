@@ -62,13 +62,39 @@ pub enum AgentEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalId(pub(crate) Value);
 
-/// An action the provider holds until the user allows or denies it.
+/// An action the provider holds until the user allows or denies it, or
+/// questions it holds until the user answers them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalRequest {
     pub id: ApprovalId,
     pub tool: String,
     pub summary: String,
+    /// Not empty when the agent asks rather than seeks approval.
+    pub questions: Vec<Question>,
     pub(crate) reply: Reply,
+}
+
+/// A question the agent asks, with answers to pick from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    /// A short label for the question, such as "Database".
+    pub header: String,
+    pub text: String,
+    pub options: Vec<Choice>,
+    /// More than one option may be picked.
+    pub multiple: bool,
+    /// The user may type an answer of their own.
+    pub custom: bool,
+    /// What is typed is a secret and stays out of the transcript.
+    pub secret: bool,
+    /// How the provider names the question in the answer.
+    pub(crate) key: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
 }
 
 /// What an answer must carry back to the provider.
@@ -80,6 +106,8 @@ pub(crate) enum Reply {
     Permissions(Value),
     /// The tool runs with exactly the input that was displayed.
     Input(Value),
+    /// Answers to the questions, keyed as the provider named them.
+    Answers,
 }
 
 fn reply_image(mime: &str, base64: &str) -> AgentEvent {
@@ -117,6 +145,15 @@ impl Client {
         match self {
             Client::Claude(client) => client.respond(request, allow),
             Client::Codex(client) => client.respond(request, allow),
+        }
+    }
+
+    /// Answer the questions of `request`, one list of answers per question,
+    /// or `None` when the user dismissed them.
+    pub fn answer(&self, request: &ApprovalRequest, answers: Option<&[Vec<String>]>) -> io::Result<()> {
+        match self {
+            Client::Claude(client) => client.answer_questions(request, answers),
+            Client::Codex(client) => client.answer_questions(request, answers),
         }
     }
 

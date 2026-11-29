@@ -402,6 +402,9 @@ impl Workspace {
                 Status::Running if self.is_stopping(id) => {
                     status_icon(theme.muted, Icon::CircleStop, "Stopping…")
                 }
+                Status::Running if self.has_live_question(id) => {
+                    status_icon(theme.accent, Icon::MessageCircleQuestionMark, "Question")
+                }
                 Status::Running if self.has_live_approval(id) => {
                     status_icon(theme.warn, Icon::Hand, "Approval")
                 }

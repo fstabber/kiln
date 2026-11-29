@@ -10,6 +10,7 @@ mod composer;
 mod conversation;
 mod project_icon;
 mod project_menu;
+mod questions;
 pub(crate) mod sidebar;
 
 use self::sidebar::{now, Row};
@@ -68,6 +69,8 @@ struct RunningTurn {
     client: Client,
     /// Requests the agent is waiting on, oldest first.
     approvals: Vec<ApprovalRequest>,
+    /// The answers so far to the oldest questions among `approvals`.
+    answers: Option<questions::Answers>,
     /// The agent asked to change the working directory; the turn is stopped.
     move_request: Option<ThreadMove>,
     /// The message the agent is writing.
@@ -142,6 +145,10 @@ pub struct Workspace {
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
     pub(crate) palette_input: Entity<TextInput>,
+    /// An answer of the user's own to the agent's question in front.
+    answer_input: Entity<TextInput>,
+    /// Thread, request and question whose typed answer `answer_input` shows.
+    answer_shown: Option<(u64, ApprovalId, usize)>,
     /// The sidebar's entries, in the order shown.
     pub(crate) rows: Vec<Row>,
     /// Virtualized sidebar list over `rows`.
@@ -337,6 +344,13 @@ impl Workspace {
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
+        let answer_input = cx.new(|cx| TextInput::new("Type your own answer", window, cx));
+        cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
+            InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
+            InputEvent::Changed => this.keep_typed_answer(cx),
+            InputEvent::CaretMoved | InputEvent::Images(_) => {}
+        })
+        .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
         cx.subscribe(&comparison_input, |_, _, _, cx| cx.notify()).detach();
         let mut this = Self {
@@ -366,6 +380,8 @@ impl Workspace {
             image_lightbox: None,
             palette: None,
             palette_input,
+            answer_input,
+            answer_shown: None,
             rows: Vec::new(),
             thread_list: ListState::new(0, ListAlignment::Top, px(200.)),
             branches: HashMap::new(),
@@ -1099,7 +1115,7 @@ impl Workspace {
         self.turns.insert(id, RunningTurn {
             #[cfg(target_os = "macos")]
             _browser: browser,
-            process, client, started: Instant::now(), approvals: Vec::new(), move_request: None,
+            process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: compact,
         });
 
@@ -1534,6 +1550,7 @@ impl Workspace {
                 if let (Some(request), Some(turn)) = (request, self.turns.get_mut(&id)) {
                     turn.move_request.get_or_insert(request);
                     turn.approvals.clear();
+                    questions::sync(turn);
                     turn.stop();
                 }
                 if !text.is_empty() {
@@ -1598,11 +1615,13 @@ impl Workspace {
             AgentEvent::ApprovalRequested(request) => {
                 if let Some(turn) = self.turns.get_mut(&id).filter(|turn| !turn.process.stop_requested()) {
                     turn.approvals.push(request);
+                    questions::sync(turn);
                 }
             }
             AgentEvent::ApprovalResolved(request) => {
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.approvals.retain(|approval| approval.id != request);
+                    questions::sync(turn);
                 }
             }
             AgentEvent::Done { error } => {
@@ -1679,7 +1698,7 @@ impl Workspace {
         let Some(turn) = self.turns.get(&id).filter(|_| self.has_live_approval(id)) else {
             return col;
         };
-        for (i, request) in turn.approvals.iter().enumerate() {
+        for (i, request) in turn.approvals.iter().enumerate().filter(|(_, request)| request.questions.is_empty()) {
             let button = |id: String, label: &'static str, primary: bool| {
                 div().id(SharedString::from(id)).px_3().py_1().rounded_md().text_xs()
                     .font_weight(FontWeight::MEDIUM).cursor_pointer()
@@ -1842,6 +1861,7 @@ impl Workspace {
                 .on_action(cx.listener(|this, _: &text_input::Copy, _, cx| this.output_selection.copy(cx)))
                 .child(messages)
                 .children(self.floating_details(thread, cx)))
+            .child(self.question_card(id, cx))
             .child(self.approval_cards(id, cx))
             .child(self.queue_panel(thread, cx))
             .child(self.composer(thread, window, cx))
@@ -1897,7 +1917,7 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input] {
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input] {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),
@@ -1915,6 +1935,7 @@ impl Render for Workspace {
             self.refresh_changes(cx);
         }
         self.sync_transcript();
+        self.sync_answer_input(cx);
         #[cfg(feature = "preview")]
         if let Some(content) = self.preview_content(window, cx) {
             return content;

@@ -44,6 +44,13 @@ impl Workspace {
                 self.panel_mut(id).open = *open;
             }
             Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
+            Action::Question => self.preview_question()?,
+            Action::Pick { choice } => {
+                let id = self.selected.ok_or("pick needs a conversation scene")?;
+                let request = self.turns.get(&id).and_then(|turn| turn.approvals.first())
+                    .ok_or("pick needs a question")?.id.clone();
+                self.pick_answer(id, &request, *choice, cx);
+            }
             Action::Hold => {}
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
         }
@@ -84,6 +91,40 @@ impl Workspace {
                 .child(content)
                 .into_any_element(),
         )
+    }
+}
+
+/// Sample questions, as Claude asks them.
+const QUESTIONS: &str = r#"{"type":"control_request","request_id":"preview","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"preview","input":{"questions":[
+{"question":"Which storage should the sync service use?","header":"Storage","multiSelect":false,"options":[
+{"label":"SQLite","description":"One local file, no server to run."},
+{"label":"Postgres","description":"Shared by several machines."},
+{"label":"Plain files","description":"JSON next to the project."}]},
+{"question":"Which platforms should the first release support?","header":"Platforms","multiSelect":true,"options":[
+{"label":"macOS","description":""},{"label":"Linux","description":""},{"label":"Windows","description":""}]}]}}}"#;
+
+impl Workspace {
+    /// Start a stand-in turn on the shown thread that asks [`QUESTIONS`].
+    fn preview_question(&mut self) -> Result<(), String> {
+        let id = self.selected.ok_or("question needs a conversation scene")?;
+        let line = QUESTIONS.replace('\n', "");
+        // Read the prompt, ask, then wait until Kiln closes the input.
+        let script = format!("IFS= read -r line; echo '{line}'; cat >/dev/null");
+        let (process, client, events) = kiln_agent::claude::fixture(&script, std::env::temp_dir())
+            .map_err(|e| e.to_string())?;
+        let asked = events.recv_blocking().map_err(|e| e.to_string())?;
+        self.turns.insert(id, RunningTurn {
+            #[cfg(target_os = "macos")]
+            _browser: None,
+            process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
+            stream: Stream::default(), compacting: false,
+        });
+        if let Some(thread) = self.store.thread_mut(id) {
+            thread.status = Status::Running;
+        }
+        self.apply(id, asked, PermissionMode::Manual);
+        self.transcript_built = None;
+        Ok(())
     }
 }
 

@@ -1,5 +1,5 @@
 use super::Turn;
-use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
+use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Choice, Question, Reply};
 use kiln_core::policy::{Capability, Decision, PermissionMode, Place};
 use kiln_core::{Attachment, AttachmentContent, ContextUsage};
 use serde_json::{json, Value};
@@ -30,6 +30,41 @@ pub(super) fn response(request: &ApprovalRequest, allow: bool) -> Value {
         _ => json!({ "decision": if allow { "accept" } else { "decline" } }),
     };
     json!({ "id": request.id.0, "result": result })
+}
+
+/// The request Codex asks the user questions with.
+pub(super) const ASK_METHOD: &str = "item/tool/requestUserInput";
+
+/// Codex's questions as shown to the user; `None` when there are none.
+pub(super) fn questions(id: &Value, params: &Value) -> Option<ApprovalRequest> {
+    let questions: Vec<Question> = params["questions"].as_array()?.iter().filter_map(|question| Some(Question {
+        header: question["header"].as_str().unwrap_or_default().to_owned(),
+        text: question["question"].as_str()?.to_owned(),
+        options: question["options"].as_array().into_iter().flatten().filter_map(|option| Some(Choice {
+            label: option["label"].as_str()?.to_owned(),
+            description: option["description"].as_str().unwrap_or_default().to_owned(),
+        })).collect(),
+        multiple: false,
+        // A question without options can only be answered in words.
+        custom: question["isOther"] == true || question["options"].as_array().is_none_or(Vec::is_empty),
+        secret: question["isSecret"] == true,
+        key: question["id"].as_str()?.to_owned(),
+    })).collect();
+    (!questions.is_empty()).then(|| ApprovalRequest {
+        id: ApprovalId(id.clone()),
+        tool: "Question".into(),
+        summary: questions.iter().map(|question| question.text.as_str()).collect::<Vec<_>>().join("\n"),
+        questions,
+        reply: Reply::Answers,
+    })
+}
+
+/// The answers to `request`; dismissed questions go back unanswered.
+pub(super) fn answers_response(request: &ApprovalRequest, answers: Option<&[Vec<String>]>) -> Value {
+    let answers: serde_json::Map<_, _> = request.questions.iter().zip(answers.unwrap_or_default())
+        .map(|(question, answer)| (question.key.clone(), json!({ "answers": answer })))
+        .collect();
+    json!({ "id": request.id.0, "result": { "answers": answers } })
 }
 
 pub(super) fn thread_request(turn: &Turn) -> Value {
@@ -291,6 +326,7 @@ pub(super) fn approval(
         id: ApprovalId(id.clone()),
         tool: tool.to_string(),
         summary,
+        questions: Vec::new(),
         reply: permissions.map_or(Reply::Decision, Reply::Permissions),
     };
     Some((request, decision))

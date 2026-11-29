@@ -32,6 +32,10 @@ pub(crate) enum Action {
         #[serde(default)]
         confirm: bool,
     },
+    /// Have the agent ask sample questions, waiting for answers.
+    Question,
+    /// Pick an option of the question in front, counting from zero.
+    Pick { choice: usize },
     Hold,
 }
 

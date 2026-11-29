@@ -9,7 +9,7 @@ name = "kiln"
 path = "src/main.rs"
 
 [features]
-preview = ["gpui_platform/test-support"]
+preview = ["gpui_platform/test-support", "kiln-agent/fixture"]
 
 [dependencies]
 async-channel = "2"

@@ -1,5 +1,5 @@
 use super::Turn;
-use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
+use crate::{project, visualization, AgentEvent, ApprovalId, ApprovalRequest, Choice, Question, Reply};
 use kiln_core::policy::{capability_for_tool, Capability, Decision, PermissionMode, Place};
 use kiln_core::{Attachment, AttachmentContent, ContextUsage};
 use serde_json::{json, Value};
@@ -202,6 +202,48 @@ pub(super) fn user_message(text: &str, attachments: &[Attachment]) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": content } })
 }
 
+/// The tool Claude asks the user questions with.
+pub(super) const ASK_TOOL: &str = "AskUserQuestion";
+
+/// Claude's questions as shown to the user; `None` when there are none.
+pub(super) fn questions(id: &Value, request: &Value) -> Option<ApprovalRequest> {
+    let input = &request["input"];
+    let questions: Vec<Question> = input["questions"].as_array()?.iter().filter_map(|question| {
+        let text = question["question"].as_str()?;
+        Some(Question {
+            header: question["header"].as_str().unwrap_or_default().to_owned(),
+            text: text.to_owned(),
+            options: question["options"].as_array().into_iter().flatten().filter_map(|option| Some(Choice {
+                label: option["label"].as_str()?.to_owned(),
+                description: option["description"].as_str().unwrap_or_default().to_owned(),
+            })).collect(),
+            multiple: question["multiSelect"] == true,
+            // Claude always takes an answer of the user's own.
+            custom: true,
+            secret: false,
+            key: text.to_owned(),
+        })
+    }).collect();
+    (!questions.is_empty()).then(|| ApprovalRequest {
+        id: ApprovalId(id.clone()),
+        tool: ASK_TOOL.into(),
+        summary: questions.iter().map(|question| question.text.as_str()).collect::<Vec<_>>().join("\n"),
+        questions,
+        reply: Reply::Input(input.clone()),
+    })
+}
+
+/// The input Claude runs its question tool with: what it asked, and the
+/// answers to each question, several joined by commas.
+pub(super) fn answered_input(request: &ApprovalRequest, input: &Value, answers: &[Vec<String>]) -> Value {
+    let mut input = input.clone();
+    input["answers"] = request.questions.iter().zip(answers)
+        .map(|(question, answer)| (question.key.clone(), Value::from(answer.join(", "))))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    input
+}
+
 /// A permission request as shown to the user, and what the policy says about it.
 pub(super) fn approval(id: &Value, request: &Value, turn: &Turn) -> (ApprovalRequest, Decision, &'static str) {
     let tool = request["tool_name"].as_str().unwrap_or("Tool");
@@ -219,6 +261,7 @@ pub(super) fn approval(id: &Value, request: &Value, turn: &Turn) -> (ApprovalReq
         id: ApprovalId(id.clone()),
         tool: tool.to_string(),
         summary: describe_input(input),
+        questions: Vec::new(),
         reply: Reply::Input(input.clone()),
     };
     (request, turn.policy.decide(capability), why)
@@ -255,6 +298,26 @@ mod tests {
         }));
         let reply = parse_line(&json!({"type": "assistant", "message": {"content": [blocks[1]]}}).to_string());
         assert!(matches!(reply.as_slice(), [AgentEvent::Image(_)]));
+    }
+
+    #[test]
+    fn questions_carry_their_options_and_answers_join_with_commas() {
+        let request = json!({ "tool_name": ASK_TOOL, "input": { "questions": [
+            { "question": "Which color?", "header": "Color", "multiSelect": false,
+              "options": [{ "label": "Blue", "description": "Calm" }, { "label": "Green", "description": "Fresh" }] },
+            { "question": "Which toppings?", "header": "Toppings", "multiSelect": true,
+              "options": [{ "label": "Olives", "description": "" }] },
+        ]}});
+        let asked = questions(&json!("r1"), &request).unwrap();
+        assert_eq!(asked.questions.len(), 2);
+        assert_eq!(asked.questions[0].options[1], Choice { label: "Green".into(), description: "Fresh".into() });
+        assert!(!asked.questions[0].multiple && asked.questions[1].multiple && asked.questions[1].custom);
+
+        let answers = [vec!["Teal".into()], vec!["Olives".into(), "Basil".into()]];
+        let input = answered_input(&asked, &request["input"], &answers);
+        assert_eq!(input["answers"], json!({ "Which color?": "Teal", "Which toppings?": "Olives, Basil" }));
+        assert_eq!(input["questions"], request["input"]["questions"]);
+        assert!(questions(&json!("r2"), &json!({ "input": { "questions": [] } })).is_none());
     }
 
     #[test]

@@ -5,7 +5,10 @@
 
 mod protocol;
 
-use protocol::{approval, context_request, context_usage, describe_input, parse_line, user_message, CONTEXT_REQUEST};
+use protocol::{
+    answered_input, approval, context_request, context_usage, describe_input, parse_line, questions, user_message,
+    ASK_TOOL, CONTEXT_REQUEST,
+};
 use crate::process::{self, Process};
 use crate::{visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
@@ -19,6 +22,8 @@ use std::sync::{Arc, Mutex};
 
 /// What Claude is told when the user turns a request down.
 const DENIED: &str = "The user denied this action.";
+/// What Claude is told when the user puts its questions aside.
+const DISMISSED: &str = "The user dismissed the questions without answering.";
 /// What Claude is told when Kiln's policy turns a request down.
 const BLOCKED: &str = "Kiln's permission policy blocks this action.";
 
@@ -46,6 +51,16 @@ pub struct Client(Arc<Mutex<Option<ChildStdin>>>);
 impl Client {
     pub fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
         self.answer(request, allow, DENIED)
+    }
+
+    pub(crate) fn answer_questions(&self, request: &ApprovalRequest, answers: Option<&[Vec<String>]>) -> io::Result<()> {
+        match (&request.reply, answers) {
+            (Reply::Input(input), Some(answers)) => {
+                let input = answered_input(request, input, answers);
+                self.answer(&ApprovalRequest { reply: Reply::Input(input), ..request.clone() }, true, "")
+            }
+            _ => self.answer(request, false, DISMISSED),
+        }
     }
 
     /// Add guidance to the turn in progress; Claude folds a message sent
@@ -105,6 +120,22 @@ fn run_command(
     Ok((process, crate::Client::Claude(client), events))
 }
 
+/// Run `script` with `sh` in Claude's place. It reads the prompt from stdin
+/// and speaks Claude's protocol, so previews can show live requests.
+#[cfg(feature = "fixture")]
+pub fn fixture(
+    script: &str,
+    dir: PathBuf,
+) -> io::Result<(Process, crate::Client, async_channel::Receiver<AgentEvent>)> {
+    let mut cmd = Command::new("sh");
+    cmd.current_dir(&dir).args(["-c", script]);
+    let turn = Turn {
+        browser_socket: None, dir, prompt: String::new(), attachments: Vec::new(), resume: None,
+        model: None, effort: None, permission_mode: PermissionMode::Manual, policy: Policy::default(), compact: false,
+    };
+    run_command(cmd, turn)
+}
+
 fn command(turn: &Turn) -> Command {
     let mode = match turn.permission_mode {
         PermissionMode::Manual => "default",
@@ -133,9 +164,10 @@ fn command(turn: &Turn) -> Command {
         cmd.args(["--mcp-config", &config.to_string()]);
         allowed.push(visualization::CLAUDE_TOOL);
     }
+    // Ask Kiln over stdin instead of refusing what would need a prompt. Claude
+    // asks its questions this way in every mode.
+    cmd.args(["--permission-prompt-tool", "stdio"]);
     if turn.permission_mode == PermissionMode::Manual {
-        // Ask Kiln over stdin instead of refusing what would need a prompt.
-        cmd.args(["--permission-prompt-tool", "stdio"]);
         let (web_allowed, disallowed) = turn.policy.web_tool_rules();
         allowed.extend(web_allowed.iter().copied());
         if !disallowed.is_empty() {
@@ -190,6 +222,21 @@ fn drive(
                         "subtype": "error", "request_id": message["request_id"],
                         "error": "Request is unsupported by Kiln",
                     }}))?;
+                    continue;
+                }
+                if request["tool_name"] == ASK_TOOL {
+                    if let Some(asking) = questions(&message["request_id"], request) {
+                        if let Some(id) = request["tool_use_id"].as_str() {
+                            asked.insert(id.to_string());
+                        }
+                        emit(AgentEvent::ApprovalRequested(asking))?;
+                        continue;
+                    }
+                }
+                if turn.permission_mode != PermissionMode::Manual {
+                    // Outside manual mode Claude decides; what it would ask about stays refused.
+                    let (request, _, _) = approval(&message["request_id"], request, turn);
+                    wire.answer(&request, false, BLOCKED)?;
                     continue;
                 }
                 if let Some(id) = request["tool_use_id"].as_str() {
@@ -322,8 +369,8 @@ mod tests {
             let args: Vec<_> = cmd.get_args().collect();
             assert!(args.windows(2).any(|pair| pair == ["--permission-mode", expected]));
             assert!(args.windows(2).any(|pair| pair == ["--resume", "session"]));
-            let asks = args.windows(2).any(|pair| pair == ["--permission-prompt-tool", "stdio"]);
-            assert_eq!(asks, permission_mode == PermissionMode::Manual);
+            // Questions come over stdin in every mode.
+            assert!(args.windows(2).any(|pair| pair == ["--permission-prompt-tool", "stdio"]));
         }
     }
 
@@ -372,6 +419,29 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Visualization(visualization::Visualization {
             title: "Builds".into(), html: "<p>Chart</p>".into(),
         }));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn questions_reach_the_user_in_every_mode_and_other_requests_stay_refused() {
+        let (_, client, events) = fixture(
+            r#"
+            echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"},"tool_use_id":"t1"}}'
+            IFS= read -r line
+            has '"request_id":"r1"' '"behavior":"deny"' "Kiln's permission policy"
+            echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Blue","description":""}],"multiSelect":false}]},"tool_use_id":"t2"}}'
+            IFS= read -r line
+            has '"request_id":"r2"' '"behavior":"allow"' '"answers":{"Which color?":"Teal"}' '"question":"Which color?"'
+            echo '{"type":"result","is_error":false,"permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"touch a"}}]}'
+        "#,
+            turn(PermissionMode::FullAccess),
+        );
+        let AgentEvent::ApprovalRequested(request) = events.recv_blocking().unwrap() else {
+            panic!("expected the questions");
+        };
+        assert_eq!(request.questions[0].header, "Color");
+        client.answer(&request, Some(&[vec!["Teal".into()]])).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Notice("Blocked by Claude: Bash\n$ touch a".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 

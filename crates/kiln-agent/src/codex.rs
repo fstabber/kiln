@@ -2,7 +2,9 @@
 
 mod protocol;
 
-use protocol::{approval, notification, response, thread_request, turn_input, turn_result};
+use protocol::{
+    answers_response, approval, notification, questions, response, thread_request, turn_input, turn_result, ASK_METHOD,
+};
 use crate::{
     process::{self, Process},
     visualization, AgentEvent, ApprovalRequest,
@@ -46,6 +48,10 @@ struct Connection {
 impl Client {
     pub fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
         self.send(response(request, allow))
+    }
+
+    pub(crate) fn answer_questions(&self, request: &ApprovalRequest, answers: Option<&[Vec<String>]>) -> io::Result<()> {
+        self.send(answers_response(request, answers))
     }
 
     /// Add guidance to the turn in progress.
@@ -130,6 +136,9 @@ fn command(turn: &Turn) -> Command {
         "analytics.enabled=false",
         "-c",
         "feedback.enabled=false",
+        // Lets Codex ask the user questions outside plan mode.
+        "-c",
+        "features.default_mode_request_user_input=true",
         "-c",
         "sandbox_workspace_write.network_access=false",
         "-c",
@@ -189,6 +198,10 @@ fn drive(
                 .get("id")
                 .filter(|id| id.is_number() || id.is_string())
             {
+                if let Some(asking) = questions(id, params).filter(|_| current_thread && method == ASK_METHOD) {
+                    emit(AgentEvent::ApprovalRequested(asking))?;
+                    continue;
+                }
                 let approval = current_thread
                     .then(|| approval(method, id, params, &items, &turn))
                     .flatten();
@@ -420,6 +433,33 @@ mod tests {
             AgentEvent::Done { error: None }
         );
         assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn questions_wait_for_answers_keyed_by_their_ids() {
+        let (_, client, events) = fixture(
+            r#"
+            echo '{"method":"item/tool/requestUserInput","id":9,"params":{"threadId":"session","turnId":"turn","itemId":"call","isBlocking":true,"questions":[{"id":"color","header":"Color","question":"Which color?","isOther":true,"options":[{"label":"Blue","description":"Calm"}]},{"id":"token","header":"Token","question":"Paste the token","isSecret":true,"options":null}]}}'
+            IFS= read -r line
+            test "$line" = '{"id":9,"result":{"answers":{"color":{"answers":["Blue"]},"token":{"answers":["abc"]}}}}' || exit 1
+            echo '{"method":"item/tool/requestUserInput","id":10,"params":{"threadId":"session","turnId":"turn","itemId":"call2","isBlocking":true,"questions":[{"id":"color","header":"Color","question":"Which color?","options":[]}]}}'
+            IFS= read -r line
+            test "$line" = '{"id":10,"result":{"answers":{}}}' || exit 1
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+        "#,
+        );
+        let AgentEvent::ApprovalRequested(request) = events.recv_blocking().unwrap() else {
+            panic!("expected the questions");
+        };
+        let [color, token] = &request.questions[..] else { panic!("expected two questions") };
+        assert!(color.custom && !color.secret && color.options[0].label == "Blue");
+        assert!(token.custom && token.secret && token.options.is_empty());
+        client.answer_questions(&request, Some(&[vec!["Blue".into()], vec!["abc".into()]])).unwrap();
+        let AgentEvent::ApprovalRequested(request) = events.recv_blocking().unwrap() else {
+            panic!("expected the questions");
+        };
+        client.answer_questions(&request, None).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 
     #[test]
