@@ -115,6 +115,8 @@ impl Workspace {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing ends the Undo notice, so a removal waiting on it happens now.
+        self.finish_worktree_removal(cx);
         if let Some(modal) = self.settings_modal.take() {
             let focus = modal
                 .previous_focus
@@ -425,7 +427,7 @@ impl Workspace {
                             match ev.keystroke.key.as_str() {
                                 "escape" => {
                                     cx.stop_propagation();
-                                    if !ev.is_held {
+                                    if !ev.is_held && !this.cancel_worktree_dialog(cx) {
                                         this.close_settings(window, cx);
                                     }
                                 }
@@ -523,7 +525,8 @@ impl Workspace {
                                             self.worktree_settings(cx),
                                         )),
                                 }),
-                        ),
+                        )
+                        .children(self.worktree_overlays(cx)),
                 ),
         )
     }

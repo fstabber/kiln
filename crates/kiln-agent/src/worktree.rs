@@ -117,8 +117,21 @@ pub fn local_instructions(repo: &Path, tree: &Path, agent: Agent) -> io::Result<
 /// How many files in the checkout at `dir` have uncommitted changes, untracked
 /// ones included.
 pub fn changed_files(dir: &Path) -> io::Result<usize> {
+    changes(dir).map(|changes| changes.len())
+}
+
+/// The files holding uncommitted or untracked work, each with its Git status
+/// code (`M`, `A`, `D`, `R`, or `?` for untracked).
+pub fn changes(dir: &Path) -> io::Result<Vec<(char, String)>> {
     let status = run(git(dir).args(["status", "--porcelain", "--untracked-files=normal"]))?;
-    Ok(status.lines().filter(|line| !line.is_empty()).count())
+    Ok(status
+        .lines()
+        .filter(|line| line.len() > 3)
+        .map(|line| {
+            let code = line[..2].trim().chars().next().unwrap_or('M');
+            (code, line[3..].to_string())
+        })
+        .collect())
 }
 
 /// What a new worktree starts from.
@@ -462,6 +475,10 @@ mod tests {
         let (path, branch, _) = tree(&created);
         fs::write(path.join("a.txt"), "modified").unwrap();
         fs::write(path.join("untracked.txt"), "untracked").unwrap();
+        assert_eq!(
+            changes(path).unwrap(),
+            [('M', "a.txt".to_string()), ('?', "untracked.txt".to_string())]
+        );
         assert!(remove(&repo, path).is_err());
         assert!(path.join("untracked.txt").exists());
         remove_confirmed(&repo, path).unwrap();
