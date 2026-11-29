@@ -91,6 +91,14 @@ pub struct Settings {
     pub spelling: SpellingSettings,
     /// Show how full the thread's context is in the composer.
     pub context_meter: bool,
+    /// The thread details card floats over the conversation.
+    pub thread_details: bool,
+    /// Bundle id of the app folders open in; unset picks the first installed editor.
+    pub open_in: Option<String>,
+    /// Width of the thread sidebar in pixels, once the user has resized it.
+    pub sidebar_width: Option<u32>,
+    /// Width of the right panel in pixels, once the user has resized it.
+    pub panel_width: Option<u32>,
 }
 
 impl Default for Settings {
@@ -106,6 +114,10 @@ impl Default for Settings {
             new_project_root: None,
             spelling: SpellingSettings::default(),
             context_meter: true,
+            thread_details: false,
+            open_in: None,
+            sidebar_width: None,
+            panel_width: None,
         }
     }
 }

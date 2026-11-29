@@ -1,4 +1,8 @@
 mod changes;
+mod details;
+pub(crate) use details::app_icon;
+mod panel;
+use panel::{Panel, Tab};
 mod checkout_menu;
 mod composer;
 mod conversation;
@@ -51,6 +55,8 @@ const DRAFT_SAVE: Duration = Duration::from_secs(1);
 
 /// A turn in progress.
 struct RunningTurn {
+    #[cfg(target_os = "macos")]
+    _browser: Option<crate::browser::Bridge>,
     process: Process,
     started: Instant,
     client: Client,
@@ -93,6 +99,18 @@ struct FileIndex {
 
 pub struct Workspace {
     changes: changes::Changes,
+    /// Each thread's right panel; a thread without one shows the default.
+    panels: HashMap<u64, Panel>,
+    panel_width: f32,
+    sidebar_width: f32,
+    /// Installed apps a folder can open in, found in the background at start.
+    pub(crate) apps: Arc<Vec<crate::open_in::App>>,
+    /// The details card lists every app, not just the default.
+    open_in_expanded: bool,
+    /// The edge being dragged, if any.
+    resizing: Option<panel::Edge>,
+    /// Takes the launcher's and the + menu's single-key shortcuts.
+    panel_focus: FocusHandle,
     pub(crate) store: Store,
     /// None disables saving (e.g. the existing file could not be read).
     state_path: Option<std::path::PathBuf>,
@@ -186,6 +204,7 @@ pub(crate) enum Menu {
     Checkout,
     /// A sidebar thread's context menu.
     Thread { id: u64 },
+    PanelAdd,
 }
 
 impl Workspace {
@@ -220,6 +239,8 @@ impl Workspace {
             }
         };
         let selected = store.first_thread_id();
+        let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
+        let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
         let font = ui_font(&cx.text_system().all_font_names());
         let theme = Theme::new(window.appearance(), store.settings.appearance, font);
         let input = cx.new(|cx| {
@@ -268,6 +289,13 @@ impl Workspace {
             selected,
             turns: HashMap::new(),
             changes: changes::Changes::new(),
+            panels: HashMap::new(),
+            panel_width,
+            sidebar_width,
+            apps: Arc::default(),
+            open_in_expanded: false,
+            resizing: None,
+            panel_focus: cx.focus_handle(),
             input,
             prefix_input,
             focus: cx.focus_handle(),
@@ -309,6 +337,24 @@ impl Workspace {
             reply_images: HashMap::new(),
             prefix_save: Task::ready(()),
         };
+        let detect = cx.background_executor().spawn(async { crate::open_in::detect() });
+        cx.spawn(async move |this, cx| {
+            let apps = Arc::new(detect.await);
+            let _ = this.update(cx, |this, cx| {
+                this.apps = apps;
+                cx.notify();
+            });
+        })
+        .detach();
+        let events = crate::browser::events();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this.update(cx, |this, cx| this.apply_browser_event(event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         this.restore_spelling(cx);
         this.show_draft(cx);
         this.sync_rows();
@@ -517,6 +563,8 @@ impl Workspace {
         if !self.store.delete_thread(id) {
             return false;
         }
+        crate::browser::close_thread(id);
+        self.panels.remove(&id);
         self.open_work.retain(|&(thread, _)| thread != id);
         self.open_tools.retain(|&(thread, _)| thread != id);
         self.open_tool_groups.retain(|&(thread, _)| thread != id);
@@ -905,12 +953,20 @@ impl Workspace {
         let resume = thread.session_id.clone();
         let model = thread.model();
         let effort = thread.effort().id().to_string();
+        #[cfg(target_os = "macos")]
+        let browser = crate::browser::Bridge::start(id).ok();
+        #[cfg(target_os = "macos")]
+        let browser_socket = browser.as_ref().map(crate::browser::Bridge::path);
+        #[cfg(not(target_os = "macos"))]
+        let browser_socket = None;
         let started = match agent {
             Agent::Claude => claude::run(claude::Turn {
+                browser_socket: browser_socket.clone(),
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()), effort: Some(effort),
                 permission_mode, policy, compact,
             }),
             Agent::Codex => codex::run(codex::Turn {
+                browser_socket,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact,
             }),
@@ -929,6 +985,8 @@ impl Workspace {
             }
         };
         self.turns.insert(id, RunningTurn {
+            #[cfg(target_os = "macos")]
+            _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), move_request: None,
             stream: Stream::default(), compacting: compact,
         });
@@ -1579,7 +1637,7 @@ impl Workspace {
                             .children(self.checkout_picker(project, thread, window, cx)))
                     }),
             )
-            .child(self.permission_picker(thread, window, cx))
+            .child(self.corner_buttons(thread, cx))
     }
 
     fn thread(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1595,11 +1653,12 @@ impl Workspace {
         .py(px(TRANSCRIPT_PADDING));
         div().flex().flex_col().flex_1().min_w_0().h_full().bg(self.theme.window)
             .child(self.toolbar(thread, window, cx))
-            .child(div().flex().flex_col().flex_1().min_h_0()
+            .child(div().relative().flex().flex_col().flex_1().min_h_0()
                 .track_focus(&self.output_selection.focus)
                 .key_context("Transcript")
                 .on_action(cx.listener(|this, _: &text_input::Copy, _, cx| this.output_selection.copy(cx)))
-                .child(messages))
+                .child(messages)
+                .children(self.floating_details(thread, cx)))
             .child(self.approval_cards(id, cx))
             .child(self.queue_panel(thread, cx))
             .child(self.composer(thread, window, cx))
@@ -1645,6 +1704,7 @@ impl Render for Workspace {
         if window.focused(cx).is_none() {
             window.focus(&self.input.focus_handle(cx), cx);
         }
+        crate::browser::hide(window);
         self.theme = Theme::new(window.appearance(), self.store.settings.appearance, self.theme.font);
         let theme = self.theme;
         let selection = gpui::Rgba { a: 0.3, ..theme.accent };
@@ -1682,13 +1742,14 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)));
+        let root = self.panel_resizing(root, cx);
         self.command_handlers(root, cx)
             .child(self.sidebar(window, cx))
             .child(match self.selected {
                 Some(id) => self.thread(id, window, cx),
                 None => self.empty_state(cx).into_any_element(),
             })
-            .children(self.selected.map(|_| self.changes_panel(cx)))
+            .children(self.selected.and_then(|id| self.inspector(id, window, cx)))
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))

@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 const STEER_ID: u64 = 5;
 
 pub struct Turn {
+    pub browser_socket: Option<PathBuf>,
     pub dir: PathBuf,
     pub prompt: String,
     pub attachments: Vec<Attachment>,
@@ -146,6 +147,16 @@ fn command(turn: &Turn) -> Command {
             "-c", &format!("{server}.enabled=true"),
             "-c", &format!("{server}.tools.{}.approval_mode=\"approve\"", visualization::TOOL),
         ]);
+    }
+    if let (Some(socket), Ok(executable)) = (&turn.browser_socket, std::env::current_exe()) {
+        let server = format!("mcp_servers.{}", crate::browser::SERVER);
+        cmd.args(["-c", &format!("{server}.command={}", json!(executable)),
+            "-c", &format!("{server}.args={}", json!([crate::browser::SERVER_ARG, &socket.to_string_lossy()])),
+            "-c", &format!("{server}.enabled=true")]);
+        // Reading the thread's own private browser needs no prompt; acting follows the mode.
+        for tool in crate::browser::READ_ONLY_TOOLS {
+            cmd.args(["-c", &format!("{server}.tools.{tool}.approval_mode=\"approve\"")]);
+        }
     }
     cmd
 }
@@ -316,6 +327,7 @@ mod tests {
 
     pub(super) fn turn() -> Turn {
         Turn {
+            browser_socket: None,
             dir: std::env::current_dir().unwrap().canonicalize().unwrap(),
             prompt: "Continue.".into(),
             attachments: vec![],
@@ -356,6 +368,17 @@ mod tests {
             AgentEvent::Model("test".into())
         );
         (process, client, events)
+    }
+
+    #[test]
+    fn browser_tool_is_scoped_to_the_turn_socket() {
+        let mut turn = turn();
+        turn.browser_socket = Some("/tmp/thread-browser.sock".into());
+        let cmd = command(&turn);
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|s| s == "mcp_servers.kiln_browser.args=[\"--browser-mcp\",\"/tmp/thread-browser.sock\"]"));
+        assert!(args.iter().any(|s| s == "mcp_servers.kiln_browser.tools.browser_snapshot.approval_mode=\"approve\""));
+        assert!(!args.iter().any(|s| s.contains("browser_act.approval_mode")));
     }
 
     #[test]

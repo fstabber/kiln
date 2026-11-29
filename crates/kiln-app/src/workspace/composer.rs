@@ -529,40 +529,36 @@ impl Workspace {
         self.save();
     }
 
-    /// Toolbar picker for the next turn's provider mode and Manual web rules.
+    /// Composer picker for the next turn's provider mode and Manual web rules.
     pub(super) fn permission_picker(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let available = thread.status != Status::Running;
-        let open = available && self.menu == Some(Menu::Permissions);
         let mode = thread.permission_mode;
-        let color = match mode {
-            PermissionMode::Manual => theme.ok,
-            PermissionMode::Auto => theme.accent,
-            PermissionMode::FullAccess => theme.warn,
-        };
-        let button = div().id("permission-picker").flex().items_center().gap_1p5().px_2p5().py_1()
-            .rounded_full().text_xs().text_color(theme.muted).bg(theme.fill)
-            .when(open, |d| d.bg(theme.selected).text_color(theme.text))
-            .when(available, |d| d.cursor_pointer()
-                .hover(|h| h.bg(theme.hover).text_color(theme.text))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Permissions, cx))))
-            .child(div().size(px(6.)).rounded_full().bg(color))
-            .child(permission_label(mode))
-            .when(available, |d| d.child("▾"));
-        let picker = div().relative().child(button);
-        if !open {
-            return picker;
+        let (icon, color) = permission_icon(mode, theme);
+        let label = div().font_weight(FontWeight::MEDIUM).child(permission_label(mode));
+        // The mode applies from the next turn, so it stays put while one runs.
+        if thread.status == Status::Running {
+            return div().id("permission-picker").flex().flex_shrink_0().items_center().gap_1p5().h(px(26.))
+                .px_2().text_xs().text_color(theme.muted).tooltip(tip("Permissions change after this turn", theme))
+                .child(assets::icon(icon, 13.).text_color(color)).child(label)
+                .into_any_element();
+        }
+        let button = self.footer_button("permission-picker", Menu::Permissions, cx)
+            .child(assets::icon(icon, 13.).text_color(color))
+            .child(label);
+        if self.menu != Some(Menu::Permissions) {
+            return self.footer_picker(button, None, window, cx).into_any_element();
         }
         let id = thread.id;
-        let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(285.)).mt_2();
+        let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(285.));
         for &choice in thread.agent.permission_modes() {
             let (key, detail) = match choice {
                 PermissionMode::Manual => ("permissions-manual", "Review approval requests"),
                 PermissionMode::Auto => ("permissions-auto", "Provider reviews actions"),
                 PermissionMode::FullAccess => ("permissions-full", "Run tools without asking"),
             };
+            let (icon, color) = permission_icon(choice, theme);
             menu = menu.child(
-                self.menu_item(key, None, permission_label(choice), Some(detail), mode == choice)
+                self.icon_menu_item(key, icon, color, permission_label(choice), Some(detail), mode == choice)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.set_permission_mode(id, choice);
@@ -577,10 +573,10 @@ impl Workspace {
                     .px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted).child(if codex { "Web search" } else { "Web search and fetch" }),
             );
-            for (key, access, label) in [
-                ("web-ask", Decision::Ask, "Ask first"),
-                ("web-allow", Decision::Allow, "Allow"),
-                ("web-block", Decision::Deny, "Block"),
+            for (key, access, label, icon) in [
+                ("web-ask", Decision::Ask, "Ask first", assets::Icon::MessageCircleQuestion),
+                ("web-allow", Decision::Allow, "Allow", assets::Icon::Globe),
+                ("web-block", Decision::Deny, "Block", assets::Icon::Ban),
             ] {
                 if codex && access == Decision::Ask {
                     continue;
@@ -588,7 +584,7 @@ impl Workspace {
                 let selected = thread.policy.network == access
                     || (codex && access == Decision::Deny && thread.policy.network == Decision::Ask);
                 menu = menu.child(
-                    self.menu_item(key, None, label, None, selected)
+                    self.icon_menu_item(key, icon, theme.muted, label, None, selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.menu = None;
                             this.set_web_access(id, access);
@@ -601,13 +597,26 @@ impl Workspace {
             div().px_2().pt_1p5().pb_1().text_xs().text_color(theme.muted)
                 .child("Changes apply to the next turn."),
         );
-        // Anchored at the button's bottom-right corner, so the menu opens below it.
-        picker
-            .child(self.backdrop(window, cx))
-            .child(div().absolute().bottom_0().right_0().child(
-                deferred(anchored().anchor(Anchor::TopRight).snap_to_window().child(menu))
-                    .with_priority(2),
-            ))
+        self.footer_picker(button, Some(menu), window, cx).into_any_element()
+    }
+
+    /// A menu row led by an interface icon.
+    fn icon_menu_item(
+        &self,
+        id: &'static str,
+        icon: assets::Icon,
+        color: gpui::Rgba,
+        label: &'static str,
+        hint: Option<&'static str>,
+        active: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div().id(id).flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().rounded_md().text_sm()
+            .text_color(theme.text).cursor_pointer().hover(|h| h.bg(theme.hover))
+            .child(assets::icon(icon, 14.).text_color(color))
+            .child(div().flex_1().child(label))
+            .when_some(hint, |d, hint| d.child(div().text_xs().text_color(theme.muted).child(hint)))
+            .child(div().w(px(12.)).text_xs().text_color(theme.accent).child(if active { "✓" } else { "" }))
     }
 
     /// The round button at the composer's corner. The caller adds its mark.
@@ -806,7 +815,8 @@ impl Workspace {
                                 .tooltip(tip("Attach text files, images or PDFs", theme))
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick_files(id, cx))))
                             .child(self.model_picker(thread, window, cx))
-                            .child(self.effort_picker(thread, window, cx)))
+                            .child(self.effort_picker(thread, window, cx))
+                            .child(self.permission_picker(thread, window, cx)))
                         .child(div().flex_1().min_w_0().truncate().text_xs()
                             .text_color(theme.muted).text_right()
                             .when(loading, |d| d.child("Adding attachments…"))
@@ -903,4 +913,13 @@ fn composer_tool(id: &'static str, icon: assets::Icon, theme: Theme) -> gpui::St
         .size(px(26.)).rounded_md().text_color(theme.muted).cursor_pointer()
         .hover(|h| h.bg(theme.hover).text_color(theme.text))
         .child(assets::icon(icon, 14.))
+}
+
+/// The mark and color of a permission mode: cautious, delegated, unrestricted.
+fn permission_icon(mode: PermissionMode, theme: Theme) -> (assets::Icon, gpui::Rgba) {
+    match mode {
+        PermissionMode::Manual => (assets::Icon::Hand, theme.ok),
+        PermissionMode::Auto => (assets::Icon::ShieldCheck, theme.accent),
+        PermissionMode::FullAccess => (assets::Icon::ShieldAlert, theme.warn),
+    }
 }

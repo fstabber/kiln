@@ -128,6 +128,10 @@ mod tests {
                 languages: vec!["pl_PL".into()],
             },
             context_meter: false,
+            thread_details: true,
+            open_in: Some("dev.zed.Zed".into()),
+            sidebar_width: Some(300),
+            panel_width: Some(560),
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

@@ -2627,6 +2627,7 @@ dependencies = [
  "notify-rust",
  "percent-encoding",
  "pulldown-cmark",
+ "raw-window-handle",
  "resvg",
  "serde",
  "serde_json",

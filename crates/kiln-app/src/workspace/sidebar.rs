@@ -120,8 +120,9 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
         let show_settled_disclosure = self.store.settled_collapsed
             && self.store.has_settled_threads();
-        div().flex().flex_col().flex_shrink_0().gap_2().w(px(260.)).h_full().pt(px(top))
+        div().relative().flex().flex_col().flex_shrink_0().gap_2().w(px(self.sidebar_width())).h_full().pt(px(top))
             .bg(theme.sidebar).border_r_1().border_color(theme.border)
+            .child(self.resize_handle(super::panel::Edge::Sidebar, cx))
             .child(brand)
             .when(drop_to_pin, |d| d.child(self.pin_drop_zone(cx)))
             .child(threads)
@@ -641,7 +642,7 @@ pub fn now() -> u64 {
 }
 
 /// How long ago `then` was, in its largest whole unit; empty when unknown.
-fn age(then: u64, now: u64) -> SharedString {
+pub(super) fn age(then: u64, now: u64) -> SharedString {
     if then == 0 {
         return "".into();
     }

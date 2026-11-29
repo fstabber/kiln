@@ -349,6 +349,28 @@ impl Workspace {
             )
         });
 
+        let chosen = crate::open_in::default(&self.apps, settings.open_in.as_deref()).map(|app| app.bundle);
+        let open_in = (!self.apps.is_empty()).then(|| {
+            setting_row(
+                Some(row_icon(theme, Icon::SquareArrowOutUpRight)),
+                "Open folders in",
+                Some(hint(theme, "The thread details card opens the folder here; its menu lists the others.")),
+                div(),
+            )
+            .child(div().flex().flex_wrap().gap_1p5().pl(px(40.)).children(self.apps.iter().map(|app| {
+                let bundle = app.bundle;
+                settings_button(bundle, theme, chosen == Some(bundle))
+                    .gap_1p5()
+                    .child(crate::workspace::app_icon(app, 16.))
+                    .child(app.name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.settings.open_in = Some(bundle.to_owned());
+                        this.save();
+                        cx.notify();
+                    }))
+            })))
+        });
+
         let fetch = setting_row(
             Some(row_icon(theme, Icon::CloudDownload)),
             "Fetch origin first",
@@ -482,7 +504,7 @@ impl Workspace {
                                 .pb_5()
                                 .map(|d| match modal.page {
                                     Page::General => {
-                                        d.child(settings_card(theme, [appearance, notifications]))
+                                        d.child(settings_card(theme, [appearance, notifications].into_iter().chain(open_in)))
                                     }
                                     Page::Composer => d.child(settings_card(
                                         theme,

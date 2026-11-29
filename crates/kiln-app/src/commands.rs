@@ -23,6 +23,9 @@ actions!(
         PaletteUp,
         PaletteDown,
         PaletteToggleSettled,
+        TogglePanel,
+        NewBrowserTab,
+        ThreadDetails,
     ]
 );
 
@@ -40,6 +43,9 @@ pub(crate) enum Command {
     AddProject,
     OpenSettings,
     GoTo,
+    TogglePanel,
+    NewBrowserTab,
+    ThreadDetails,
 }
 
 /// A command as the palette lists it. `chord` is the shortcut after the
@@ -58,6 +64,9 @@ const ENTRIES: &[Entry] = &[
     Entry { command: Command::FocusComposer, label: "Focus the composer", chord: Some("l") },
     Entry { command: Command::StopTurn, label: "Stop the running turn", chord: None },
     Entry { command: Command::AddProject, label: "Add project", chord: Some("o") },
+    Entry { command: Command::TogglePanel, label: "Show or hide the side panel", chord: Some("b") },
+    Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
+    Entry { command: Command::ThreadDetails, label: "Thread details", chord: Some("i") },
     Entry { command: Command::OpenSettings, label: "Open settings", chord: Some(",") },
     Entry { command: Command::Minimize, label: "Minimize window", chord: Some("m") },
     Entry { command: Command::Quit, label: "Quit Kiln", chord: Some("q") },
@@ -100,6 +109,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("shift-p"), OpenCommandPalette, None),
         KeyBinding::new(key("k"), OpenCommandPalette, None),
         KeyBinding::new(key("m"), Minimize, None),
+        KeyBinding::new(key("b"), TogglePanel, None),
+        KeyBinding::new(key("t"), NewBrowserTab, None),
+        KeyBinding::new(key("i"), ThreadDetails, None),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
@@ -234,6 +246,9 @@ impl Workspace {
             }
             Command::AddProject => self.add_project(cx),
             Command::OpenSettings => self.open_settings(window, cx),
+            Command::TogglePanel => self.toggle_panel(cx),
+            Command::NewBrowserTab => self.new_browser_tab(cx),
+            Command::ThreadDetails => self.toggle_details(cx),
         }
     }
 
@@ -432,6 +447,9 @@ impl Workspace {
         on!(root, FocusComposer, Command::FocusComposer);
         on!(root, StopTurn, Command::StopTurn);
         on!(root, AddProject, Command::AddProject);
+        on!(root, TogglePanel, Command::TogglePanel);
+        on!(root, NewBrowserTab, Command::NewBrowserTab);
+        on!(root, ThreadDetails, Command::ThreadDetails);
         on!(root, crate::settings::OpenSettings, Command::OpenSettings);
         root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
             this.open_palette(window, cx);

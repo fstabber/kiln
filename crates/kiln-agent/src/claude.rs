@@ -23,6 +23,7 @@ const DENIED: &str = "The user denied this action.";
 const BLOCKED: &str = "Kiln's permission policy blocks this action.";
 
 pub struct Turn {
+    pub browser_socket: Option<PathBuf>,
     pub dir: PathBuf,
     pub prompt: String,
     pub attachments: Vec<Attachment>,
@@ -120,9 +121,15 @@ fn command(turn: &Turn) -> Command {
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     let mut allowed = Vec::new();
     if let Ok(executable) = std::env::current_exe() {
-        let config = json!({ "mcpServers": { (visualization::SERVER): {
+        let mut config = json!({ "mcpServers": { (visualization::SERVER): {
             "type": "stdio", "command": executable, "args": [visualization::SERVER_ARG]
         }}});
+        if let Some(socket) = &turn.browser_socket {
+            config["mcpServers"][crate::browser::SERVER] = json!({"type":"stdio", "command":executable,
+                "args":[crate::browser::SERVER_ARG, socket]});
+            // Reading the thread's own private browser needs no prompt; acting follows the mode.
+            allowed.extend(crate::browser::CLAUDE_READ_ONLY_TOOLS);
+        }
         cmd.args(["--mcp-config", &config.to_string()]);
         allowed.push(visualization::CLAUDE_TOOL);
     }
@@ -276,6 +283,7 @@ mod tests {
 
     fn turn(permission_mode: PermissionMode) -> Turn {
         Turn {
+            browser_socket: None,
             dir: ".".into(),
             prompt: "Continue.".into(),
             attachments: vec![],
@@ -286,6 +294,19 @@ mod tests {
             policy: Policy::default(),
             compact: false,
         }
+    }
+
+    #[test]
+    fn browser_tool_is_scoped_to_the_turn_socket() {
+        let mut turn = turn(PermissionMode::Manual);
+        turn.browser_socket = Some("/tmp/thread-browser.sock".into());
+        let cmd = command(&turn);
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        let config: serde_json::Value = serde_json::from_str(&args[args.iter().position(|s| s == "--mcp-config").unwrap() + 1]).unwrap();
+        assert_eq!(config["mcpServers"]["kiln_browser"]["args"], json!([crate::browser::SERVER_ARG, "/tmp/thread-browser.sock"]));
+        let allowed = &args[args.iter().position(|s| s == "--allowedTools").unwrap() + 1..];
+        assert!(allowed.iter().any(|s| s == "mcp__kiln_browser__browser_snapshot"));
+        assert!(!allowed.iter().any(|s| s == "mcp__kiln_browser__browser_act"));
     }
 
     #[test]
@@ -478,6 +499,7 @@ mod live {
 
     fn turn(dir: &Path, prompt: &str, resume: Option<String>) -> Turn {
         Turn {
+            browser_socket: None,
             dir: dir.to_path_buf(),
             prompt: prompt.into(),
             attachments: vec![],

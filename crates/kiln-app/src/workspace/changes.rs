@@ -1,13 +1,12 @@
 use super::*;
-use gpui::{AnyElement, Div, ElementId, Hsla};
+use gpui::{AnyElement, Hsla};
 use kiln_agent::changes::FileChange;
 
 pub(super) struct Changes {
     pub root: Option<PathBuf>,
     files: Vec<FileChange>,
+    /// The file whose diff `lines` shows.
     selected: usize,
-    tabs: Vec<String>,
-    overview: bool,
     rows: Vec<Vec<DiffLine>>,
     counts: Vec<(usize, usize)>,
     error: Option<String>,
@@ -22,8 +21,6 @@ impl Changes {
             root: None,
             files: vec![],
             selected: 0,
-            tabs: vec![],
-            overview: true,
             rows: vec![],
             counts: vec![],
             error: None,
@@ -34,6 +31,17 @@ impl Changes {
     }
 }
 
+impl Changes {
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Lines added and removed across the working tree.
+    pub fn totals(&self) -> (usize, usize) {
+        self.counts.iter().fold((0, 0), |(a, r), (fa, fr)| (a + fa, r + fr))
+    }
+}
+
 impl Workspace {
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let root = self.selected.and_then(|id| self.checkout_dir(id));
@@ -41,8 +49,6 @@ impl Workspace {
             self.changes.files.clear();
             self.changes.rows.clear();
             self.changes.counts.clear();
-            self.changes.tabs.clear();
-            self.changes.overview = true;
             self.changes.selected = 0;
             self.changes.lines.reset(0);
         }
@@ -77,20 +83,12 @@ impl Workspace {
                                 })
                             })
                             .collect();
-                        state
-                            .tabs
-                            .retain(|path| files.iter().any(|f| &f.path == path));
-                        if selected.as_ref().is_some_and(|p| !state.tabs.contains(p)) {
-                            state.overview = true;
-                        }
                         state.files = files;
                     }
                     Err(error) => {
                         state.files.clear();
                         state.rows.clear();
                         state.counts.clear();
-                        state.tabs.clear();
-                        state.overview = true;
                         state.error = Some(error.to_string());
                     }
                 }
@@ -98,24 +96,45 @@ impl Workspace {
                 state
                     .lines
                     .reset(state.rows.get(state.selected).map_or(0, Vec::len));
+                // Diffs of files that are no longer changed close.
+                if let (Some(id), true) = (this.selected, this.changes.error.is_none()) {
+                    let files = &this.changes.files;
+                    if let Some(panel) = this.panels.get_mut(&id) {
+                        panel.retain(|tab| match tab {
+                            Tab::Diff(path) => files.iter().any(|f| &f.path == path),
+                            _ => true,
+                        });
+                    }
+                }
+                this.sync_diff();
                 cx.notify();
             });
         });
     }
 
     fn open_diff(&mut self, index: usize, cx: &mut Context<Self>) {
-        let state = &mut self.changes;
-        let path = state.files[index].path.clone();
-        if !state.tabs.contains(&path) {
-            state.tabs.push(path);
-        }
-        state.selected = index;
-        state.overview = false;
-        state.lines.reset(state.rows[index].len());
-        cx.notify();
+        let (Some(id), Some(file)) = (self.selected, self.changes.files.get(index)) else { return };
+        let path = file.path.clone();
+        self.open_tab(id, Tab::Diff(path), cx);
     }
 
-    pub(super) fn changes_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Point the diff list at the active diff tab's file.
+    pub(super) fn sync_diff(&mut self) {
+        let Some(Tab::Diff(path)) = self.selected.and_then(|id| self.panels.get(&id)).and_then(Panel::active_tab) else {
+            return;
+        };
+        let state = &mut self.changes;
+        if let Some(index) = state.files.iter().position(|f| &f.path == path) {
+            let len = state.rows[index].len();
+            if index != state.selected || state.lines.item_count() != len {
+                state.selected = index;
+                state.lines.reset(len);
+            }
+        }
+    }
+
+    /// The changes overview, or with `diff` the diff of that file.
+    pub(super) fn changes_panel(&self, diff_path: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement {
         use assets::Icon;
         let theme = self.theme;
         let state = &self.changes;
@@ -193,113 +212,24 @@ impl Workspace {
                     d.child(div().text_color(theme.danger).child(format!("−{removed}")))
                 })
         };
-        let tab = |id: ElementId, active: bool| {
-            div()
-                .id(id)
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap_1p5()
-                .h(px(26.))
-                .px_2()
-                .rounded_md()
-                .text_xs()
-                .cursor_pointer()
-                .text_color(if active { theme.text } else { theme.muted })
-                .when(active, |d| d.bg(theme.selected))
-                .when(!active, |d| d.hover(|d| d.bg(theme.hover)))
-        };
         let total = state
             .counts
             .iter()
             .fold((0, 0), |(a, r), (fa, fr)| (a + fa, r + fr));
-        let tabs = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(TOOLBAR))
+        let refresh = div()
+            .id("refresh-changes")
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                tab("changes-tab".into(), state.overview)
-                    .child(assets::icon(Icon::GitCompareArrows, 13.))
-                    .child("Changes")
-                    .when(!state.files.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_color(theme.muted)
-                                .child(state.files.len().to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.changes.overview = true;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("open-diff-tabs")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .children(state.tabs.iter().enumerate().map(|(tab_index, path)| {
-                        let index = state
-                            .files
-                            .iter()
-                            .position(|f| &f.path == path)
-                            .unwrap_or(0);
-                        let active = !state.overview && index == state.selected;
-                        let path = std::path::Path::new(path);
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        tab(("diff-tab", tab_index).into(), active)
-                            .pr_1()
-                            .child(assets::icon(file_reference::file_icon(path).0, 13.))
-                            .child(name)
-                            .child(
-                                div()
-                                    .id(("close-diff-tab", tab_index))
-                                    .rounded_sm()
-                                    .p(px(2.))
-                                    .text_color(theme.muted)
-                                    .hover(|d| d.bg(theme.hover).text_color(theme.text))
-                                    .child(assets::icon(Icon::X, 11.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.changes.tabs.remove(tab_index);
-                                        if active {
-                                            this.changes.overview = true;
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(index, cx)))
-                    })),
-            )
-            .child(
-                div()
-                    .id("refresh-changes")
-                    .flex_shrink_0()
-                    .p_1p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_color(theme.muted)
-                    .hover(|d| d.bg(theme.hover).text_color(theme.text))
-                    .child(assets::icon(Icon::RefreshCw, 13.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_changes(cx);
-                        cx.notify();
-                    })),
-            );
-        let header = |left: AnyElement, right: Div| {
+            .p_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_color(theme.muted)
+            .hover(|d| d.bg(theme.hover).text_color(theme.text))
+            .child(assets::icon(Icon::RefreshCw, 12.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_changes(cx);
+                cx.notify();
+            }));
+        let header = |left: AnyElement, right: AnyElement| {
             div()
                 .flex()
                 .items_center()
@@ -318,14 +248,15 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .w(px(480.))
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex_shrink_0()
-            .h_full()
+
             .bg(theme.window)
-            .border_l_1()
+
             .border_color(theme.border)
-            .child(tabs)
-            .when(state.overview && !state.files.is_empty(), |d| {
+            .when(diff_path.is_none() && !state.files.is_empty(), |d| {
                 d.child(header(
                     div()
                         .child(if state.loading {
@@ -334,7 +265,8 @@ impl Workspace {
                             "Working tree"
                         })
                         .into_any_element(),
-                    counts(total, 11.),
+                    div().flex().items_center().gap_2().child(counts(total, 11.)).child(refresh)
+                        .into_any_element(),
                 ))
                 .child(
                     div()
@@ -394,7 +326,7 @@ impl Workspace {
                         })),
                 )
             })
-            .when(!state.overview, |d| {
+            .when(diff_path.is_some() && !state.files.is_empty(), |d| {
                 let path = state
                     .files
                     .get(state.selected)
@@ -408,7 +340,8 @@ impl Workspace {
                             .copied()
                             .unwrap_or_default(),
                         11.,
-                    ),
+                    )
+                    .into_any_element(),
                 ))
                 .child(
                     div()

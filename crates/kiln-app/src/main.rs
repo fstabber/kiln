@@ -1,9 +1,11 @@
 mod assets;
+mod browser;
 mod commands;
 mod file_reference;
 mod media;
 mod persist;
 mod notifications;
+mod open_in;
 mod settings;
 mod spelling;
 mod text_input;
@@ -19,6 +21,14 @@ use gpui::{
 };
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(kiln_agent::browser::SERVER_ARG)) {
+        if let Some(path) = std::env::args_os().nth(2) {
+            if let Err(error) = kiln_agent::browser::serve(std::path::Path::new(&path), std::io::stdin().lock(), std::io::stdout().lock()) {
+                eprintln!("kiln: browser tool: {error}");
+            }
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(kiln_agent::visualization::SERVER_ARG))
     {
