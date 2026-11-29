@@ -59,6 +59,7 @@ impl Workspace {
     }
 
     fn remove_listed_worktree(&mut self, repo: PathBuf, path: PathBuf, cx: &mut Context<Self>) {
+        if self.worktree_user(&path).is_some() { return; }
         let Some(modal) = &mut self.settings_modal else { return };
         if !modal.worktrees.removing.insert(path.clone()) {
             return;
@@ -70,29 +71,36 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let removed = remove.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(modal) = &mut this.settings_modal else { return };
-                let state = &mut modal.worktrees;
-                state.removing.remove(&path);
-                match removed {
-                    Ok(()) => {
-                        if let Some(found) = &mut state.found {
-                            found.retain(|f| f.tree.path != path);
+                if removed.is_ok() {
+                    for thread in this.store.projects.iter_mut().flat_map(|p| &mut p.threads) {
+                        if matches!(&thread.checkout, Checkout::Worktree { path: at, .. } if at == &path) {
+                            thread.move_to(Checkout::Project);
                         }
                     }
-                    Err(e) => {
-                        state.errors.insert(path, e.to_string());
+                }
+                if let Some(modal) = &mut this.settings_modal {
+                    let state = &mut modal.worktrees;
+                    state.removing.remove(&path);
+                    match removed {
+                        Ok(()) => {
+                            if let Some(found) = &mut state.found {
+                                found.retain(|f| f.tree.path != path);
+                            }
+                        }
+                        Err(e) => { state.errors.insert(path, e.to_string()); }
                     }
                 }
-                cx.notify();
+                this.save();
+                this.refresh(cx);
             });
         })
         .detach();
     }
 
-    /// The thread whose turns run in the worktree at `path`, if any.
+    /// An active thread that still needs this worktree, if any.
     fn worktree_user(&self, path: &Path) -> Option<&str> {
         self.store.projects.iter().flat_map(|p| &p.threads).find_map(|t| match &t.checkout {
-            Checkout::Worktree { path: p, .. } if p == path => Some(t.title.as_str()),
+            Checkout::Worktree { path: p, .. } if p == path && protects_worktree(t) => Some(t.title.as_str()),
             _ => None,
         })
     }
@@ -162,5 +170,27 @@ impl Workspace {
                     }))
             })
             .collect()
+    }
+}
+
+fn protects_worktree(thread: &kiln_core::Thread) -> bool {
+    !thread.settled || thread.status == kiln_core::Status::Running
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::{Agent, Status, Store};
+
+    #[test]
+    fn settled_threads_release_worktrees_but_running_threads_protect_them() {
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        let thread = store.thread_mut(id).unwrap();
+        assert!(protects_worktree(thread));
+        thread.settle();
+        assert!(!protects_worktree(thread));
+        thread.status = Status::Running;
+        assert!(protects_worktree(thread));
     }
 }

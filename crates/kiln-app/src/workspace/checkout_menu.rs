@@ -4,9 +4,30 @@
 use crate::assets::{self, Icon};
 use crate::workspace::{Menu, Workspace};
 use gpui::{anchored, deferred, div, prelude::*, px, Anchor, Context, Div, Window};
+use kiln_agent::worktree;
 use kiln_core::{Checkout, Fetch, Project, Status, Thread};
 
 impl Workspace {
+    fn open_checkout_menu(&mut self, cx: &mut Context<Self>) {
+        self.toggle_menu(Menu::Checkout, cx);
+        self.checkout_choices.clear();
+        if self.menu != Some(Menu::Checkout) { return; }
+        let Some(id) = self.selected else { return };
+        let Some(project) = self.store.project_of(id) else { return };
+        let repo = project.dir.clone();
+        let root = self.worktree_root(&project.name);
+        let load = cx.background_executor().spawn(async move { worktree::list(&repo, &root) });
+        cx.spawn(async move |this, cx| {
+            let choices = load.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if this.selected == Some(id) && this.menu == Some(Menu::Checkout) {
+                    this.checkout_choices = choices;
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
     /// The branch the thread runs on; `None` for a project outside Git.
     pub(crate) fn checkout_picker(
         &self,
@@ -31,7 +52,7 @@ impl Workspace {
             .when(open, |d| d.bg(theme.selected).text_color(theme.text))
             .when(available, |d| d.cursor_pointer()
                 .hover(|h| h.bg(theme.hover).text_color(theme.text))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Checkout, cx))))
+                .on_click(cx.listener(|this, _, _, cx| this.open_checkout_menu(cx))))
             .child(assets::icon(icon, 11.))
             .child(div().min_w_0().truncate()
                 .child(branch.unwrap_or_else(|| "Worktree missing".into())))
@@ -49,6 +70,38 @@ impl Workspace {
                         this.return_to_project(id, cx);
                     })),
             );
+        for (i, tree) in self.checkout_choices.iter().enumerate() {
+            if !tree.path.is_dir() { continue; }
+            let path = tree.path.clone();
+            let branch = tree.branch.clone().unwrap_or_else(|| "detached".into());
+            let checkout = project.threads.iter().find_map(|thread| match &thread.checkout {
+                Checkout::Worktree { path: at, .. } if at == &path => Some(thread.checkout.clone()),
+                _ => None,
+            }).unwrap_or_else(|| Checkout::Worktree {
+                path: path.clone(), branch: branch.clone(), base: branch.clone(),
+            });
+            let active = thread.checkout.dir(&project.dir) == path;
+            menu = menu.child(
+                self.menu_item(format!("checkout-existing-{i}"), None, branch, Some("existing worktree"), active)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        if let Some(thread) = this.store.thread_mut(id) {
+                            if thread.status != Status::Running && thread.checkout != checkout {
+                                let has_history = !thread.messages.is_empty();
+                                thread.move_to(checkout.clone());
+                                if has_history {
+                                    thread.messages.push(kiln_core::Message::notice(format!(
+                                        "Moved to the existing worktree at {}.", path.display()
+                                    )));
+                                }
+                                thread.touch(super::sidebar::now());
+                            }
+                        }
+                        this.save();
+                        this.refresh(cx);
+                    })),
+            );
+        }
         // Fetching reaches the network, so it happens only as the settings say.
         let new_worktree = |key: &'static str, label: &'static str, hint, fetch: bool| {
             self.menu_item(key, None, label, Some(hint), false)

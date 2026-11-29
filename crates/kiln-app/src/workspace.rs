@@ -119,6 +119,7 @@ pub struct Workspace {
     pub(crate) thread_list: ListState,
     /// Checked-out branch of each project folder that is in a repository.
     pub(crate) branches: HashMap<PathBuf, String>,
+    checkout_choices: Vec<worktree::Listed>,
     /// Icon of each project folder that ships one.
     pub(crate) icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// The icon lookup in progress; starting another cancels it.
@@ -279,6 +280,7 @@ impl Workspace {
             rows: Vec::new(),
             thread_list: ListState::new(0, ListAlignment::Top, px(200.)),
             branches: HashMap::new(),
+            checkout_choices: vec![],
             icons: HashMap::new(),
             icon_load: Task::ready(()),
             transcript: ListState::new(0, ListAlignment::Bottom, px(400.)),
