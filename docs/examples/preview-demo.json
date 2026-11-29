@@ -1,0 +1,7 @@
+[
+  {"action":"type", "text":"Show a focused native preview", "frames":8, "duration_ms":800},
+  {"action":"submit", "duration_ms":500},
+  {"action":"reply", "text":"One hidden window renders each frame. GIF and MP4 share the same script.", "frames":8, "duration_ms":800},
+  {"action":"theme", "theme":"light", "duration_ms":700},
+  {"action":"hold", "duration_ms":700}
+]

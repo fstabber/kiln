@@ -1,0 +1,97 @@
+# Native UI previews
+
+Build the development capture feature once, then reuse the binary:
+
+```sh
+cargo build -p kiln-app --features preview
+./target/debug/kiln preview --scene conversation --theme dark --size 1280x800 --output /tmp/kiln-preview.png
+```
+
+Use `cargo run -p kiln-app --features preview -- preview --output /tmp/kiln-preview.png`
+after editing UI code to rebuild incrementally. If `CARGO_TARGET_DIR` is set, the
+binary lives there instead of `target`. The command prints capture time.
+
+Scenes are `conversation` (sample messages) and `empty`; themes are `dark` and
+`light`. The default is a dark conversation at 1280x800. Sizes are logical pixels;
+the PNG uses the display scale. Use `preview --help` for options. The output parent
+directory must exist.
+
+The command renders the production Workspace with native assets into a hidden
+window and reads pixels directly from the GPU. It never activates or presents a
+window, and does not use screen recording. On macOS it requires a desktop session
+and Metal; this is offscreen capture, not a promise of display-server-free rendering
+on every platform. Unsupported renderers return an error.
+
+Fixtures are constructed in memory. Capture skips persisted settings and state,
+logging setup, agent startup, browser services, project refresh, app discovery,
+and spelling initialization. It renders without arbitrary settling delays. To preview another UI state, extend the fixtures in
+`crates/kiln-app/src/preview.rs` using domain objects rather than real user state.
+
+For an inline conversation preview, write into the thread's scratch directory and
+embed the absolute output path with Markdown image syntax.
+
+## Focused views and crops
+
+`--view workspace|thread|composer|sidebar` renders a production view at the
+requested window size. For example:
+
+```sh
+./target/debug/kiln preview --view composer --size 960x240 --output /tmp/composer.png
+./target/debug/kiln preview --view thread --crop 100,60,800,500 --size 960x640 --output /tmp/detail.png
+```
+
+`--crop X,Y,WIDTH,HEIGHT` selects a region in logical pixels, relative to the chosen
+view. Crops must fit within the window. PNGs retain native display resolution;
+GIFs and videos use logical resolution for smaller files. MP4 dimensions are padded
+to even numbers when needed. Composer previews require the conversation scene.
+The sidebar retains its production width; use a crop for a tight image.
+
+## Scripts, GIFs and videos
+
+Choose the format through the output extension: `.png`, `.gif`, or `.mp4`.
+GIF export is built in and loops forever. MP4 export requires local `ffmpeg` on
+PATH with the `libx264` encoder, and produces silent H.264 video suitable for inline
+playback. No screen recording or additional visible windows are used.
+
+```sh
+./target/debug/kiln preview --view thread --size 960x640 --script docs/examples/preview-demo.json --output /tmp/demo.gif
+./target/debug/kiln preview --view thread --size 960x640 --script docs/examples/preview-demo.json --output /tmp/demo.mp4
+```
+
+A script is a JSON array. Each step has an `action`, an optional `duration_ms`
+(default 500), and optional `frames` (default 1). Actions are:
+
+| Action | Fields | Effect |
+| --- | --- | --- |
+| `type` | `text` | Replace composer text; multiple frames reveal characters progressively. |
+| `submit` | — | Move composer text to a sample user message and clear the input. |
+| `reply` | `text` | Add a sample agent message; multiple frames reveal it progressively. |
+| `theme` | `theme`: `dark` or `light` | Change the palette. |
+| `view` | `view`: one of the view names above | Change the focused view. |
+| `panel` | `open`: boolean | Show or hide the changes panel in workspace view. |
+| `scroll` | `pixels`: number | Scroll the transcript by logical pixels. |
+| `hold` | — | Keep the current frame for its duration. |
+
+```json
+[
+  {"action":"type", "text":"Hello Kiln", "frames":5, "duration_ms":500},
+  {"action":"submit"},
+  {"action":"reply", "text":"Ready for review.", "frames":5, "duration_ms":500}
+]
+```
+
+Animations begin with a 500 ms frame of the scene, then show each step for its
+specified duration. Duration must be a positive multiple of `frames * 50` ms.
+Only `type` and `reply` allow multiple frames. Scripts are limited to 240 frames,
+120 frames per step, and 60 seconds including the initial frame. MP4 runs at 20 fps;
+holds reuse pixels rather than redrawing the UI. PNG scripts apply every step and
+capture only the final state, which is useful for quick inspection.
+
+These are fixture state sequences, not arbitrary mouse/keyboard automation or
+recordings of elapsed native animation time. Submit never starts an agent.
+Only the listed actions are available, and scripts cannot run shell commands or
+open browsers. Views and replies use the actual production renderers.
+
+One hidden window and its render caches are reused for the entire script. Start
+with a small view, moderate size, and few frames; capture time grows with the
+number of changed frames. Playback durations are encoded without sleeping.

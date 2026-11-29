@@ -21,6 +21,12 @@ Kiln is a privacy-first control plane for coding agents, written in Rust with GP
 - `cargo build` / `cargo run -p kiln-app`: build and launch. macOS needs Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 - `cargo clippy --all-targets` and `cargo test`: run before committing.
 
+## Native UI previews
+
+Use the feature-gated offscreen preview command for PNGs, scripted GIFs and MP4s.
+See [docs/previews.md](docs/previews.md) for scenes, focused views, crops and script actions.
+Write previews into the thread scratch directory and show them inline.
+
 ## Process hygiene
 
 - Never kill processes by name or pattern. Kill only a PID you captured when you spawned it.

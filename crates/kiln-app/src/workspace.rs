@@ -1,3 +1,5 @@
+#[cfg(feature = "preview")]
+mod preview;
 mod changes;
 mod details;
 pub(crate) use details::app_icon;
@@ -99,6 +101,8 @@ struct FileIndex {
 }
 
 pub struct Workspace {
+    #[cfg(feature = "preview")]
+    preview_view: crate::preview::View,
     changes: changes::Changes,
     /// Each thread's right panel; a thread without one shows the default.
     panels: HashMap<u64, Panel>,
@@ -211,21 +215,6 @@ pub(crate) enum Menu {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
-        // Branches may have been switched while the window was in the background.
-        cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.refresh(cx);
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(REFRESH).await;
-            if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                break;
-            }
-        })
-        .detach();
         let path = persist::state_path();
         let data_dir = path.parent().map(PathBuf::from).unwrap_or_default();
         let (store, state_path) = match persist::load(&path) {
@@ -240,6 +229,39 @@ impl Workspace {
                 (Store::default(), None)
             }
         };
+        Self::from_store(store, state_path, data_dir, false, window, cx)
+    }
+
+    #[cfg(feature = "preview")]
+    pub(crate) fn preview(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::from_store(store, None, PathBuf::new(), true, window, cx)
+    }
+
+    fn from_store(
+        store: Store,
+        state_path: Option<PathBuf>,
+        data_dir: PathBuf,
+        isolated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if !isolated {
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+            // Branches may have been switched while the window was in the background.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.refresh(cx);
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(REFRESH).await;
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            })
+            .detach();
+        }
         crate::logs::set_enabled(store.settings.debug_logs());
         let selected = store.workspace.selected.filter(|id| store.thread(*id).is_some()).or_else(|| store.startup_thread_id());
         let panels = panel::restore(&store);
@@ -287,6 +309,8 @@ impl Workspace {
         })
         .detach();
         let mut this = Self {
+            #[cfg(feature = "preview")]
+            preview_view: crate::preview::View::Workspace,
             store,
             state_path,
             data_dir,
@@ -342,28 +366,32 @@ impl Workspace {
             reply_images: HashMap::new(),
             prefix_save: Task::ready(()),
         };
-        let detect = cx.background_executor().spawn(async { crate::open_in::detect() });
-        cx.spawn(async move |this, cx| {
-            let apps = Arc::new(detect.await);
-            let _ = this.update(cx, |this, cx| {
-                this.apps = apps;
-                cx.notify();
-            });
-        })
-        .detach();
-        let events = crate::browser::events();
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                if this.update(cx, |this, cx| this.apply_browser_event(event, cx)).is_err() {
-                    break;
+        if !isolated {
+            let detect = cx.background_executor().spawn(async { crate::open_in::detect() });
+            cx.spawn(async move |this, cx| {
+                let apps = Arc::new(detect.await);
+                let _ = this.update(cx, |this, cx| {
+                    this.apps = apps;
+                    cx.notify();
+                });
+            })
+            .detach();
+            let events = crate::browser::events();
+            cx.spawn(async move |this, cx| {
+                while let Ok(event) = events.recv().await {
+                    if this.update(cx, |this, cx| this.apply_browser_event(event, cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
-        this.restore_spelling(cx);
+            })
+            .detach();
+            this.restore_spelling(cx);
+        }
         this.show_draft(cx);
         this.sync_rows();
-        this.refresh(cx);
+        if !isolated {
+            this.refresh(cx);
+        }
         this
     }
 
@@ -1841,6 +1869,10 @@ impl Render for Workspace {
             self.refresh_changes(cx);
         }
         self.sync_transcript();
+        #[cfg(feature = "preview")]
+        if let Some(content) = self.preview_content(window, cx) {
+            return content;
+        }
         let control_held = window.modifiers().control;
         // No root background: the macOS sidebar lets the blur through.
         let root = div().relative().flex().size_full().font_family(self.theme.font).text_color(self.theme.text)
@@ -1863,5 +1895,6 @@ impl Render for Workspace {
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))
             .children(self.render_file_drop(cx))
+            .into_any_element()
     }
 }

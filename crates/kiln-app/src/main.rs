@@ -1,3 +1,5 @@
+#[cfg(feature = "preview")]
+mod preview;
 mod assets;
 mod browser;
 mod commands;
@@ -22,6 +24,11 @@ use gpui::{
 };
 
 fn main() {
+    #[cfg(feature = "preview")]
+    if std::env::args().nth(1).as_deref() == Some("preview") {
+        preview::run();
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(kiln_agent::browser::SERVER_ARG)) {
         if let Some(path) = std::env::args_os().nth(2) {
             if let Err(error) = kiln_agent::browser::serve(std::path::Path::new(&path), std::io::stdin().lock(), std::io::stdout().lock()) {

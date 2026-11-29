@@ -1,0 +1,517 @@
+//! Isolated native UI capture for development.
+use gpui::{point, px, size, AppContext, Bounds, WindowBounds, WindowOptions};
+use kiln_core::{Agent, Appearance, Message, Store};
+use serde::Deserialize;
+use std::{path::PathBuf, time::Instant};
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum View {
+    #[default]
+    Workspace,
+    Thread,
+    Composer,
+    Sidebar,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    Type { text: String },
+    Submit,
+    Reply { text: String },
+    Theme { theme: Appearance },
+    View { view: View },
+    Panel { open: bool },
+    Scroll { pixels: f32 },
+    Hold,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    #[serde(flatten)]
+    action: Action,
+    #[serde(default = "duration")]
+    duration_ms: u32,
+    #[serde(default = "one")]
+    frames: u32,
+}
+fn duration() -> u32 {
+    500
+}
+fn one() -> u32 {
+    1
+}
+
+impl Step {
+    fn validate(&self) -> Result<(), String> {
+        if self.frames == 0
+            || self.frames > 120
+            || self.duration_ms == 0
+            || !self.duration_ms.is_multiple_of(self.frames * 50)
+        {
+            return Err(
+                "step duration must be a positive multiple of frames * 50 ms (1–120 frames)".into(),
+            );
+        }
+        if self.frames > 1 && !matches!(self.action, Action::Type { .. } | Action::Reply { .. }) {
+            return Err("only type and reply steps support multiple frames".into());
+        }
+        Ok(())
+    }
+}
+
+struct Options {
+    scene: String,
+    appearance: Appearance,
+    width: u32,
+    height: u32,
+    output: PathBuf,
+    view: View,
+    crop: Option<[u32; 4]>,
+    steps: Vec<Step>,
+}
+
+impl Options {
+    fn parse(args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self {
+            scene: "conversation".into(),
+            appearance: Appearance::Dark,
+            width: 1280,
+            height: 800,
+            output: "preview.png".into(),
+            view: View::Workspace,
+            crop: None,
+            steps: vec![],
+        };
+        let mut args = args;
+        while let Some(flag) = args.next() {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("missing value for {flag}"))?;
+            match flag.as_str() {
+                "--scene" if matches!(value.as_str(), "empty" | "conversation") => {
+                    options.scene = value
+                }
+                "--theme" => {
+                    options.appearance = match value.as_str() {
+                        "dark" => Appearance::Dark,
+                        "light" => Appearance::Light,
+                        _ => return Err("theme must be dark or light".into()),
+                    }
+                }
+                "--size" => {
+                    let (w, h) = value.split_once('x').ok_or("size must be WIDTHxHEIGHT")?;
+                    options.width = w.parse().map_err(|_| "invalid width")?;
+                    options.height = h.parse().map_err(|_| "invalid height")?;
+                    if !(320..=4096).contains(&options.width)
+                        || !(240..=4096).contains(&options.height)
+                    {
+                        return Err("size must be between 320x240 and 4096x4096".into());
+                    }
+                }
+                "--view" => {
+                    options.view = serde_json::from_value(serde_json::Value::String(value))
+                        .map_err(|e| e.to_string())?
+                }
+                "--crop" => {
+                    let values: Vec<u32> = value
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| "crop must be X,Y,WIDTH,HEIGHT")?;
+                    options.crop = Some(
+                        values
+                            .try_into()
+                            .map_err(|_| "crop must have four values")?,
+                    );
+                }
+                "--script" => {
+                    let bytes = std::fs::read(value).map_err(|e| e.to_string())?;
+                    options.steps = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                }
+                "--output" => options.output = value.into(),
+                _ => return Err(format!("unknown option or scene: {flag} {value}")),
+            }
+        }
+        if !matches!(
+            options.output.extension().and_then(|s| s.to_str()),
+            Some("png" | "gif" | "mp4")
+        ) {
+            return Err("output extension must be png, gif or mp4".into());
+        }
+        if let Some([x, y, w, h]) = options.crop {
+            if w == 0
+                || h == 0
+                || x.saturating_add(w) > options.width
+                || y.saturating_add(h) > options.height
+            {
+                return Err("crop must fit within the logical window size".into());
+            }
+        }
+        let mut frames = 1u64;
+        let mut duration = 500u64;
+        for step in &options.steps {
+            step.validate()?;
+            frames += step.frames as u64;
+            duration += step.duration_ms as u64;
+        }
+        if frames > 240 || duration > 60_000 {
+            return Err("script limit is 240 frames and 60 seconds".into());
+        }
+        if options.scene == "empty" && matches!(options.view, View::Composer) {
+            return Err("composer view needs conversation scene".into());
+        }
+        Ok(options)
+    }
+
+    fn store(&self) -> Store {
+        let mut store = Store::default();
+        store.settings.appearance = self.appearance;
+        if self.scene == "conversation" {
+            let id = store.add_projectless_thread(Agent::Codex, 0);
+            store.workspace.panels.insert(
+                id,
+                kiln_core::store::SavedPanel {
+                    open: false,
+                    tabs: vec![],
+                    active: None,
+                },
+            );
+            let thread = store.thread_mut(id).unwrap();
+            thread.title = "Native UI previews".into();
+            thread.messages = vec![Message::user("Add a fast native preview workflow."),
+                Message::agent("The preview renders the actual Kiln interface offscreen.\n\n- Isolated sample data\n- Native fonts and icons\n- Direct PNG capture\n\n```sh\nkiln preview --output preview.png\n```\n\nReady for review.")];
+        }
+        store
+    }
+}
+
+pub(crate) fn run() {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    if args.iter().any(|arg| arg == "--help") {
+        println!("kiln preview [--scene conversation|empty] [--theme dark|light] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
+        return;
+    }
+    let options = Options::parse(args.into_iter()).unwrap_or_else(|error| {
+        eprintln!("kiln preview: {error}");
+        std::process::exit(2)
+    });
+    let started = Instant::now();
+    gpui_platform::application()
+        .with_assets(crate::assets::Assets)
+        .run(move |cx| {
+            let result = (|| -> Result<(), String> {
+                crate::assets::load_icon_font(cx).map_err(|e| e.to_string())?;
+                let store = options.store();
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                                origin: point(px(-10000.), px(-10000.)),
+                                size: size(px(options.width as f32), px(options.height as f32)),
+                            })),
+                            show: false,
+                            focus: false,
+                            titlebar: None,
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            cx.new(|cx| crate::workspace::Workspace::preview(store, window, cx))
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                window
+                    .update(cx, |workspace, _, cx| {
+                        workspace.preview_step(&Action::View { view: options.view }, 1., true, cx)
+                    })
+                    .map_err(|e| e.to_string())??;
+                let animated = options.output.extension().is_some_and(|s| s != "png");
+                let mut output = if animated {
+                    Some(Output::new(&options.output)?)
+                } else {
+                    None
+                };
+                if let Some(output) = &mut output {
+                    output.frame(capture(cx, window.into(), &options)?, 500)?;
+                }
+                for step in &options.steps {
+                    for frame in 1..=step.frames {
+                        window
+                            .update(cx, |workspace, _, cx| {
+                                workspace.preview_step(
+                                    &step.action,
+                                    frame as f32 / step.frames as f32,
+                                    frame == 1,
+                                    cx,
+                                )
+                            })
+                            .map_err(|e| e.to_string())??;
+                        if let Some(output) = &mut output {
+                            output.frame(
+                                capture(cx, window.into(), &options)?,
+                                step.duration_ms / step.frames,
+                            )?;
+                        }
+                    }
+                }
+                if let Some(output) = output {
+                    output.finish()?;
+                } else {
+                    capture(cx, window.into(), &options)?
+                        .save_with_format(&options.output, image::ImageFormat::Png)
+                        .map_err(|e| e.to_string())?;
+                }
+                eprintln!(
+                    "Preview: {} ({:.0} ms)",
+                    options.output.display(),
+                    started.elapsed().as_secs_f64() * 1000.
+                );
+                Ok(())
+            })();
+            if let Err(error) = result {
+                eprintln!("kiln preview: {error}");
+                std::process::exit(1);
+            }
+            cx.quit();
+        });
+}
+
+fn capture(
+    cx: &mut gpui::App,
+    window: gpui::AnyWindowHandle,
+    options: &Options,
+) -> Result<image::RgbaImage, String> {
+    cx.update_window(window, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        let mut image = window.render_to_image().map_err(|e| e.to_string())?;
+        let scale = image.width() as f64 / options.width as f64;
+        if let Some([x, y, w, h]) = options.crop {
+            image = image::imageops::crop_imm(
+                &image,
+                (x as f64 * scale).round() as u32,
+                (y as f64 * scale).round() as u32,
+                (w as f64 * scale).round() as u32,
+                (h as f64 * scale).round() as u32,
+            )
+            .to_image();
+        }
+        // Animation uses logical resolution to keep encoding and file sizes small.
+        if options.output.extension().is_some_and(|s| s != "png") {
+            let [_, _, w, h] = options
+                .crop
+                .unwrap_or([0, 0, options.width, options.height]);
+            image = image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle);
+        }
+        Ok(image)
+    })
+    .map_err(|e| e.to_string())?
+}
+
+enum Output {
+    Gif(image::codecs::gif::GifEncoder<std::fs::File>),
+    Video {
+        path: PathBuf,
+        child: Option<std::process::Child>,
+    },
+}
+impl Output {
+    fn new(path: &std::path::Path) -> Result<Self, String> {
+        if path.extension().is_some_and(|s| s == "gif") {
+            let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(
+                std::fs::File::create(path).map_err(|e| e.to_string())?,
+                30,
+            );
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .map_err(|e| e.to_string())?;
+            Ok(Self::Gif(encoder))
+        } else {
+            Ok(Self::Video {
+                path: path.into(),
+                child: None,
+            })
+        }
+    }
+    fn frame(&mut self, image: image::RgbaImage, duration_ms: u32) -> Result<(), String> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        match self {
+            Self::Gif(encoder) => encoder
+                .encode_frame(image::Frame::from_parts(
+                    image,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(duration_ms, 1),
+                ))
+                .map_err(|e| e.to_string()),
+            Self::Video { path, child } => {
+                if child.is_none() {
+                    *child = Some(
+                        Command::new("ffmpeg")
+                            .args([
+                                "-hide_banner",
+                                "-loglevel",
+                                "error",
+                                "-y",
+                                "-f",
+                                "rawvideo",
+                                "-pixel_format",
+                                "rgba",
+                                "-video_size",
+                                &format!("{}x{}", image.width(), image.height()),
+                                "-framerate",
+                                "20",
+                                "-i",
+                                "pipe:0",
+                                "-an",
+                                "-vf",
+                                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                                "-c:v",
+                                "libx264",
+                                "-preset",
+                                "fast",
+                                "-crf",
+                                "23",
+                                "-pix_fmt",
+                                "yuv420p",
+                                "-movflags",
+                                "+faststart",
+                            ])
+                            .arg(path)
+                            .stdin(Stdio::piped())
+                            .spawn()
+                            .map_err(|e| {
+                                format!("video export needs local ffmpeg with libx264: {e}")
+                            })?,
+                    );
+                }
+                let stdin = child
+                    .as_mut()
+                    .unwrap()
+                    .stdin
+                    .as_mut()
+                    .ok_or("video encoder input closed")?;
+                for _ in 0..duration_ms / 50 {
+                    stdin.write_all(image.as_raw()).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn finish(mut self) -> Result<(), String> {
+        if let Self::Video {
+            child: Some(child), ..
+        } = &mut self
+        {
+            drop(child.stdin.take());
+            let status = child.wait().map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("ffmpeg failed: {status}"));
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Self::Video {
+            child: Some(child), ..
+        } = self
+        {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_capture_requests_before_starting_the_app() {
+        for args in [
+            vec!["--size", "0x800"],
+            vec!["--size", "4097x800"],
+            vec!["--theme", "system"],
+            vec!["--scene", "unknown"],
+            vec!["--output"],
+        ] {
+            assert!(Options::parse(args.into_iter().map(String::from)).is_err());
+        }
+    }
+
+    #[test]
+    fn fixtures_have_no_project_paths_or_persisted_state() {
+        for scene in ["conversation", "empty"] {
+            let options = Options::parse(["--scene", scene].into_iter().map(String::from)).unwrap();
+            let store = options.store();
+            assert!(store.projects.is_empty());
+            assert!(store.checkout_dirs().is_empty());
+            assert_eq!(
+                store.thread_ids(false).len(),
+                usize::from(scene == "conversation")
+            );
+        }
+    }
+    #[test]
+    fn validates_scripts_and_crop_bounds() {
+        let steps: Vec<Step> =
+            serde_json::from_str(include_str!("../../../docs/examples/preview-demo.json")).unwrap();
+        assert_eq!(steps.len(), 5);
+        for step in steps {
+            step.validate().unwrap();
+        }
+        for json in [
+            r#"{"action":"hold","frames":2}"#,
+            r#"{"action":"type","text":"hi","frames":0}"#,
+            r#"{"action":"hold","duration_ms":51}"#,
+        ] {
+            assert!(serde_json::from_str::<Step>(json)
+                .unwrap()
+                .validate()
+                .is_err());
+        }
+        for args in [
+            vec!["--crop", "1280,0,1,1"],
+            vec!["--crop", "0,0,0,1"],
+            vec!["--output", "demo.mov"],
+            vec!["--view", "unknown"],
+        ] {
+            assert!(Options::parse(args.into_iter().map(String::from)).is_err());
+        }
+    }
+
+    #[test]
+    fn gif_export_preserves_frame_count_and_timing() {
+        use image::AnimationDecoder;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.gif");
+        let mut output = Output::new(&path).unwrap();
+        output
+            .frame(
+                image::RgbaImage::from_pixel(8, 6, image::Rgba([255, 0, 0, 255])),
+                100,
+            )
+            .unwrap();
+        output
+            .frame(
+                image::RgbaImage::from_pixel(8, 6, image::Rgba([0, 255, 0, 255])),
+                500,
+            )
+            .unwrap();
+        output.finish().unwrap();
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(
+            std::fs::File::open(path).unwrap(),
+        ))
+        .unwrap();
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].buffer().dimensions(), (8, 6));
+        assert_eq!(frames[0].delay().numer_denom_ms(), (100, 1));
+        assert_eq!(frames[1].delay().numer_denom_ms(), (500, 1));
+    }
+}

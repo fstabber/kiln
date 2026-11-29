@@ -8,6 +8,9 @@ license.workspace = true
 name = "kiln"
 path = "src/main.rs"
 
+[features]
+preview = ["gpui_platform/test-support"]
+
 [dependencies]
 async-channel = "2"
 base64 = "0.23"
