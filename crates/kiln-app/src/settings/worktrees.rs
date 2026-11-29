@@ -1,0 +1,166 @@
+//! List the worktrees Kiln made in the Settings dialog, so unused ones can go.
+
+use super::{hint, row_icon, setting_row, settings_button};
+use crate::{
+    assets::{icon, Icon},
+    theme::MONO,
+    workspace::Workspace,
+};
+use gpui::{div, prelude::*, px, Context, Div};
+use kiln_agent::worktree::{self, Listed};
+use kiln_core::Checkout;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub(crate) struct WorktreesState {
+    /// `None` until the projects have been looked through.
+    found: Option<Vec<Found>>,
+    removing: HashSet<PathBuf>,
+    errors: HashMap<PathBuf, String>,
+}
+
+struct Found {
+    project: String,
+    repo: PathBuf,
+    tree: Listed,
+}
+
+impl Workspace {
+    /// Look through every project for the worktrees Kiln made.
+    pub(crate) fn load_worktrees(&mut self, cx: &mut Context<Self>) {
+        let projects: Vec<_> = self
+            .store
+            .projects
+            .iter()
+            .map(|p| (p.name.clone(), p.dir.clone(), self.worktree_root(&p.name)))
+            .collect();
+        let list = cx.background_executor().spawn(async move {
+            let mut found = vec![];
+            for (project, repo, root) in projects {
+                // A project that is not a repository has no worktrees.
+                for tree in worktree::list(&repo, &root).unwrap_or_default() {
+                    found.push(Found { project: project.clone(), repo: repo.clone(), tree });
+                }
+            }
+            found
+        });
+        cx.spawn(async move |this, cx| {
+            let found = list.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(modal) = &mut this.settings_modal else { return };
+                modal.worktrees.found = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_listed_worktree(&mut self, repo: PathBuf, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.settings_modal else { return };
+        if !modal.worktrees.removing.insert(path.clone()) {
+            return;
+        }
+        modal.worktrees.errors.remove(&path);
+        cx.notify();
+        let at = path.clone();
+        let remove = cx.background_executor().spawn(async move { worktree::remove(&repo, &at) });
+        cx.spawn(async move |this, cx| {
+            let removed = remove.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(modal) = &mut this.settings_modal else { return };
+                let state = &mut modal.worktrees;
+                state.removing.remove(&path);
+                match removed {
+                    Ok(()) => {
+                        if let Some(found) = &mut state.found {
+                            found.retain(|f| f.tree.path != path);
+                        }
+                    }
+                    Err(e) => {
+                        state.errors.insert(path, e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The thread whose turns run in the worktree at `path`, if any.
+    fn worktree_user(&self, path: &Path) -> Option<&str> {
+        self.store.projects.iter().flat_map(|p| &p.threads).find_map(|t| match &t.checkout {
+            Checkout::Worktree { path: p, .. } if p == path => Some(t.title.as_str()),
+            _ => None,
+        })
+    }
+
+    /// One row per worktree Kiln made, with a Remove button on those no thread uses.
+    pub(crate) fn worktree_settings(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let theme = self.theme;
+        let Some(modal) = &self.settings_modal else { return vec![] };
+        let state = &modal.worktrees;
+        let Some(found) = &state.found else {
+            return vec![setting_row(None, hint(theme, "Looking for worktrees…"), None, div())];
+        };
+        if found.is_empty() {
+            return vec![setting_row(None, hint(theme, "Kiln has made no worktrees."), None, div())];
+        }
+        found
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let path = &f.tree.path;
+                let user = self.worktree_user(path);
+                let mut about = match user {
+                    Some(title) => format!("{} · used by “{title}”", f.project),
+                    None => format!("{} · no thread uses it", f.project),
+                };
+                match f.tree.changed {
+                    Some(0) => {}
+                    Some(1) => about.push_str(" · 1 changed file"),
+                    Some(n) => about.push_str(&format!(" · {n} changed files")),
+                    None if !path.exists() => about.push_str(" · folder is gone"),
+                    None => {}
+                }
+                let name = f.tree.branch.clone().unwrap_or_else(|| "detached".into());
+                let label = div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(div().font_family(MONO).truncate().child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .font_family(MONO)
+                            .text_color(theme.muted)
+                            .child(path.display().to_string()),
+                    );
+                let control = if user.is_some() {
+                    div().text_xs().text_color(theme.muted).child("In use")
+                } else if state.removing.contains(path) {
+                    div().text_xs().text_color(theme.muted).child("Removing…")
+                } else {
+                    let (repo, path) = (f.repo.clone(), path.clone());
+                    div().child(
+                        settings_button(("remove-worktree", i), theme, false)
+                            .gap_1p5()
+                            .child(icon(Icon::Trash2, 14.))
+                            .child("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_listed_worktree(repo.clone(), path.clone(), cx)
+                            })),
+                    )
+                };
+                setting_row(Some(row_icon(theme, Icon::GitFork)), label, Some(hint(theme, about)), control)
+                    .children(state.errors.get(path).map(|e| {
+                        div().pl(px(40.)).text_xs().text_color(theme.warn).child(e.clone())
+                    }))
+            })
+            .collect()
+    }
+}

@@ -1,8 +1,10 @@
 //! The workspace's settings dialog.
 
 pub(crate) mod spelling;
+mod worktrees;
 
 use crate::theme::Theme;
+use crate::tooltip::tip;
 use crate::workspace::{permission_label, Workspace};
 use crate::{
     assets::{icon, Icon},
@@ -10,7 +12,7 @@ use crate::{
 };
 use gpui::{
     actions, div, prelude::*, px, relative, rgba, transparent_black, AnyElement, App, Context, Div,
-    FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, PathPromptOptions, SharedString,
+    ElementId, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, PathPromptOptions, SharedString,
     Window,
 };
 use kiln_core::{
@@ -29,6 +31,28 @@ enum PrefixKind {
     Custom,
 }
 
+/// The tabs of the settings dialog.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    General,
+    Composer,
+    Agents,
+    Projects,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Agents, Page::Projects];
+
+    fn name(self) -> &'static str {
+        match self {
+            Page::General => "General",
+            Page::Composer => "Composer",
+            Page::Agents => "Agents",
+            Page::Projects => "Projects",
+        }
+    }
+}
+
 actions!(kiln, [OpenSettings]);
 
 pub fn bind_keys(cx: &mut App) {
@@ -43,6 +67,8 @@ pub fn bind_keys(cx: &mut App) {
 pub(crate) struct SettingsModal {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
+    page: Page,
+    worktrees: worktrees::WorktreesState,
 }
 
 impl Workspace {
@@ -64,7 +90,10 @@ impl Workspace {
         self.settings_modal = Some(SettingsModal {
             focus,
             previous_focus,
+            page: Page::General,
+            worktrees: Default::default(),
         });
+        self.load_worktrees(cx);
         cx.notify();
     }
 
@@ -140,7 +169,7 @@ impl Workspace {
             ),
         );
         let notifications = setting_row(
-            None,
+            Some(row_icon(theme, Icon::Bell)),
             "System notifications",
             Some(hint(theme, "When an agent finishes, fails, or needs approval.")),
             self.segmented(
@@ -392,6 +421,8 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .w(px(580.))
+                        // Fixed, so switching tabs does not resize the dialog.
+                        .h(px(600.))
                         .max_w(relative(1.))
                         .max_h(relative(1.))
                         .rounded(px(14.))
@@ -416,13 +447,28 @@ impl Workspace {
                                         .child("Settings"),
                                 )
                                 .child(
-                                    settings_button("close-settings", theme, false)
-                                        .child("Done")
+                                    div()
+                                        .id("close-settings")
+                                        .tab_index(0)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(transparent_black())
+                                        .text_color(theme.muted)
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(theme.hover).text_color(theme.text))
+                                        .focus_visible(|d| d.border_color(theme.accent))
+                                        .tooltip(tip("Close (Esc)", theme))
+                                        .child(icon(Icon::X, 16.))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_settings(window, cx);
                                         })),
                                 ),
                         )
+                        .child(self.settings_tabs(modal.page, cx))
                         .child(
                             div()
                                 .id("settings-content")
@@ -434,20 +480,67 @@ impl Workspace {
                                 .px_5()
                                 .pt_4()
                                 .pb_5()
-                                .child(settings_section(
-                                    theme,
-                                    "General",
-                                    [appearance, notifications, follow_up, context_meter, self.spelling_settings(cx)],
-                                ))
-                                .child(settings_section(theme, "New threads", [permissions, web]))
-                                .child(settings_section(
-                                    theme,
-                                    "Projects and worktrees",
-                                    [projects, prefix, fetch],
-                                )),
+                                .map(|d| match modal.page {
+                                    Page::General => {
+                                        d.child(settings_card(theme, [appearance, notifications]))
+                                    }
+                                    Page::Composer => d.child(settings_card(
+                                        theme,
+                                        [follow_up, context_meter, self.spelling_settings(cx)],
+                                    )),
+                                    Page::Agents => d.child(settings_section(
+                                        theme,
+                                        "New threads",
+                                        [permissions, web],
+                                    )),
+                                    Page::Projects => d
+                                        .child(settings_card(theme, [projects, prefix, fetch]))
+                                        .child(settings_section(
+                                            theme,
+                                            "Worktrees",
+                                            self.worktree_settings(cx),
+                                        )),
+                                }),
                         ),
                 ),
         )
+    }
+
+    /// The row of tabs under the dialog's title.
+    fn settings_tabs(&self, current: Page, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_shrink_0()
+            .gap_1()
+            .px_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .children(Page::ALL.into_iter().map(|page| {
+                let on = page == current;
+                div()
+                    .id(page.name())
+                    .tab_index(0)
+                    .px_2p5()
+                    .py_2()
+                    .border_b_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(on, |d| d.border_color(theme.accent).text_color(theme.text))
+                    .when(!on, |d| {
+                        d.border_color(transparent_black())
+                            .text_color(theme.muted)
+                            .hover(|d| d.text_color(theme.text))
+                    })
+                    .focus_visible(|d| d.underline())
+                    .child(page.name())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(modal) = &mut this.settings_modal {
+                            modal.page = page;
+                            cx.notify();
+                        }
+                    }))
+            }))
     }
 
     /// A segmented control that writes the chosen value to the settings.
@@ -523,17 +616,23 @@ pub(crate) fn settings_section(
                 .text_color(theme.muted)
                 .child(title.to_uppercase()),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.fill)
-                .children(rows.into_iter().enumerate().map(|(i, row)| {
-                    row.when(i > 0, |d| d.border_t_1().border_color(theme.border))
-                })),
+        .child(settings_card(theme, rows))
+}
+
+/// Setting rows on one card, divided by lines.
+fn settings_card(theme: Theme, rows: impl IntoIterator<Item = Div>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.fill)
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(i, row)| row.when(i > 0, |d| d.border_t_1().border_color(theme.border))),
         )
 }
 
@@ -600,7 +699,7 @@ pub(crate) fn hint(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
 }
 
 pub(crate) fn settings_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     theme: Theme,
     selected: bool,
 ) -> gpui::Stateful<Div> {

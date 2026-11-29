@@ -380,6 +380,11 @@ impl Workspace {
         self.data_dir.join("dictionaries")
     }
 
+    /// Where Kiln makes the worktrees of the project named `project`.
+    pub(crate) fn worktree_root(&self, project: &str) -> PathBuf {
+        worktree::root(&self.data_dir, project)
+    }
+
     /// Bring the rows up to date with the shown thread, telling the list only
     /// about those that changed so it keeps its place.
     pub(crate) fn add_project(&mut self, cx: &mut Context<Self>) {
@@ -1120,7 +1125,7 @@ impl Workspace {
             fetch,
         };
         let repo = project.dir.clone();
-        let root = worktree::root(&self.data_dir, &project.name);
+        let root = self.worktree_root(&project.name);
         // Nothing else may start in the thread while its checkout is made.
         self.store.projects[p].threads[t].status = Status::Running;
         cx.notify();

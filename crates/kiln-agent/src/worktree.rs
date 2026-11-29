@@ -275,6 +275,44 @@ pub fn remove(repo: &Path, path: &Path) -> io::Result<()> {
     run(git(repo).args(["worktree", "remove"]).arg(path)).map(drop)
 }
 
+/// A worktree Kiln made, as Git records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub path: PathBuf,
+    /// `None` when its HEAD is detached.
+    pub branch: Option<String>,
+    /// How many files hold uncommitted or untracked work; `None` when the
+    /// folder is gone or Git cannot read it.
+    pub changed: Option<usize>,
+}
+
+/// The worktrees of the repository at `repo` that live under `root`, the
+/// folder Kiln makes them in. Others the user made are left out.
+pub fn list(repo: &Path, root: &Path) -> io::Result<Vec<Listed>> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let out = run(git(repo).args(["worktree", "list", "--porcelain"]))?;
+    let mut trees = vec![];
+    for record in out.split("\n\n") {
+        let mut path = None;
+        let mut branch = None;
+        for line in record.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(p));
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            }
+        }
+        let Some(path) = path else { continue };
+        let path = path.canonicalize().unwrap_or(path);
+        if !path.starts_with(&root) || path == root {
+            continue;
+        }
+        let changed = path.is_dir().then(|| changed_files(&path).ok()).flatten();
+        trees.push(Listed { path, branch, changed });
+    }
+    Ok(trees)
+}
+
 /// Where Kiln keeps the worktrees of the project named `project`.
 pub fn root(data_dir: &Path, project: &str) -> PathBuf {
     let name: String = project
@@ -388,8 +426,16 @@ mod tests {
         let kept = run(git(&repo).args(["show-ref", "--verify", "refs/heads/kiln/fix-it"]));
         assert!(kept.is_ok(), "the branch stays");
 
+        // Only worktrees under the root are Kiln's; a gone one is still listed.
+        let elsewhere = repo.parent().unwrap().join("mine");
+        run(git(&repo).args(["worktree", "add", "-q", "-b", "mine"]).arg(&elsewhere)).unwrap();
+        fs::write(b.join("d.txt"), "d").unwrap();
+        let listed = list(&repo, &root).unwrap();
+        assert_eq!(listed, vec![Listed { path: b.to_path_buf(), branch: Some("kiln/fix-it-2".into()), changed: Some(1) }]);
         fs::remove_dir_all(b).unwrap();
+        assert_eq!(list(&repo, &root).unwrap()[0].changed, None);
         remove(&repo, b).unwrap();
+        assert!(list(&repo, &root).unwrap().is_empty());
         let _ = fs::remove_dir_all(repo.parent().unwrap());
     }
 
