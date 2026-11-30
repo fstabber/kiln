@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.3](https://github.com/szpolny/kiln/compare/v0.0.2...v0.0.3) (2026-11-30)
+
+
+### Fixes
+
+* **app:** restore the window on its saved monitor on Windows and set a minimum size ([c6f3cf7](https://github.com/szpolny/kiln/commit/c6f3cf714b2879219482fb78fa9c3f1070032f6d))
+
 ## [0.0.2](https://github.com/szpolny/kiln/compare/v0.0.1...v0.0.2) (2026-11-30)
 
 
