@@ -13,6 +13,7 @@ mod project_icon;
 mod project_menu;
 mod questions;
 pub(crate) mod sidebar;
+mod window_controls;
 
 use self::sidebar::{now, Row};
 use crate::commands::Palette;
@@ -1818,9 +1819,14 @@ impl Workspace {
                 .child(if active { "✓" } else { "" }))
     }
 
-    /// The custom title bar uses desktop zoom rather than macOS fullscreen.
+    /// Drags the window. On Windows the system handles a double click; elsewhere
+    /// the custom title bar uses desktop zoom rather than macOS fullscreen.
     pub(super) fn titlebar() -> gpui::Div {
-        div().on_mouse_down(MouseButton::Left, |event, window, _| {
+        let bar = div().window_control_area(gpui::WindowControlArea::Drag);
+        if cfg!(target_os = "windows") {
+            return bar;
+        }
+        bar.on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 {
                 window.zoom_window();
             }
@@ -1831,6 +1837,7 @@ impl Workspace {
         let theme = self.theme;
         let project = self.store.project_of(thread.id);
         Self::titlebar().flex().flex_shrink_0().items_center().gap_3().px_5().h(px(TOOLBAR))
+            .when(!self.panel_open(thread.id), |d| d.pr(px(20. + window_controls::INSET)))
             .border_b_1().border_color(theme.border)
             .child(
                 div().flex().flex_col().flex_1().min_w_0()
@@ -1969,6 +1976,7 @@ impl Render for Workspace {
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))
             .children(self.render_file_drop(cx))
+            .children(self.window_controls(window))
             .into_any_element()
     }
 }

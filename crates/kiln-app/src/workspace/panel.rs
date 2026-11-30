@@ -109,7 +109,7 @@ impl Workspace {
     }
 
     /// Whether `id`'s panel shows, by default with the changes overview.
-    fn panel_open(&self, id: u64) -> bool {
+    pub(super) fn panel_open(&self, id: u64) -> bool {
         self.panel(id).is_none_or(|panel| panel.open)
     }
 
@@ -395,7 +395,7 @@ impl Workspace {
                             .with_priority(2),
                     ))
             });
-        Self::titlebar().flex().items_center().gap_1().pl_2().pr_1().h(px(TOOLBAR)).flex_shrink_0()
+        Self::titlebar().flex().items_center().gap_1().pl_2().pr(px(4. + super::window_controls::INSET)).h(px(TOOLBAR)).flex_shrink_0()
             .border_b_1().border_color(theme.border)
             .track_focus(&self.panel_focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.opener_key(ev, cx)))
