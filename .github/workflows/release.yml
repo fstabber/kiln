@@ -187,11 +187,12 @@ jobs:
           VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           gh release upload "$TAG" dist/* --clobber
-          # The pre-alpha notice and downloads, then release-please's changelog.
+          # The pre-alpha notice and downloads, then release-please's changelog
+          # without its version heading, which the title already gives.
           {
             cat packaging/release-notes.md
             printf '\n## Changes\n\n'
-            gh release view "$TAG" --json body --jq .body | sed '/^## \[/d'
+            gh release view "$TAG" --json body --jq .body | sed '/^## /d'
           } > notes.md
           gh release edit "$TAG" --title "Kiln $VERSION (pre-alpha)" --notes-file notes.md \
             --prerelease --draft=false
