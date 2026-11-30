@@ -50,4 +50,5 @@ cat > "$appdir/AppRun" <<'APPRUN'
 exec "$(dirname "$(readlink -f "$0")")/usr/bin/kiln" "$@"
 APPRUN
 chmod +x "$appdir/AppRun"
-ARCH=$arch appimagetool --no-appstream "$appdir" "$out/Kiln-$version-linux-$arch.AppImage"
+# Runners may lack FUSE, so appimagetool unpacks itself instead of mounting.
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$arch appimagetool --no-appstream "$appdir" "$out/Kiln-$version-linux-$arch.AppImage"

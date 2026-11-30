@@ -11,6 +11,7 @@ license: Apache-2.0
 contents:
   - src: ${STAGE}/kiln
     dst: /usr/bin/kiln
+    expand: true
     file_info: { mode: 0755 }
   - src: packaging/linux/kiln.desktop
     dst: /usr/share/applications/kiln.desktop
