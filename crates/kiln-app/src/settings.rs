@@ -1,5 +1,6 @@
 //! The workspace's settings dialog.
 
+pub(crate) mod providers;
 pub(crate) mod spelling;
 mod updates;
 pub(crate) mod usage;
@@ -39,18 +40,20 @@ enum Page {
     General,
     Composer,
     Agents,
+    Providers,
     Projects,
     Usage,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Agents, Page::Projects];
+    const ALL: [Page; 5] = [Page::General, Page::Composer, Page::Agents, Page::Providers, Page::Projects];
 
     fn name(self) -> &'static str {
         match self {
             Page::General => "General",
             Page::Composer => "Composer",
             Page::Agents => "Agents",
+            Page::Providers => "Providers",
             Page::Projects => "Projects",
             Page::Usage => "Usage",
         }
@@ -78,6 +81,11 @@ pub(crate) struct SettingsModal {
 impl Workspace {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(Page::General, window, cx);
+    }
+
+    /// Open settings on the page that shows which providers are installed.
+    pub(crate) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Page::Providers, window, cx);
     }
 
     /// Open the standalone usage dialog.
@@ -114,8 +122,10 @@ impl Workspace {
 
     /// Bring the current page's data up to date.
     fn show_settings_page(&mut self, cx: &mut Context<Self>) {
-        if self.settings_modal.as_ref().is_some_and(|modal| modal.page == Page::Usage) {
-            self.refresh_usage_if_stale(cx);
+        match self.settings_modal.as_ref().map(|modal| modal.page) {
+            Some(Page::Usage) => self.refresh_usage_if_stale(cx),
+            Some(Page::Providers) => self.detect_providers(cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -586,6 +596,11 @@ impl Workspace {
                                         theme,
                                         "New threads",
                                         [permissions, web],
+                                    )),
+                                    Page::Providers => d.child(settings_section(
+                                        theme,
+                                        "Agent tools",
+                                        self.provider_settings(cx),
                                     )),
                                     Page::Projects => d
                                         .child(settings_card(theme, [projects, prefix, fetch]))

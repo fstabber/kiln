@@ -1,0 +1,277 @@
+//! The Providers page: whether each agent's tool is installed, and how to install it.
+
+use super::{hint, row_tile, setting_row, settings_button};
+use crate::{
+    assets::{icon, Icon},
+    theme::MONO,
+    workspace::{agent_icon, Workspace},
+};
+use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, FontWeight, SharedString, Task};
+use kiln_agent::providers::Installed;
+use kiln_core::Agent;
+
+/// One way to install a provider's tool.
+struct Step {
+    /// Where the command runs, such as "Terminal" or "PowerShell".
+    shell: &'static str,
+    command: &'static str,
+}
+
+#[derive(Default)]
+pub(crate) struct ProvidersState {
+    /// Each provider's tool, in `Agent::ALL` order; `None` until its first check ends.
+    found: [Option<Option<Installed>>; Agent::ALL.len()],
+    checking: Vec<Task<()>>,
+    pending: usize,
+    /// The command last copied, shown as copied until another is.
+    copied: Option<&'static str>,
+}
+
+impl Workspace {
+    /// Look for every provider's tool again, unless a check is under way.
+    pub(crate) fn detect_providers(&mut self, cx: &mut Context<Self>) {
+        if self.providers.pending > 0 {
+            return;
+        }
+        self.providers.pending = Agent::ALL.len();
+        self.providers.checking = Agent::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, agent)| {
+                cx.spawn(async move |this, cx| {
+                    let found = blocking::unblock(move || kiln_agent::providers::detect(agent)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let providers = &mut this.providers;
+                        providers.found[i] = Some(found);
+                        providers.pending -= 1;
+                        cx.notify();
+                    });
+                })
+            })
+            .collect();
+        cx.notify();
+    }
+
+    /// The last check found no tool for `agent`. False while it is unknown.
+    pub(crate) fn provider_missing(&self, agent: Agent) -> bool {
+        matches!(self.providers.found[index(agent)], Some(None))
+    }
+
+    /// The provider a new thread starts with: the last one chosen, unless it is
+    /// missing and another is installed.
+    pub(crate) fn new_thread_agent(&self) -> Agent {
+        let last = self.store.last_agent();
+        if !self.provider_missing(last) {
+            return last;
+        }
+        Agent::ALL.into_iter().find(|agent| !self.provider_missing(*agent)).unwrap_or(last)
+    }
+
+    #[cfg(feature = "preview")]
+    pub(crate) fn preview_providers(&mut self, cx: &mut Context<Self>) {
+        self.providers.found = [
+            Some(Some(Installed {
+                path: if cfg!(windows) {
+                    r"C:\Users\you\.local\bin\claude.exe".into()
+                } else {
+                    "/Users/you/.local/bin/claude".into()
+                },
+                version: Some("2.1.0 (Claude Code)".into()),
+            })),
+            Some(None),
+        ];
+        self.settings_modal = Some(super::SettingsModal {
+            focus: cx.focus_handle(),
+            previous_focus: None,
+            page: super::Page::Providers,
+            worktrees: Default::default(),
+        });
+    }
+
+    pub(super) fn provider_settings(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let theme = self.theme;
+        let checking = self.providers.pending > 0;
+        let mut rows: Vec<Div> = Agent::ALL
+            .into_iter()
+            .zip(&self.providers.found)
+            .map(|(agent, found)| self.provider_row(agent, found.as_ref(), cx))
+            .collect();
+        rows.push(setting_row(
+            None,
+            "Installed something?",
+            Some(hint(
+                theme,
+                "Check again. If a tool is still not found, restart Kiln so it sees the new PATH.",
+            )),
+            settings_button("check-providers", theme, false)
+                .gap_1p5()
+                .when(checking, |d| d.opacity(0.5))
+                .child(icon(Icon::RefreshCw, 13.))
+                .child(if checking { "Checking…" } else { "Check again" })
+                .on_click(cx.listener(|this, _, _, cx| this.detect_providers(cx))),
+        ));
+        rows
+    }
+
+    fn provider_row(&self, agent: Agent, found: Option<&Option<Installed>>, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let (status, color, about) = match found {
+            None => ("Checking…", theme.muted, hint(theme, "Looking for it on PATH.")),
+            Some(Some(installed)) => (
+                "Installed",
+                theme.ok,
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .children(installed.version.clone())
+                    .child(div().font_family(MONO).child(installed.path.display().to_string()))
+                    .into_any_element(),
+            ),
+            Some(None) => (
+                "Not installed",
+                theme.warn,
+                hint(
+                    theme,
+                    format!(
+                        "No {} command on PATH, where threads start it. Install it with one of these:",
+                        kiln_agent::providers::program(agent)
+                    ),
+                ),
+            ),
+        };
+        let lead = row_tile(theme).child(agent_icon(agent, 15., theme.text));
+        let badge = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(div().size(px(6.)).rounded_full().bg(color))
+            .child(status);
+        setting_row(Some(lead), agent.name(), Some(about), badge).when(matches!(found, Some(None)), |d| {
+            d.child(self.install_steps(agent, cx))
+        })
+    }
+
+    /// The commands that install `agent`'s tool on this system, and its guide.
+    fn install_steps(&self, agent: Agent, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let (steps, guide) = install(agent);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .pl(px(40.))
+            .children(steps.iter().map(|step| {
+                let command = step.command;
+                let copied = self.providers.copied == Some(command);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(76.)).flex_shrink_0().text_xs().text_color(theme.muted).child(step.shell))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.window)
+                            .text_xs()
+                            .font_family(MONO)
+                            .child(command),
+                    )
+                    .child(
+                        settings_button(SharedString::from(format!("copy-{command}")), theme, false)
+                            .h(px(26.))
+                            .gap_1()
+                            .text_xs()
+                            .child(icon(if copied { Icon::Check } else { Icon::Copy }, 12.))
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()));
+                                this.providers.copied = Some(command);
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .child(
+                div().flex().child(
+                    div()
+                        .id(SharedString::from(format!("install-guide-{}", agent.label())))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child(format!("{} install guide", agent.name()))
+                        .child(icon(Icon::ExternalLink, 11.))
+                        .on_click(move |_, _, cx| cx.open_url(guide)),
+                ),
+            )
+    }
+}
+
+fn index(agent: Agent) -> usize {
+    Agent::ALL.iter().position(|a| *a == agent).unwrap_or(0)
+}
+
+/// Install commands for `agent` on this system, most direct first, and the
+/// provider's own install guide.
+fn install(agent: Agent) -> (&'static [Step], &'static str) {
+    const NPM_CLAUDE: Step = Step { shell: "npm", command: "npm install -g @anthropic-ai/claude-code" };
+    const NPM_CODEX: Step = Step { shell: "npm", command: "npm install -g @openai/codex" };
+    match agent {
+        Agent::Claude => (
+            if cfg!(windows) {
+                &[Step { shell: "PowerShell", command: "irm https://claude.ai/install.ps1 | iex" }, NPM_CLAUDE]
+            } else if cfg!(target_os = "macos") {
+                &[
+                    Step { shell: "Terminal", command: "curl -fsSL https://claude.ai/install.sh | bash" },
+                    Step { shell: "Homebrew", command: "brew install --cask claude-code" },
+                    NPM_CLAUDE,
+                ]
+            } else {
+                &[Step { shell: "Terminal", command: "curl -fsSL https://claude.ai/install.sh | bash" }, NPM_CLAUDE]
+            },
+            "https://code.claude.com/docs/en/setup",
+        ),
+        Agent::Codex => (
+            if cfg!(target_os = "macos") {
+                &[NPM_CODEX, Step { shell: "Homebrew", command: "brew install --cask codex" }]
+            } else {
+                &[NPM_CODEX]
+            },
+            "https://developers.openai.com/codex/cli",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_provider_has_a_way_to_install() {
+        for agent in Agent::ALL {
+            let (steps, guide) = install(agent);
+            assert!(!steps.is_empty());
+            assert!(guide.starts_with("https://"));
+        }
+    }
+
+    #[test]
+    fn indexes_follow_the_provider_order() {
+        for (i, agent) in Agent::ALL.into_iter().enumerate() {
+            assert_eq!(index(agent), i);
+        }
+    }
+}

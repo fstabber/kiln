@@ -243,6 +243,9 @@ impl Workspace {
     }
 
     fn set_model(&mut self, id: u64, agent: Agent, model: &str, cx: &mut Context<Self>) {
+        if self.provider_missing(agent) {
+            return;
+        }
         if let Some(target) = self.store.choose_model(id, agent, model, now()) {
             self.select(Some(target), cx);
         }
@@ -321,14 +324,30 @@ impl Workspace {
                     }))
             }));
 
+        let missing = self.provider_missing(agent);
+        let not_installed = missing.then(|| {
+            div().flex().flex_col().gap_2().px_2().py_1()
+                .child(div().text_xs().text_color(theme.muted)
+                    .child(format!("{} is not installed, so its models can't be chosen.", agent.name())))
+                .child(div().flex().child(div().id("set-up-provider").flex().items_center().gap_1()
+                    .h(px(28.)).px_2().rounded_md().text_xs().text_color(theme.accent)
+                    .cursor_pointer().hover(|h| h.bg(theme.hover))
+                    .child(assets::icon(assets::Icon::Download, 12.))
+                    .child(format!("Install {}…", agent.name()))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.menu = None;
+                        this.open_providers(window, cx);
+                    }))))
+        });
         let menu = self.menu_surface("model-menu").relative().w(px(288.)).child(header)
-            .when(agent != thread.agent && !thread.can_change_agent(), |d| {
+            .when(!missing && agent != thread.agent && !thread.can_change_agent(), |d| {
                 d.child(div().px_2().pb_1().text_xs().text_color(theme.muted)
                     .child("Selecting a model starts a new thread"))
             })
-            .child(div().relative().child(results)
-                .when(overflows, |d| d.child(self.model_scrollbar())))
-            .when(models.len() > PREVIEW_LEN, |d| {
+            .children(not_installed)
+            .when(!missing, |d| d.child(div().relative().child(results)
+                .when(overflows, |d| d.child(self.model_scrollbar()))))
+            .when(!missing && models.len() > PREVIEW_LEN, |d| {
                 let action_color = theme.accent.blend(theme.text.alpha(0.3));
                 let (label, icon) = if expanded {
                     ("Show fewer models".to_string(), assets::Icon::Minus)
@@ -351,11 +370,19 @@ impl Workspace {
                 d.child(self.menu_surface("model-providers").absolute()
                     .top(px(PROVIDER_CHIP_HEIGHT + 8.)).right_2().w(px(152.)).bg(theme.fill)
                     .children(Agent::ALL.map(|provider| {
+                        let missing = self.provider_missing(provider);
                         let unavailable = thread.status == Status::Running && provider != thread.agent;
-                        self.menu_item(provider.label(), Some(provider), provider.name(), None, provider == agent)
+                        let hint = missing.then_some("Not installed");
+                        self.menu_item(provider.label(), Some(provider), provider.name(), hint, provider == agent)
                             .when(provider == agent, |d| d.bg(theme.selected))
-                            .when(unavailable, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .when(unavailable || missing, |d| d.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if missing {
+                                    // Point to how to install it rather than offering its models.
+                                    this.menu = None;
+                                    this.open_providers(window, cx);
+                                    return;
+                                }
                                 if unavailable {
                                     return;
                                 }

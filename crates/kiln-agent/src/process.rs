@@ -19,8 +19,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        let found = find_on_path(program.as_ref(), std::env::var_os("PATH"), &extensions);
+        let found = find(program.as_ref());
         let mut cmd = Command::new(found.as_deref().map_or(program.as_ref(), Path::as_os_str));
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
@@ -29,23 +28,50 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
-/// Where Windows would find a bare `program`: the first folder on `path`
-/// holding it with one of `extensions`, tried in their order. None for a
-/// name with a folder or an extension, which needs no search.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Where [`command`] finds a bare `program` on `PATH`, or None when it is not
+/// there. On Windows the name is tried with each `PATHEXT` extension.
+pub fn find(program: impl AsRef<OsStr>) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH");
+    #[cfg(windows)]
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    #[cfg(not(windows))]
+    let extensions = String::new();
+    find_on_path(program.as_ref(), path, &extensions)
+}
+
+/// The first folder on `path` holding a bare `program`: with one of
+/// `extensions`, tried in their order, when there are any (Windows), or as an
+/// executable file of that name when there are none. None for a name with a
+/// folder, or with an extension while `extensions` are given.
 fn find_on_path(program: &OsStr, path: Option<OsString>, extensions: &str) -> Option<PathBuf> {
     let name = Path::new(program);
-    if name.components().count() != 1 || name.extension().is_some() {
+    if name.components().count() != 1 {
         return None;
     }
     let extensions: Vec<_> =
         extensions.split(';').filter_map(|ext| ext.strip_prefix('.')).map(str::to_ascii_lowercase).collect();
+    if extensions.is_empty() {
+        return std::env::split_paths(&path?).map(|dir| dir.join(name)).find(|candidate| is_executable(candidate));
+    }
+    if name.extension().is_some() {
+        return None;
+    }
     std::env::split_paths(&path?).find_map(|dir| {
         extensions.iter().find_map(|ext| {
             let candidate = dir.join(name).with_extension(ext);
             candidate.is_file().then_some(candidate)
         })
     })
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 /// How long a process asked to stop may take before it is killed.
@@ -297,6 +323,25 @@ mod tests {
         assert_eq!(find("git"), None);
         assert_eq!(find("claude.exe"), None);
         assert_eq!(find("bin/claude"), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bare_names_without_extensions_must_be_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("kiln-exec-{}", std::process::id()));
+        let (first, second) = (base.join("first"), base.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("claude"), "").unwrap();
+        std::fs::write(second.join("claude"), "").unwrap();
+        std::fs::set_permissions(second.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let find = |name: &str| find_on_path(OsStr::new(name), Some(path.clone()), "");
+        // The first folder's file is not executable, so the second one is found.
+        assert_eq!(find("claude"), Some(second.join("claude")));
+        assert_eq!(find("codex"), None);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

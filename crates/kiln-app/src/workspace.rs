@@ -146,6 +146,8 @@ pub struct Workspace {
     pub(crate) updates: crate::update::Updates,
     pub(crate) spelling: crate::settings::spelling::SpellingState,
     pub(crate) usage: crate::settings::usage::UsageState,
+    /// Which providers' tools are installed, checked in the background at start.
+    pub(crate) providers: crate::settings::providers::ProvidersState,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
@@ -390,6 +392,7 @@ impl Workspace {
             updates: Default::default(),
             spelling: Default::default(),
             usage: Default::default(),
+            providers: Default::default(),
             image_lightbox: None,
             palette: None,
             palette_input,
@@ -454,6 +457,7 @@ impl Workspace {
         this.sync_rows();
         if !isolated {
             this.refresh(cx);
+            this.detect_providers(cx);
         }
         this
     }
@@ -588,9 +592,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Start a thread with the last provider chosen.
+    /// Start a thread with the last provider chosen, or an installed one if it is missing.
     pub(crate) fn new_thread(&mut self, p: Option<usize>, cx: &mut Context<Self>) {
-        let agent = self.store.last_agent();
+        let agent = self.new_thread_agent();
         let thread = match p {
             Some(p) => self.store.add_thread(p, agent, now()),
             None => Some(self.store.add_projectless_thread(agent, now())),

@@ -35,6 +35,8 @@ pub(crate) enum Action {
     /// Open General settings with a sample update: `available`, `downloading`,
     /// `ready` or `failed`. The sidebar shows it too.
     Update { state: String },
+    /// Open the Providers settings with Claude Code installed and Codex missing.
+    Providers,
     /// Have the agent ask sample questions, waiting for answers.
     Question,
     /// Pick an option of the question in front, counting from zero.
