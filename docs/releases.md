@@ -99,12 +99,22 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ## Publishing a release
 
-1. Set `version` in the root `Cargo.toml`, run `cargo build` so `Cargo.lock`
-   follows, and commit.
-2. Tag the commit and push the tag: `git tag v0.0.2 && git push origin v0.0.2`.
+Releases are cut by [release-please](https://github.com/googleapis/release-please)
+from the Conventional Commits on `main`:
 
-The release workflow builds every package, signs the checksums, and publishes a
-pre-release. It needs the `MINISIGN_SECRET_KEY` secret: the contents of the
+1. Each push to `main` opens or updates a `chore: release <version>` pull
+   request. It bumps the version in `Cargo.toml` and `Cargo.lock` and adds the
+   release's `feat`, `fix`, and `perf` commits to `CHANGELOG.md`.
+2. Merge that pull request to release. The workflow tags the version, builds
+   every package, signs the checksums, and publishes the pre-release, which
+   stays a draft until all of its files are uploaded.
+
+While Kiln is below 1.0, `feat` and `fix` both bump the patch version, so
+pre-alpha releases stay `0.0.N`. A breaking change (`feat!:`) bumps to
+`0.1.0`. To choose the next version, add a `Release-As: 0.0.9` footer to a
+commit.
+
+The workflow needs the `MINISIGN_SECRET_KEY` secret: the contents of the
 minisign secret key whose public half is in
 `crates/kiln-app/src/update/release.rs`. macOS builds are signed and notarized
 when `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`,
