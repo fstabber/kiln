@@ -11,7 +11,8 @@ Use `cargo run -p kiln-app --features preview -- preview --output /tmp/kiln-prev
 after editing UI code to rebuild incrementally. If `CARGO_TARGET_DIR` is set, the
 binary lives there instead of `target`. The command prints capture time.
 
-Scenes are `conversation` (sample messages) and `empty`; themes are `dark` and
+Scenes are `conversation` (sample messages), `empty`, and `home` (several
+threads, some settled, with the settled group collapsed); themes are `dark` and
 `light`. The default is a dark conversation at 1280x800. Sizes are logical pixels;
 the PNG uses the display scale. Use `preview --help` for options. The output parent
 directory must exist.
@@ -74,6 +75,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `update` | `state`: `available`, `downloading`, `ready` or `failed` | Open General settings with a sample update, also shown in the sidebar. |
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |
+| `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `hold` | — | Keep the current frame for its duration. |
 
 ```json

@@ -2,6 +2,7 @@
 mod preview;
 mod changes;
 mod details;
+mod home;
 pub(crate) use details::app_icon;
 mod panel;
 use panel::{Panel, Tab};
@@ -308,7 +309,7 @@ impl Workspace {
             .detach();
         }
         crate::logs::set_enabled(store.settings.debug_logs());
-        let selected = store.workspace.selected.filter(|id| store.thread(*id).is_some()).or_else(|| store.startup_thread_id());
+        let selected = store.workspace.selected.filter(|&id| store.can_open(id)).or_else(|| store.startup_thread_id());
         let panels = panel::restore(&store);
         let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
         let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
@@ -598,9 +599,11 @@ impl Workspace {
         }
     }
 
-    /// Show thread `id` with its draft in the composer. The thread left behind
-    /// is discarded if nothing was sent or typed in it.
+    /// Show thread `id` with its draft in the composer, or the home view for a
+    /// thread the sidebar hides. The thread left behind is discarded if
+    /// nothing was sent or typed in it.
     pub(crate) fn select(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        let id = id.filter(|&id| self.store.can_open(id));
         let left = self.selected.filter(|&old| {
             Some(old) != id && !self.attachment_jobs.contains(&old) && self.store.thread(old).is_some_and(Thread::is_untouched)
         });
@@ -675,8 +678,17 @@ impl Workspace {
         } else {
             thread.settled = false;
         }
+        self.leave_hidden_thread(cx);
         self.save();
         cx.notify();
+    }
+
+    /// Go to the home view when the shown thread has left the sidebar, as a
+    /// settled one does while the settled group is collapsed.
+    pub(crate) fn leave_hidden_thread(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some_and(|id| !self.store.can_open(id)) {
+            self.select(None, cx);
+        }
     }
 
     pub(crate) fn delete_thread(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1806,23 +1818,6 @@ impl Workspace {
                 .child(if active { "✓" } else { "" }))
     }
 
-    fn empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        div().relative().flex().flex_col().flex_1().h_full().items_center().justify_center().gap_3()
-            .bg(theme.window)
-            .child(Self::titlebar().absolute().top_0().left_0().w_full().h(px(TOOLBAR)))
-            .child(img(theme.logo).flex_shrink_0().size(px(assets::LOGO_SIZE)))
-            .child(
-                div().id("empty-new-thread").px_4().py_1p5().rounded_lg().text_sm()
-                    .font_weight(FontWeight::MEDIUM).cursor_pointer()
-                    .bg(theme.accent).text_color(theme.on_accent).child("New thread")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_thread(None, cx);
-                        window.focus(&this.input.focus_handle(cx), cx);
-                    })),
-            )
-    }
-
     /// The custom title bar uses desktop zoom rather than macOS fullscreen.
     pub(super) fn titlebar() -> gpui::Div {
         div().on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -1856,7 +1851,7 @@ impl Workspace {
 
     fn thread(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(thread) = self.store.thread(id) else {
-            return self.empty_state(cx).into_any_element();
+            return self.home(cx).into_any_element();
         };
         let this = cx.entity();
         let messages = list(self.transcript.clone(), move |row, window, cx| {
@@ -1967,7 +1962,7 @@ impl Render for Workspace {
             .child(self.sidebar(window, cx))
             .child(match self.selected {
                 Some(id) => self.thread(id, window, cx),
-                None => self.empty_state(cx).into_any_element(),
+                None => self.home(cx).into_any_element(),
             })
             .children(self.selected.and_then(|id| self.inspector(id, window, cx)))
             .children(self.render_settings(cx))

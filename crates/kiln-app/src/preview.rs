@@ -1,6 +1,6 @@
 //! Isolated native UI capture for development.
 use gpui::{point, px, size, AppContext, Bounds, WindowBounds, WindowOptions};
-use kiln_core::{Agent, Appearance, Message, Store};
+use kiln_core::{Agent, Appearance, Message, Status, Store};
 use serde::Deserialize;
 use std::{path::PathBuf, time::Instant};
 
@@ -39,6 +39,8 @@ pub(crate) enum Action {
     Question,
     /// Pick an option of the question in front, counting from zero.
     Pick { choice: usize },
+    /// Settle the shown thread.
+    Settle,
     Hold,
 }
 
@@ -105,7 +107,7 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("missing value for {flag}"))?;
             match flag.as_str() {
-                "--scene" if matches!(value.as_str(), "empty" | "conversation") => {
+                "--scene" if matches!(value.as_str(), "empty" | "conversation" | "home") => {
                     options.scene = value
                 }
                 "--theme" => {
@@ -183,6 +185,29 @@ impl Options {
     fn store(&self) -> Store {
         let mut store = Store::default();
         store.settings.appearance = self.appearance;
+        if self.scene == "home" {
+            store.settled_collapsed = true;
+            for (title, agent, at, status, unread, settled) in [
+                ("Ship the release notes", Agent::Claude, 2, Status::Idle, false, false),
+                ("Native UI previews", Agent::Codex, 50, Status::Running, false, false),
+                ("Fix sidebar drag and drop", Agent::Claude, 40, Status::Idle, true, false),
+                ("Spell check the composer", Agent::Codex, 90, Status::Idle, false, false),
+                ("Tidy the changelog", Agent::Claude, 300, Status::Idle, false, true),
+                ("Old experiment", Agent::Codex, 3000, Status::Idle, false, true),
+            ] {
+                let id = store.add_projectless_thread(agent, crate::workspace::sidebar::now().saturating_sub(at * 60));
+                let thread = store.thread_mut(id).unwrap();
+                thread.title = title.into();
+                thread.messages = vec![Message::user(title)];
+                (thread.status, thread.unread) = (status, unread);
+                if settled {
+                    thread.settle();
+                }
+            }
+            // The script settles the shown thread to go home.
+            let shown = store.thread_ids(false)[0];
+            store.workspace.selected = Some(shown);
+        }
         if self.scene == "conversation" {
             let id = store.add_projectless_thread(Agent::Codex, 0);
             store.workspace.panels.insert(
@@ -205,7 +230,7 @@ impl Options {
 pub(crate) fn run() {
     let args: Vec<_> = std::env::args().skip(2).collect();
     if args.iter().any(|arg| arg == "--help") {
-        println!("kiln preview [--scene conversation|empty] [--theme dark|light] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
+        println!("kiln preview [--scene conversation|empty|home] [--theme dark|light] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
         return;
     }
     let options = Options::parse(args.into_iter()).unwrap_or_else(|error| {

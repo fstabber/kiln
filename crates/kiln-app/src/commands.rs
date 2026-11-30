@@ -75,7 +75,7 @@ const ENTRIES: &[Entry] = &[
 ];
 
 /// The shortcut text shown beside a command.
-fn hint(chord: &str) -> String {
+pub(crate) fn hint(chord: &str) -> String {
     let mac = cfg!(target_os = "macos");
     let mut text = String::from(if mac { "⌘" } else { "Ctrl+" });
     for part in chord.split('-') {
@@ -351,7 +351,8 @@ impl Workspace {
             return choices;
         }
         for settled in [false, true] {
-            if settled && !palette.show_settled {
+            // Collapsed settled threads stay out of reach here too.
+            if settled && (!palette.show_settled || self.store.settled_collapsed) {
                 continue;
             }
             for id in self.store.thread_ids(settled) {
@@ -412,7 +413,7 @@ impl Workspace {
 
     fn toggle_palette_settled(&mut self, cx: &mut Context<Self>) {
         if let Some(palette) = &mut self.palette {
-            if palette.step != PaletteStep::Threads {
+            if palette.step != PaletteStep::Threads || self.store.settled_collapsed {
                 return;
             }
             palette.show_settled = !palette.show_settled;
@@ -563,7 +564,7 @@ impl Workspace {
                                     .on_click(cx.listener(|this, _, _, cx| this.set_palette_step(PaletteStep::Commands, cx))))
                                 .child(match palette.step { PaletteStep::Projects => "New thread · Select project", _ => "Go to · Search threads" })
                         ))
-                        .when(palette.step == PaletteStep::Threads, |d| d.child(
+                        .when(palette.step == PaletteStep::Threads && !self.store.settled_collapsed, |d| d.child(
                             div().id("palette-settled").px_3().py_2().text_sm().cursor_pointer()
                                 .child(if palette.show_settled { "☑ Show settled threads · Ctrl+S" } else { "☐ Show settled threads · Ctrl+S" })
                                 .on_click(cx.listener(|this, _, _, cx| {

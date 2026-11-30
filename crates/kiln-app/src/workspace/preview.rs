@@ -51,6 +51,10 @@ impl Workspace {
                     .ok_or("pick needs a question")?.id.clone();
                 self.pick_answer(id, &request, *choice, cx);
             }
+            Action::Settle => {
+                let id = self.selected.ok_or("settle needs a shown thread")?;
+                self.set_settled(id, true, cx);
+            }
             Action::Hold => {}
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,
@@ -70,7 +74,7 @@ impl Workspace {
             View::Thread => self
                 .selected
                 .map(|id| self.thread(id, window, cx))
-                .unwrap_or_else(|| self.empty_state(cx).into_any_element()),
+                .unwrap_or_else(|| self.home(cx).into_any_element()),
             View::Composer => {
                 let thread = self.selected.and_then(|id| self.store.thread(id))?;
                 div()

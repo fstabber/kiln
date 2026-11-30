@@ -226,6 +226,7 @@ impl Workspace {
 
     pub(crate) fn unpin(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.store.thread(id).is_some_and(|t| t.pin.is_some()) && self.store.unpin(id) {
+            self.leave_hidden_thread(cx);
             self.save();
             cx.notify();
         }
@@ -275,6 +276,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| {
                 let settled_start = this.rows.len();
                 this.store.settled_collapsed = !this.store.settled_collapsed;
+                this.leave_hidden_thread(cx);
                 this.save();
                 if !this.store.settled_collapsed && settled_start < this.rows.len() {
                     this.thread_list.scroll_to(ListOffset {

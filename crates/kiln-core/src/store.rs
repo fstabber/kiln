@@ -74,7 +74,13 @@ pub struct Store {
 impl Store {
     /// Restore the last open thread, falling back if it was removed.
     pub fn startup_thread_id(&self) -> Option<u64> {
-        self.last_opened_thread.filter(|&id| self.thread(id).is_some()).or_else(|| self.first_thread_id())
+        self.last_opened_thread.filter(|&id| self.can_open(id)).or_else(|| self.first_thread_id())
+    }
+
+    /// Whether thread `id` is in the sidebar. An unpinned settled thread is
+    /// hidden, and cannot be opened, while the settled group is collapsed.
+    pub fn can_open(&self, id: u64) -> bool {
+        self.thread(id).is_some_and(|t| !(self.settled_collapsed && t.settled && t.pin.is_none()))
     }
 
     /// Give every thread a unique id (older state files have none).
@@ -426,11 +432,12 @@ impl Store {
     }
 
     /// The thread at the top of the list: pinned ones come first, then
-    /// active ones, then settled ones.
+    /// active ones, then settled ones unless they are collapsed.
     pub fn first_thread_id(&self) -> Option<u64> {
+        let settled = if self.settled_collapsed { Vec::new() } else { self.thread_ids(true) };
         self.pinned_ids().first()
             .or(self.thread_ids(false).first())
-            .or(self.thread_ids(true).first())
+            .or(settled.first())
             .copied()
     }
 
@@ -858,6 +865,13 @@ mod tests {
             assert!(s.thread_mut(id).unwrap().settle());
         }
         assert_eq!(s.first_thread_id(), Some(first));
+
+        // Collapsed settled threads cannot be opened, unless pinned.
+        s.settled_collapsed = true;
+        assert!(!s.can_open(first));
+        assert_eq!(s.first_thread_id(), None);
+        assert!(s.pin(first, None));
+        assert!(s.can_open(first));
     }
 
     #[test]
