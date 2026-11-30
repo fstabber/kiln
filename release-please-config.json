@@ -25,6 +25,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
+      "initial-version": "0.0.1",
       "package-name": "kiln",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
