@@ -785,14 +785,17 @@ impl Workspace {
                     this.add_files(id, files.paths().to_vec(), cx);
                 }))
                 .when(!thread.draft_attachments.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap_1().px_2()
+                    d.child(div().flex().flex_wrap().gap_2().px_2().pt_2()
                         .children(thread.draft_attachments.iter().enumerate().map(|(i, attachment)| {
-                            div().flex().items_center().rounded_md().bg(theme.fill).text_color(theme.text)
-                                .child(media::attachment_button(format!("draft-preview-{i}"), attachment, theme))
-                                .child(div().id(("remove-attachment", i)).p_1()
-                                    .cursor_pointer().hover(|h| h.bg(theme.hover))
+                            div().relative()
+                                .child(media::DraftTile::new(format!("draft-preview-{i}"), attachment, theme))
+                                .child(div().id(("remove-attachment", i)).cursor_pointer()
+                                    .absolute().top(px(-6.)).right(px(-6.)).size(px(20.))
+                                    .flex().items_center().justify_center().rounded_full()
+                                    .bg(theme.card).border_1().border_color(theme.border).text_color(theme.text)
+                                    .hover(|h| h.bg(theme.hover))
                                     .tooltip(tip("Remove attachment", theme))
-                                    .child(assets::icon(assets::Icon::X, 12.))
+                                    .child(assets::icon(assets::Icon::X, 10.))
                                     .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(id, i, cx))))
                         })))
                 })

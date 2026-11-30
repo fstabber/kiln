@@ -15,7 +15,8 @@ use gpui::{
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use kiln_core::{Attachment, AttachmentContent};
 use resvg::{tiny_skia, usvg};
-use std::collections::hash_map::DefaultHasher;
+use std::cell::RefCell;
+use std::collections::{hash_map::DefaultHasher, VecDeque};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read};
@@ -29,6 +30,8 @@ pub const TOTAL_LIMIT: usize = 20 * 1024 * 1024;
 pub const COUNT_LIMIT: usize = 8;
 const PREVIEW_LIMIT: usize = 10 * 1024 * 1024;
 const THUMBNAIL_SIDE: u32 = 64;
+/// Draft tiles are 64 points wide, so they decode at twice that for Retina screens.
+const TILE_SIDE: u32 = 128;
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     let metadata = path.metadata().map_err(|err| err.to_string())?;
@@ -265,6 +268,16 @@ impl Hash for Picture {
 
 pub(crate) struct DecodePicture;
 pub(crate) struct DecodeThumbnail;
+struct DecodeTile;
+
+impl Asset for DecodeTile {
+    type Source = Picture;
+    type Output = Result<Arc<RenderImage>, String>;
+
+    fn load(source: Picture, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        cx.background_executor().spawn(async move { decode_picture(source, Some(TILE_SIDE)) })
+    }
+}
 
 impl Asset for DecodeThumbnail {
     type Source = Picture;
@@ -500,12 +513,86 @@ pub(crate) fn straighten(pixel: &mut [u8; 4]) {
     }
 }
 
-pub(crate) fn attachment_button(id: String, attachment: &Attachment, theme: Theme) -> gpui::Stateful<gpui::Div> {
-    let preview = attachment.clone();
-    let icon = match attachment.content {
+thread_local! {
+    // Hashing an image's data every frame is slow, so pictures are kept per data.
+    // Holding the data keeps its address from being reused by another image.
+    static DRAFT_PICTURES: RefCell<VecDeque<(Arc<str>, Picture)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn draft_picture(data: &Arc<str>) -> Picture {
+    DRAFT_PICTURES.with_borrow_mut(|cache| {
+        if let Some((_, picture)) = cache.iter().find(|(cached, _)| Arc::ptr_eq(cached, data)) {
+            return picture.clone();
+        }
+        if cache.len() >= COUNT_LIMIT * 2 {
+            cache.pop_front();
+        }
+        let picture = Picture::embedded(data.clone());
+        cache.push_back((data.clone(), picture.clone()));
+        picture
+    })
+}
+
+/// A square tile for an attachment in a draft: a thumbnail for an image, otherwise
+/// the file's icon and name. It opens the attachment preview where there is one.
+#[derive(IntoElement)]
+pub(crate) struct DraftTile {
+    id: SharedString,
+    attachment: Attachment,
+    theme: Theme,
+}
+
+impl DraftTile {
+    pub fn new(id: impl Into<SharedString>, attachment: &Attachment, theme: Theme) -> Self {
+        Self { id: id.into(), attachment: attachment.clone(), theme }
+    }
+}
+
+impl RenderOnce for DraftTile {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, attachment, theme } = self;
+        let tile = div().id(id).size(px(64.)).flex().flex_col().items_center().justify_center().gap_1()
+            .rounded(px(10.)).overflow_hidden().bg(theme.fill).border_1().border_color(theme.border)
+            .text_color(theme.muted)
+            .tooltip(tip(attachment.name.clone(), theme));
+        let image = match &attachment.content {
+            AttachmentContent::Image { base64, .. } => {
+                window.use_asset::<DecodeTile>(&draft_picture(base64), cx).and_then(Result::ok)
+            }
+            AttachmentContent::Text(_) | AttachmentContent::Document { .. }
+            | AttachmentContent::Visualization { .. } => None,
+        };
+        let tile = match image {
+            Some(image) => tile.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+            None => tile.px_1()
+                .child(assets::icon(attachment_icon(&attachment), 16.))
+                .child(div().w_full().truncate().text_center().text_size(px(10.)).child(attachment.name.clone())),
+        };
+        // Kiln has no PDF viewer, so a PDF is only shown.
+        if matches!(attachment.content, AttachmentContent::Document { .. }) {
+            return tile;
+        }
+        tile.cursor_pointer().hover(|h| h.border_color(theme.muted))
+            .on_click(move |_, window, cx| match &attachment.content {
+                // Reuse the picture the tile decoded rather than hashing the image again.
+                AttachmentContent::Image { base64, .. } => {
+                    image_lightbox::open(attachment.name.clone(), draft_picture(base64), window, cx)
+                }
+                _ => preview_attachment(&attachment, theme, window, cx),
+            })
+    }
+}
+
+fn attachment_icon(attachment: &Attachment) -> assets::Icon {
+    match attachment.content {
         AttachmentContent::Text(_) | AttachmentContent::Document { .. } => assets::Icon::FileText,
         AttachmentContent::Image { .. } | AttachmentContent::Visualization { .. } => assets::Icon::Image,
-    };
+    }
+}
+
+pub(crate) fn attachment_button(id: String, attachment: &Attachment, theme: Theme) -> gpui::Stateful<gpui::Div> {
+    let preview = attachment.clone();
+    let icon = attachment_icon(attachment);
     let button = div().id(SharedString::from(id)).flex().items_center().gap_1()
         .rounded_md().px_2().py_1().max_w(px(250.)).text_xs()
         .child(assets::icon(icon, 12.))
@@ -544,6 +631,19 @@ mod tests {
         assert_eq!(&animation.as_bytes(1).unwrap()[..4], &[255, 0, 0, 255]);
         assert_eq!(decode_picture(picture(), Some(64)).unwrap().frame_count(), 1);
         assert!(decode_animation(&bytes[..bytes.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn draft_images_decode_to_tiles_and_reuse_their_picture() {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(600, 300).write_to(&mut png, ImageFormat::Png).unwrap();
+        let attachment = attach_image("wide.png".into(), png.get_ref()).unwrap();
+        let AttachmentContent::Image { base64, .. } = &attachment.content else { panic!("not an image") };
+        let tile = decode_picture(draft_picture(base64), Some(TILE_SIDE)).unwrap();
+        assert_eq!((u32::from(tile.size(0).width), u32::from(tile.size(0).height)), (TILE_SIDE, TILE_SIDE / 2));
+        let cached = DRAFT_PICTURES.with_borrow(|cache| cache.len());
+        draft_picture(base64);
+        assert_eq!(DRAFT_PICTURES.with_borrow(|cache| cache.len()), cached);
     }
 
     #[test]
