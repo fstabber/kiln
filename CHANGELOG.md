@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.2](https://github.com/szpolny/kiln/compare/v0.0.1...v0.0.2) (2026-11-30)
+
+
+### Features
+
+* **app:** add provider settings with detection and install guidance ([a5972b4](https://github.com/szpolny/kiln/commit/a5972b4ac8e5812c248e3661f3cb4fce26926729))
+* **app:** draw window controls in the Windows title bar ([d3f050a](https://github.com/szpolny/kiln/commit/d3f050a61f79972166a15c54dfedfcd4d2a6a88c))
+
+
+### Fixes
+
+* **app:** show a text cursor over conversation text ([96d91f0](https://github.com/szpolny/kiln/commit/96d91f0275668d1e0cb6a70cc6e4ee042ee58e35))
+* **app:** show the Kiln name and icon on Windows notifications ([ba3cdd3](https://github.com/szpolny/kiln/commit/ba3cdd37604cb735958566b167fbe375e1adea7a))
+
 ## 0.0.1 (2026-11-30)
 
 
