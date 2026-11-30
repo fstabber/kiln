@@ -8,7 +8,9 @@ pub(crate) fn for_event(event: &AgentEvent, enabled: bool, canceled: bool) -> Op
     match event {
         AgentEvent::Done { error: None } => Some("An agent finished its turn."),
         AgentEvent::Done { error: Some(_) } => Some("An agent encountered an error."),
-        AgentEvent::ApprovalRequested(request) if !request.questions.is_empty() => Some("An agent has a question for you."),
+        AgentEvent::ApprovalRequested(request) if !request.questions.is_empty() => {
+            Some("An agent has a question for you.")
+        }
         AgentEvent::ApprovalRequested(_) => Some("An agent needs your approval."),
         _ => None,
     }
@@ -33,7 +35,9 @@ pub(crate) fn show(body: &'static str) {
                 Ok(app_id) => {
                     notification.app_id(app_id);
                 }
-                Err(error) => log::warn!("could not register Kiln for system notifications: {error}"),
+                Err(error) => {
+                    log::warn!("could not register Kiln for system notifications: {error}")
+                }
             }
 
             if let Err(error) = notification.show() {
