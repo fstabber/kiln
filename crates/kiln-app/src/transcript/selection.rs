@@ -1,9 +1,10 @@
 //! Mouse selection over the styled text fragments of one transcript message.
 
 use gpui::{
-    canvas, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, DispatchPhase, Div,
-    FocusHandle, Hsla, KeyBinding, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StyledText, TextLayout, Window,
+    canvas, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, CursorStyle,
+    DispatchPhase, Div, FocusHandle, Hitbox, HitboxBehavior, Hsla, KeyBinding, LineLayout,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
+    TextLayout, Window,
 };
 use std::{
     cell::RefCell,
@@ -209,7 +210,12 @@ impl Document {
             return content;
         }
         let fragments = Rc::new(fragments);
-        content
+        // Text bounds are known only once the content has prepainted, so the
+        // trailing canvas inserts one hitbox per text row. A canvas painted
+        // before the content requests the I-beam over them, which lets links,
+        // file chips and buttons inside the message keep their own cursors.
+        let text_rows: Rc<RefCell<Vec<Hitbox>>> = Rc::default();
+        let content = content
             .relative()
             .on_mouse_down(MouseButton::Left, {
                 let fragments = fragments.clone();
@@ -251,7 +257,19 @@ impl Document {
             })
             .child(
                 canvas(
-                    |_, _, _| (),
+                    {
+                        let fragments = fragments.clone();
+                        let text_rows = text_rows.clone();
+                        move |_, window, _| {
+                            let mut rows = text_rows.borrow_mut();
+                            rows.clear();
+                            for fragment in fragments.iter() {
+                                fragment.rows(|_, _, _, bounds| {
+                                    rows.push(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                                });
+                            }
+                        }
+                    },
                     move |_, (), window, _| {
                         let active = selection.active.borrow();
                         let Some(drag) = active.as_ref().filter(|drag| {
@@ -268,6 +286,7 @@ impl Document {
                         if !drag.pressed {
                             return;
                         }
+                        window.set_window_cursor_style(CursorStyle::IBeam);
                         window.on_mouse_event({
                             let fragments = fragments.clone();
                             let selection = selection.clone();
@@ -308,7 +327,22 @@ impl Document {
                 )
                 .absolute()
                 .inset_0(),
+            );
+        div()
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        for row in text_rows.borrow().iter() {
+                            window.set_cursor_style(CursorStyle::IBeam, row);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
             )
+            .child(content)
     }
 }
 
@@ -358,15 +392,15 @@ fn locate(fragments: &[Fragment], at: Point<Pixels>) -> Position {
 }
 
 impl Fragment {
-    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) {
+    /// Visits each visual row of the text with its line's layout, the line's
+    /// byte offset in the fragment, the row's byte range within the line, and
+    /// the bounds of the row's glyphs.
+    fn rows(&self, mut visit: impl FnMut(&LineLayout, usize, Range<usize>, Bounds<Pixels>)) {
         let origin = self.layout.bounds().origin;
         let height = self.layout.line_height();
         let mut y = origin.y;
         let mut offset = 0;
         for line in self.layout.line_layouts() {
-            if offset >= range.end {
-                break;
-            }
             let layout = &line.unwrapped_layout;
             let ends = line
                 .wrap_boundaries
@@ -375,18 +409,29 @@ impl Fragment {
                 .chain(std::iter::once(line.len()));
             let mut row_start = 0;
             for row_end in ends {
-                let start = row_start.max(range.start.saturating_sub(offset));
-                let end = row_end.min(range.end.saturating_sub(offset));
-                if start < end {
-                    let left = layout.x_for_index(start) - layout.x_for_index(row_start);
-                    let right = layout.x_for_index(end) - layout.x_for_index(row_start);
-                    let bounds = Bounds::new(point(origin.x + left, y), size(right - left, height));
-                    window.paint_quad(fill(bounds, color));
-                }
+                let width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
+                let bounds = Bounds::new(point(origin.x, y), size(width, height));
+                visit(layout, offset, row_start..row_end, bounds);
                 row_start = row_end;
                 y += height;
             }
             offset += line.len() + 1;
         }
+    }
+
+    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) {
+        self.rows(|layout, offset, row, bounds| {
+            let start = row.start.max(range.start.saturating_sub(offset));
+            let end = row.end.min(range.end.saturating_sub(offset));
+            if start < end {
+                let left = layout.x_for_index(start) - layout.x_for_index(row.start);
+                let right = layout.x_for_index(end) - layout.x_for_index(row.start);
+                let bounds = Bounds::new(
+                    point(bounds.left() + left, bounds.top()),
+                    size(right - left, bounds.size.height),
+                );
+                window.paint_quad(fill(bounds, color));
+            }
+        });
     }
 }
