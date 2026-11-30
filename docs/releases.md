@@ -1,0 +1,112 @@
+# Installing and updating Kiln
+
+Kiln is **pre-alpha**. Releases are numbered `0.0.N` and published as
+pre-releases on [GitHub Releases](https://github.com/szpolny/kiln/releases).
+Expect breaking changes between releases.
+
+## Installing
+
+| Platform | File | Updates |
+| --- | --- | --- |
+| macOS 11 or later | `Kiln-<version>-macos-aarch64.dmg` (Apple silicon) or `-x86_64.dmg` (Intel) | In the app |
+| Windows 10 or later | `Kiln-<version>-windows-x86_64-setup.exe` | In the app |
+| Windows, portable | `Kiln-<version>-windows-x86_64.zip` | Download each release |
+| Linux, any distribution | `Kiln-<version>-linux-<arch>.AppImage` | In the app |
+| Debian, Ubuntu | `kiln_<version>_<arch>.deb` | Install the new `.deb` |
+| Fedora, RHEL, openSUSE | `kiln-<version>-1.<arch>.rpm` | Install the new `.rpm` |
+| Arch Linux | `PKGBUILD` for `makepkg` | Build the new release's `PKGBUILD` |
+| Linux, by hand | `kiln-<version>-linux-<arch>.tar.gz` | Download each release |
+| Nix | `nix run github:szpolny/kiln` | Update the flake input |
+
+Linux builds are for `x86_64` and `aarch64` and need glibc 2.35 or later
+(Ubuntu 22.04, Debian 12, Fedora 36 or newer).
+
+### macOS
+
+Open the DMG and drag Kiln to Applications. Until releases are signed with an
+Apple Developer ID, macOS blocks the first launch: open **System Settings →
+Privacy & Security** and choose **Open Anyway**, or run
+
+```sh
+xattr -d com.apple.quarantine /Applications/Kiln.app
+```
+
+Kiln updates itself in place, so keep it in a folder you can write to, such as
+Applications.
+
+### Windows
+
+The installer puts Kiln in your user profile, so neither installing nor
+updating needs an administrator. Until the installer is code-signed, SmartScreen
+may warn about it: choose **More info → Run anyway**.
+
+### Linux
+
+Make the AppImage executable and run it:
+
+```sh
+chmod +x Kiln-*.AppImage
+./Kiln-*.AppImage
+```
+
+On Debian and Ubuntu, `sudo apt install ./kiln_*.deb`; on Fedora,
+`sudo dnf install ./kiln-*.rpm`.
+
+### Arch Linux
+
+Kiln is not in the AUR. Each release has a `PKGBUILD` that repackages its
+tarball as `kiln-bin`, which pacman then tracks and can remove. Build and
+install it in an empty folder:
+
+```sh
+mkdir kiln-bin && cd kiln-bin
+curl -fLO https://github.com/szpolny/kiln/releases/download/v<version>/PKGBUILD
+less PKGBUILD   # read it before building
+makepkg -si
+```
+
+To update, repeat this with the new release's `PKGBUILD`. Uninstall with
+`sudo pacman -R kiln-bin`.
+
+### Nix
+
+Run it once with `nix run github:szpolny/kiln`, or add the flake as an input
+and install `packages.<system>.default`, or apply `overlays.default` and use
+`pkgs.kiln`. On macOS the package also contains `Applications/Kiln.app`.
+
+## Updating
+
+**Settings → General → Version** shows the installed version and checks for a
+newer one. Copies installed from the DMG, the Windows installer, or the AppImage
+update in the app: choose **Update**, then **Restart**. Kiln installs nothing
+until you ask. Other copies say when a release is out and link to it, and
+copies built from source or with Nix never check.
+
+While **Check for updates automatically** is on, Kiln asks GitHub for the list
+of releases shortly after launch and then twice a day. The request carries no
+identifiers, only what any HTTPS request to GitHub does, such as your IP
+address. Turn it off to check only when you choose **Check now**.
+
+Every download is checked before it is installed: `SHA256SUMS` lists each
+release file's SHA-256 and is signed with Kiln's release key, which the app has
+built in. To check a download yourself with
+[minisign](https://jedisct1.github.io/minisign/):
+
+```sh
+minisign -Vm SHA256SUMS -P RWT/np2KTzbTPWyT3sQE3YsjMRp2wPPT/sxs4n3r+qK2kXe06OUtP+ZF
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+## Publishing a release
+
+1. Set `version` in the root `Cargo.toml`, run `cargo build` so `Cargo.lock`
+   follows, and commit.
+2. Tag the commit and push the tag: `git tag v0.0.2 && git push origin v0.0.2`.
+
+The release workflow builds every package, signs the checksums, and publishes a
+pre-release. It needs the `MINISIGN_SECRET_KEY` secret: the contents of the
+minisign secret key whose public half is in
+`crates/kiln-app/src/update/release.rs`. macOS builds are signed and notarized
+when `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD`
+are set, and signed ad hoc otherwise.

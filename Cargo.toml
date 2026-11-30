@@ -3,5 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
+# Pre-alpha releases are 0.0.N; see docs/releases.md.
+version = "0.0.1"
 edition = "2021"
 license = "Apache-2.0"

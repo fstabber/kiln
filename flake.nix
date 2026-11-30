@@ -15,6 +15,14 @@
         ] (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      packages = forAllSystems (pkgs: {
+        default = pkgs.callPackage ./packaging/nix/package.nix { };
+      });
+
+      overlays.default = final: _: {
+        kiln = final.callPackage ./packaging/nix/package.nix { };
+      };
+
       devShells = forAllSystems (
         pkgs:
         let

@@ -2,7 +2,7 @@
 use std::{
     io,
     path::Path,
-    process::{Command, Output},
+    process::Output,
 };
 
 #[derive(Debug)]
@@ -12,7 +12,7 @@ pub struct FileChange {
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
-    Command::new("git")
+    crate::process::command("git")
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args(args)

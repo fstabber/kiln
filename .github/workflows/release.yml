@@ -1,0 +1,158 @@
+# Push a tag such as v0.0.2 to build every package and publish a pre-alpha
+# release. The tag must match the version in Cargo.toml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ v$version != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: macos-latest
+    env:
+      # Releases are signed ad hoc until an Apple Developer ID is set up.
+      SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          targets: ${{ matrix.arch }}-apple-darwin
+      - name: Import the signing certificate
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "" "$keychain"
+          security list-keychains -d user -s "$keychain"
+      - run: packaging/macos/bundle.sh ${{ needs.version.outputs.version }} ${{ matrix.arch }}
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.app.zip
+
+  linux:
+    needs: version
+    strategy:
+      matrix:
+        # The oldest supported Ubuntu, so the binary runs on older glibc too.
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Install nfpm and appimagetool
+        run: |
+          arch=$(uname -m)
+          case $arch in x86_64) deb=amd64 ;; aarch64) deb=arm64 ;; esac
+          curl -fsSLo nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_${deb}.deb"
+          sudo apt-get install -y ./nfpm.deb
+          curl -fsSLo appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
+          chmod +x appimagetool
+          sudo mv appimagetool /usr/local/bin/
+      - run: packaging/linux/package.sh ${{ needs.version.outputs.version }}
+        env:
+          # Runners have no FUSE to mount appimagetool with.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Install Inno Setup
+        run: |
+          choco install innosetup --no-progress -y
+          "${env:ProgramFiles(x86)}\Inno Setup 6" | Out-File -Append $env:GITHUB_PATH
+      - run: packaging/windows/package.ps1 -Version ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+  publish:
+    needs: [version, macos, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sign the checksums
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sudo apt-get install -y --no-install-recommends minisign
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS -t "Kiln $VERSION"
+          rm "$RUNNER_TEMP/minisign.key"
+          # The key the app trusts, so a wrong secret fails here rather than in the app.
+          key=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";/\1/p' ../crates/kiln-app/src/update/release.rs)
+          minisign -V -P "$key" -m SHA256SUMS
+      - name: Fill in the Arch package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sum() { grep " kiln-$VERSION-linux-$1.tar.gz\$" dist/SHA256SUMS | cut -d' ' -f1; }
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256_X86_64@/$(sum x86_64)/" \
+            -e "s/@SHA256_AARCH64@/$(sum aarch64)/" packaging/arch/PKGBUILD > dist/PKGBUILD
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease \
+            --title "Kiln $VERSION (pre-alpha)" --notes-file packaging/release-notes.md --generate-notes

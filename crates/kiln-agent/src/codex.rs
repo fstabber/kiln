@@ -127,7 +127,7 @@ fn run_command(
 }
 
 fn command(turn: &Turn) -> Command {
-    let mut cmd = Command::new("codex");
+    let mut cmd = crate::process::command("codex");
     cmd.current_dir(&turn.dir).args([
         "app-server",
         "--listen",

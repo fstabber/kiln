@@ -1,6 +1,6 @@
 [package]
 name = "kiln-agent"
-version = "0.0.1"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 
@@ -12,5 +12,7 @@ fixture = []
 kiln-core = { path = "../kiln-core" }
 serde_json = "1"
 async-channel = "2"
-libc = "0.2"
 log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

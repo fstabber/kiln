@@ -1,0 +1,43 @@
+# Debian and RPM packages, built by packaging/linux/package.sh with nfpm.
+name: kiln
+version: ${VERSION}
+arch: ${NFPM_ARCH}
+platform: linux
+section: devel
+maintainer: Szymon <szymonppp@protonmail.com>
+description: A privacy-first control plane for coding agents.
+homepage: https://github.com/szpolny/kiln
+license: Apache-2.0
+contents:
+  - src: ${STAGE}/kiln
+    dst: /usr/bin/kiln
+    file_info: { mode: 0755 }
+  - src: packaging/linux/kiln.desktop
+    dst: /usr/share/applications/kiln.desktop
+  - src: packaging/icons/kiln.png
+    dst: /usr/share/icons/hicolor/512x512/apps/kiln.png
+  - src: LICENSE
+    dst: /usr/share/licenses/kiln/LICENSE
+# GPUI opens Wayland, xkbcommon and Vulkan at run time, so the linker cannot list them.
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libfontconfig1
+      - libfreetype6
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - git
+  rpm:
+    depends:
+      - fontconfig
+      - freetype
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - vulkan-loader
+      - git

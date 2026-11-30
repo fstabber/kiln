@@ -61,7 +61,7 @@ const DRAFT_SAVE: Duration = Duration::from_secs(1);
 const WINDOW_SAVE: Duration = Duration::from_millis(500);
 
 /// A turn in progress.
-struct RunningTurn {
+pub(crate) struct RunningTurn {
     #[cfg(target_os = "macos")]
     _browser: Option<crate::browser::Bridge>,
     process: Process,
@@ -133,7 +133,7 @@ pub struct Workspace {
     data_dir: PathBuf,
     pub(crate) selected: Option<u64>,
     /// Each running turn, by thread id.
-    turns: HashMap<u64, RunningTurn>,
+    pub(crate) turns: HashMap<u64, RunningTurn>,
     pub(crate) input: Entity<TextInput>,
     /// The custom branch prefix in the settings dialog.
     pub(crate) prefix_input: Entity<TextInput>,
@@ -141,6 +141,7 @@ pub struct Workspace {
     /// Palette for the current appearance preference, refreshed every render.
     pub(crate) theme: Theme,
     pub(crate) settings_modal: Option<SettingsModal>,
+    pub(crate) updates: crate::update::Updates,
     pub(crate) spelling: crate::settings::spelling::SpellingState,
     pub(crate) usage: crate::settings::usage::UsageState,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
@@ -384,6 +385,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             theme,
             settings_modal: None,
+            updates: Default::default(),
             spelling: Default::default(),
             usage: Default::default(),
             image_lightbox: None,
@@ -444,6 +446,7 @@ impl Workspace {
             })
             .detach();
             this.restore_spelling(cx);
+            this.schedule_update_checks(cx);
         }
         this.show_draft(cx);
         this.sync_rows();

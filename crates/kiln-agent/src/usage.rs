@@ -71,7 +71,7 @@ fn reset_outcome(answer: &Value) -> Result<String, String> {
 }
 
 fn claude_command() -> Command {
-    let mut cmd = Command::new("claude");
+    let mut cmd = crate::process::command("claude");
     // Away from any project, so no project settings or hooks apply.
     cmd.current_dir(std::env::temp_dir())
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
@@ -87,7 +87,7 @@ fn claude_command() -> Command {
 }
 
 fn codex_command() -> Command {
-    let mut cmd = Command::new("codex");
+    let mut cmd = crate::process::command("codex");
     cmd.current_dir(std::env::temp_dir()).args([
         "app-server", "--listen", "stdio://",
         "-c", "analytics.enabled=false",

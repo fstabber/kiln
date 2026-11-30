@@ -5,19 +5,30 @@ A desktop control plane for coding agents, written in Rust with [GPUI](https://w
 Kiln runs agents as local processes and gives you one place to start, watch, approve, and review their work.
 
 > [!WARNING]
-> Kiln is a work in progress. Expect missing features, rough edges, and breaking changes. There are no releases yet, so you have to build it from source.
+> Kiln is pre-alpha. Expect missing features, rough edges, and breaking changes.
 
 ![Kiln showing fictional coding threads for Outlap, Mulsanne, and Kiln](assets/screenshot.png)
+
+## Installing
+
+Download Kiln for macOS, Windows, or Linux from [Releases](https://github.com/szpolny/kiln/releases), or run it with Nix:
+
+```sh
+nix run github:szpolny/kiln
+```
+
+See [installing and updating](docs/releases.md) for each platform's package and how updates work.
+
+Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code and the local `codex app-server` for Codex.
 
 ## Privacy
 
 - No analytics, crash reports, or remote config.
 - Projects and threads are stored on your machine.
+- Release builds ask GitHub Releases for new versions, sending no identifiers. You can turn this off in Settings.
 - Kiln disables Claude Code telemetry and non-essential traffic, and Codex analytics and feedback. Agents still send prompts and the context they read to their model providers.
 
-## Running it
-
-Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code and the local `codex app-server` for Codex.
+## Building from source
 
 With [Nix](https://nixos.org), run `nix develop` (or `direnv allow`) to get the toolchain and the Linux system libraries. Without Nix, install a recent Rust toolchain and, on Linux, the libraries GPUI depends on. On macOS you also need Xcode and its Metal Toolchain:
 

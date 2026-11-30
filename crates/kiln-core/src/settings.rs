@@ -106,6 +106,8 @@ pub struct Settings {
     pub debug_logs: Option<bool>,
     /// Where the window was last left, once the user has moved or resized it.
     pub window: Option<WindowFrame>,
+    /// Ask GitHub Releases for a newer Kiln now and then. Release builds only.
+    pub check_for_updates: bool,
 }
 
 /// A window's position and size in logical pixels.
@@ -144,6 +146,7 @@ impl Default for Settings {
             panel_width: None,
             debug_logs: None,
             window: None,
+            check_for_updates: true,
         }
     }
 }

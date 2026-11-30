@@ -165,7 +165,7 @@ fn snapshot_image(name: String, bytes: &[u8], limit: usize) -> Result<Attachment
 pub fn generated_image(path: &Path, checkout: &Path, scratch: &Path) -> Result<Attachment, String> {
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")));
+        .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|home| PathBuf::from(home).join(".codex")));
     let path = reply_image_path(Some(checkout), scratch, path)
         .or_else(|| scoped_path(&codex_home?.join("generated_images"), path))
         .ok_or("The generated image is missing or outside the checkout, thread scratch directory, and Codex image folder.")?;

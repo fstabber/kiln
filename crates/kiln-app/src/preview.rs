@@ -32,6 +32,9 @@ pub(crate) enum Action {
         #[serde(default)]
         confirm: bool,
     },
+    /// Open General settings with a sample update: `available`, `downloading`,
+    /// `ready` or `failed`. The sidebar shows it too.
+    Update { state: String },
     /// Have the agent ask sample questions, waiting for answers.
     Question,
     /// Pick an option of the question in front, counting from zero.

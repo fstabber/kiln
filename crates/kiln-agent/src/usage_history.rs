@@ -27,7 +27,7 @@ impl UsageRecord {
 }
 
 pub fn read() -> Result<Vec<UsageRecord>, String> {
-    let home = std::env::var_os("HOME").ok_or("Home directory unavailable")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).ok_or("Home directory unavailable")?;
     let home = std::path::PathBuf::from(home);
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)

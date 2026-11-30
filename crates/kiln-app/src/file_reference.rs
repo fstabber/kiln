@@ -5,7 +5,6 @@ use gpui::{font, point, px, quad, size, App, Bounds, Hsla, PaintQuad, Pixels, Po
 use pulldown_cmark::{Event, Parser, Tag};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 const MAX_SUGGESTIONS: usize = 6;
@@ -303,7 +302,7 @@ pub struct File {
 }
 
 pub fn index(root: &Path) -> Vec<File> {
-    let mut paths = match Command::new("git")
+    let mut paths = match kiln_agent::process::command("git")
         .current_dir(root)
         .args([
             "ls-files",

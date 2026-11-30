@@ -1,6 +1,7 @@
 //! The workspace's settings dialog.
 
 pub(crate) mod spelling;
+mod updates;
 pub(crate) mod usage;
 mod worktrees;
 
@@ -169,6 +170,17 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    #[cfg(feature = "preview")]
+    pub(crate) fn preview_update(&mut self, state: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        self.updates.preview(state)?;
+        if self.settings_modal.is_none() {
+            self.settings_modal = Some(SettingsModal {
+                focus: cx.focus_handle(), previous_focus: None, page: Page::General, worktrees: Default::default(),
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -560,12 +572,12 @@ impl Workspace {
                                 .pt_4()
                                 .pb_5()
                                 .map(|d| match modal.page {
-                                    Page::General => {
-                                        d.child(settings_card(
+                                    Page::General => d
+                                        .child(settings_card(
                                             theme,
                                             [appearance, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
                                         ))
-                                    }
+                                        .child(settings_section(theme, "Version", self.update_settings(cx))),
                                     Page::Composer => d.child(settings_card(
                                         theme,
                                         [follow_up, context_meter, self.spelling_settings(cx)],

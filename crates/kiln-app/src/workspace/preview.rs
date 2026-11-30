@@ -53,6 +53,7 @@ impl Workspace {
             }
             Action::Hold => {}
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
+            Action::Update { state } => self.preview_update(state, cx)?,
         }
         cx.notify();
         Ok(())

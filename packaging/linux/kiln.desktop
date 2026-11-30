@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kiln
+GenericName=Coding agent control plane
+Comment=Start, watch, approve, and review the work of coding agents
+Exec=kiln %U
+Icon=kiln
+Terminal=false
+Categories=Development;
+StartupWMClass=kiln

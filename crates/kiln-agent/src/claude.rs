@@ -142,7 +142,7 @@ fn command(turn: &Turn) -> Command {
         PermissionMode::Auto => "auto",
         PermissionMode::FullAccess => "bypassPermissions",
     };
-    let mut cmd = Command::new("claude");
+    let mut cmd = crate::process::command("claude");
     cmd.current_dir(&turn.dir)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages")

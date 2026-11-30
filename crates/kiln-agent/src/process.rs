@@ -1,11 +1,52 @@
 //! The child process of one turn: its output as events, and a way to stop it.
 
 use crate::AgentEvent;
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
+
+/// A command for a helper process: an agent, git, or another tool Kiln runs.
+/// On Windows it gets no console window, which a windowed app's console
+/// children would otherwise each open; the processes it starts share that.
+/// A bare name there is found on `PATH` with `PATHEXT`, so the `.cmd`
+/// launchers npm installs run too, which `Command` alone does not find.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        let found = find_on_path(program.as_ref(), std::env::var_os("PATH"), &extensions);
+        let mut cmd = Command::new(found.as_deref().map_or(program.as_ref(), Path::as_os_str));
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    Command::new(program)
+}
+
+/// Where Windows would find a bare `program`: the first folder on `path`
+/// holding it with one of `extensions`, tried in their order. None for a
+/// name with a folder or an extension, which needs no search.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(program: &OsStr, path: Option<OsString>, extensions: &str) -> Option<PathBuf> {
+    let name = Path::new(program);
+    if name.components().count() != 1 || name.extension().is_some() {
+        return None;
+    }
+    let extensions: Vec<_> =
+        extensions.split(';').filter_map(|ext| ext.strip_prefix('.')).map(str::to_ascii_lowercase).collect();
+    std::env::split_paths(&path?).find_map(|dir| {
+        extensions.iter().find_map(|ext| {
+            let candidate = dir.join(name).with_extension(ext);
+            candidate.is_file().then_some(candidate)
+        })
+    })
+}
 
 /// How long a process asked to stop may take before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -52,8 +93,12 @@ impl Process {
         if interrupt().is_err() {
             let mut state = self.lock();
             if matches!(state.child.try_wait(), Ok(None)) {
+                #[cfg(unix)]
                 // SAFETY: the child still owns its PID, and kill takes no pointers.
                 unsafe { libc::kill(state.child.id() as libc::pid_t, libc::SIGTERM) };
+                // Windows has no polite signal for a console child; end it now.
+                #[cfg(not(unix))]
+                let _ = state.child.kill();
             }
         }
     }
@@ -232,5 +277,26 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "still running");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn bare_names_are_found_with_path_extensions_in_order() {
+        let base = std::env::temp_dir().join(format!("kiln-path-{}", std::process::id()));
+        let (first, second) = (base.join("first"), base.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("codex.cmd"), "").unwrap();
+        std::fs::write(second.join("codex.exe"), "").unwrap();
+        std::fs::write(second.join("claude.exe"), "").unwrap();
+        std::fs::write(second.join("claude.cmd"), "").unwrap();
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let find = |name: &str| find_on_path(OsStr::new(name), Some(path.clone()), ".COM;.EXE;.BAT;.CMD");
+        // The first folder wins, then the first extension within it.
+        assert_eq!(find("codex"), Some(first.join("codex.cmd")));
+        assert_eq!(find("claude"), Some(second.join("claude.exe")));
+        assert_eq!(find("git"), None);
+        assert_eq!(find("claude.exe"), None);
+        assert_eq!(find("bin/claude"), None);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

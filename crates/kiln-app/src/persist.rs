@@ -71,8 +71,11 @@ pub(crate) fn state_path() -> PathBuf {
         return PathBuf::from(dir).join("state.json");
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let local_app_data = || std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Kiln")
+    } else if let Some(dir) = local_app_data().filter(|_| cfg!(windows)) {
+        dir.join("Kiln")
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(|d| PathBuf::from(d).join("kiln"))
@@ -198,6 +201,7 @@ mod tests {
             panel_width: Some(560),
             debug_logs: Some(true),
             window: Some(kiln_core::settings::WindowFrame { x: -1440, y: 80, width: 1100, height: 720 }),
+            check_for_updates: false,
         };
         let second = store.projects[0].threads[1].id;
         store.thread_mut(second).unwrap().permission_mode = PermissionMode::Auto;

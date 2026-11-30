@@ -1,3 +1,6 @@
+// Release builds on Windows open no console window beside the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(feature = "preview")]
 mod preview;
 mod assets;
@@ -17,6 +20,7 @@ mod text_input;
 mod theme;
 mod tooltip;
 mod transcript;
+mod update;
 mod visualization;
 mod workspace;
 

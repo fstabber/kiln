@@ -121,6 +121,21 @@ impl Workspace {
         let settings = footer_button("open-settings")
             .child(assets::icon(Icon::Settings, 14.)).child("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+        // Ready means installed: the click restarts. Otherwise Settings says more.
+        let ready = matches!(self.updates.status, crate::update::Status::Ready { .. });
+        let update = self.updates.pending().map(|version| {
+            footer_button("update-kiln")
+                .text_color(theme.accent)
+                .child(assets::icon(Icon::CircleArrowUp, 14.))
+                .child(if ready { "Restart to update".to_string() } else { format!("Kiln {version} is available") })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if ready {
+                        this.restart_to_update(cx);
+                    } else {
+                        this.open_settings(window, cx);
+                    }
+                }))
+        });
         let show_settled_disclosure = self.store.settled_collapsed
             && self.store.has_settled_threads();
         div().relative().flex().flex_col().flex_shrink_0().gap_2().w(px(self.sidebar_width())).h_full().pt(px(top))
@@ -133,7 +148,7 @@ impl Workspace {
             .when(show_settled_disclosure, |d| {
                 d.child(div().flex_shrink_0().mx_2p5().child(self.settled_disclosure(cx)))
             })
-            .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().child(add).child(usage).child(settings))
+            .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().children(update).child(add).child(usage).child(settings))
             .children(self.thread_menu(window, cx))
     }
 
