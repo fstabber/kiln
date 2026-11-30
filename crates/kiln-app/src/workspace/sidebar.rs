@@ -98,7 +98,13 @@ impl Workspace {
         let brand = div().flex().flex_shrink_0().items_center().justify_between()
             // Lines up with the thread cards below.
             .pl(px(18.)).pr_2p5()
-            .child(img(theme.lockup).flex_shrink_0().w(px(width)).h(px(height)))
+            .child(div().flex().items_center().gap_2()
+                .child(img(theme.lockup).flex_shrink_0().w(px(width)).h(px(height)))
+                .child(div().id("channel").px_1p5().py(px(1.)).rounded_full().border_1()
+                    .border_color(theme.accent.opacity(0.45)).bg(theme.accent.opacity(0.1))
+                    .text_color(theme.accent).text_xs().font_weight(gpui::FontWeight::MEDIUM)
+                    .child(crate::update::release::CHANNEL)
+                    .tooltip(tip("Expect missing features and breaking changes between releases.", theme))))
             .child(self.new_thread_picker(window, cx));
         let this = cx.entity();
         let threads = list(self.thread_list.clone(), move |ix, _, cx| {
