@@ -2884,6 +2884,7 @@ dependencies = [
  "unicode-properties",
  "unicode-segmentation",
  "ureq",
+ "windows-registry",
 ]
 
 [[package]]

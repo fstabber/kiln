@@ -25,12 +25,18 @@ pub(crate) fn show(body: &'static str) {
                 return;
             }
 
-            if let Err(error) = notify_rust::Notification::new()
-                .appname("Kiln")
-                .summary("Kiln")
-                .body(body)
-                .show()
-            {
+            let mut notification = notify_rust::Notification::new();
+            notification.appname("Kiln").summary("Kiln").body(body);
+
+            #[cfg(windows)]
+            match register_windows_app_id() {
+                Ok(app_id) => {
+                    notification.app_id(app_id);
+                }
+                Err(error) => log::warn!("could not register Kiln for system notifications: {error}"),
+            }
+
+            if let Err(error) = notification.show() {
                 log::warn!("could not deliver system notification: {error}");
             }
         });
@@ -49,6 +55,37 @@ fn initialize_macos_notifications() -> Result<(), &'static str> {
         })
         .as_ref()
         .map(|_| ())
+        .map_err(String::as_str)
+}
+
+/// Windows shows a toast with the name and icon registered for its app user
+/// model ID. Without one, notify-rust falls back to PowerShell's.
+#[cfg(windows)]
+const WINDOWS_APP_ID: &str = "Kiln.Kiln";
+
+#[cfg(windows)]
+fn register_windows_app_id() -> Result<&'static str, &'static str> {
+    static REGISTERED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            // Unpackaged apps register a display name and icon per user. The
+            // icon must be an image file on disk, so keep a copy next to the state.
+            let state = crate::persist::state_path();
+            let dir = state.parent().ok_or("no state directory")?;
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+            let icon = dir.join("notification-icon.png");
+            std::fs::write(&icon, include_bytes!("../../../packaging/icons/kiln.png"))
+                .map_err(|error| error.to_string())?;
+            let key = windows_registry::CURRENT_USER
+                .create(format!(r"Software\Classes\AppUserModelId\{WINDOWS_APP_ID}"))
+                .map_err(|error| error.to_string())?;
+            key.set_string("DisplayName", "Kiln")
+                .map_err(|error| error.to_string())?;
+            key.set_string("IconUri", icon.to_string_lossy())
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map(|_| WINDOWS_APP_ID)
         .map_err(String::as_str)
 }
 

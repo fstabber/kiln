@@ -50,6 +50,10 @@ Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln.exe"; IconFilename: "{app}\kil
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[Registry]
+; Kiln registers its notification name and icon at runtime; remove them on uninstall.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Kiln.Kiln"; Flags: uninsdeletekey dontcreatekey
+
 [Run]
 ; Also runs after a silent update, which is how Kiln restarts into the new version.
 Filename: "{app}\kiln.exe"; Description: "{cm:LaunchProgram,Kiln}"; Flags: nowait postinstall

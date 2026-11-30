@@ -45,5 +45,8 @@ kiln-core = { path = "../kiln-core" }
 kiln-agent = { path = "../kiln-agent" }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [build-dependencies]
 cc = "1"
