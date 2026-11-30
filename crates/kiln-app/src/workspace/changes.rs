@@ -469,7 +469,7 @@ impl Workspace {
         // Where the changes go from and to, in grey: `feature → origin/main`.
         let status = &state.status;
         let branch = state.root.as_ref().and_then(|root| self.branches.get(root)).cloned().unwrap_or_else(|| "HEAD".into());
-                let base_open = self.menu == Some(Menu::ComparisonBase);
+        let base_open = self.menu == Some(Menu::ComparisonBase);
         let base_button = |label: String, cx: &mut Context<Self>| {
             let button = div().id("comparison-base").flex().items_center().gap_1().min_w_0().h(px(28.)).px_1p5().rounded_md()
                 .cursor_pointer().when(base_open, |d| d.bg(theme.selected).text_color(theme.text))
@@ -484,7 +484,7 @@ impl Workspace {
                 }));
             dropdown(button, base_open.then(|| self.base_menu(cx)), cx).into_any_element()
         };
-        let plain = |label: String| div().flex_shrink_0().px_1p5().max_w(px(220.)).truncate().child(label).into_any_element();
+        let plain = |label: String| div().min_w_0().px_1p5().max_w(px(220.)).truncate().child(label).into_any_element();
         let base = base_button(self.base_name(), cx);
         let (from, arrow) = match &state.comparison {
             Comparison::WorkingTree => (plain("working tree".into()), Icon::ArrowRight),
@@ -494,7 +494,7 @@ impl Workspace {
         };
         let route = div().flex().items_center().gap_0p5().min_w_0().text_sm().text_color(theme.muted)
             .child(from)
-            .child(assets::icon(arrow, 13.))
+            .child(assets::icon(arrow, 13.).flex_shrink_0())
             .child(base);
 
         // Commits to push and to pull, in grey; a click shows them.
