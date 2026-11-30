@@ -66,10 +66,12 @@ fn main() {
         settings::bind_keys(cx);
         commands::bind_keys(cx);
         commands::set_menus(cx);
-        let bounds = frame::restore(startup.window_frame(), cx);
+        let (bounds, display_id) = frame::restore(startup.window_frame(), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id,
+                window_min_size: Some(frame::min_size()),
                 // On macOS the content runs under a transparent title bar.
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kiln".into()),
