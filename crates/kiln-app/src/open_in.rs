@@ -1,5 +1,5 @@
 //! Opening a thread's folder in another app: editors, terminals, or the file manager.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// An installed app that can open a folder.
@@ -8,9 +8,12 @@ pub struct App {
     /// The macOS bundle id, also the key the settings keep.
     pub bundle: &'static str,
     pub icon: Option<Arc<gpui::Image>>,
+    /// The executable to launch (Windows); macOS opens by bundle id.
+    pub exe: Option<PathBuf>,
 }
 
 /// Popular apps, editors first, by display name and bundle id.
+#[cfg(target_os = "macos")]
 const KNOWN: &[(&str, &str)] = &[
     ("Zed", "dev.zed.Zed"),
     ("Cursor", "com.todesktop.230313mzl4w4u92"),
@@ -31,6 +34,7 @@ const KNOWN: &[(&str, &str)] = &[
 ];
 
 /// Icon size in pixels; drawn at half that in points for sharp Retina output.
+#[cfg(target_os = "macos")]
 const ICON_PIXELS: u32 = 64;
 
 /// The known apps installed here, in `KNOWN` order. Reads the disk; call off the main thread.
@@ -65,13 +69,106 @@ pub fn detect() -> Vec<App> {
                         Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
                     }
                 };
-                Some(App { name, bundle, icon })
+                Some(App { name, bundle, icon, exe: None })
             })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        detect_windows()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Vec::new()
+    }
+}
+
+/// Windows apps: display name, settings key, and where the executable usually lives, as an
+/// environment variable plus a path below it.
+#[cfg(windows)]
+type WindowsApp = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+#[cfg(windows)]
+const WINDOWS: &[WindowsApp] = &[
+    ("Zed", "win.zed", &[("LOCALAPPDATA", r"Programs\Zed\Zed.exe")]),
+    ("Cursor", "win.cursor", &[("LOCALAPPDATA", r"Programs\cursor\Cursor.exe")]),
+    ("VS Code", "win.vscode", &[
+        ("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"),
+        ("ProgramFiles", r"Microsoft VS Code\Code.exe"),
+    ]),
+    ("Windsurf", "win.windsurf", &[("LOCALAPPDATA", r"Programs\Windsurf\Windsurf.exe")]),
+    ("Sublime Text", "win.sublime", &[("ProgramFiles", r"Sublime Text\sublime_text.exe")]),
+    ("Windows Terminal", "win.terminal", &[("LOCALAPPDATA", r"Microsoft\WindowsApps\wt.exe")]),
+    ("File Explorer", "win.explorer", &[("SystemRoot", "explorer.exe")]),
+];
+
+#[cfg(windows)]
+fn detect_windows() -> Vec<App> {
+    let mut apps: Vec<App> = WINDOWS
+        .iter()
+        .filter_map(|&(name, bundle, places)| {
+            let exe = places.iter().find_map(|(var, rest)| {
+                let path = PathBuf::from(std::env::var_os(var)?).join(rest);
+                path.is_file().then_some(path)
+            })?;
+            Some(App { name, bundle, icon: None, exe: Some(exe) })
+        })
+        .collect();
+    let exes: Vec<PathBuf> = apps.iter().filter_map(|app| app.exe.clone()).collect();
+    for (app, icon) in apps.iter_mut().zip(windows_icons(&exes)) {
+        app.icon = icon;
+    }
+    apps
+}
+
+/// The executables' icons as images, in order, from one hidden PowerShell run. Missing icons
+/// are `None`, and so is every icon if PowerShell fails.
+#[cfg(windows)]
+fn windows_icons(exes: &[PathBuf]) -> Vec<Option<Arc<gpui::Image>>> {
+    use base64::Engine;
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = "Add-Type -AssemblyName System.Drawing; foreach ($p in ($env:KILN_ICON_EXES -split '[|]')) { \
+        try { if ($p -like '*\\wt.exe') { \
+        $l = (Get-AppxPackage Microsoft.WindowsTerminal | Select-Object -First 1).InstallLocation; \
+        if ($l) { $p = \"$l\\WindowsTerminal.exe\" } } \
+        $s = New-Object System.IO.MemoryStream; \
+        [System.Drawing.Icon]::ExtractAssociatedIcon($p).ToBitmap().Save($s, [System.Drawing.Imaging.ImageFormat]::Png); \
+        [Convert]::ToBase64String($s.ToArray()) } catch { '' } }";
+
+    let none = || vec![None; exes.len()];
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("KILN_ICON_EXES", exes.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(output) = output else { return none() };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    exes.iter()
+        .map(|_| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(lines.next()?.trim()).ok()?;
+            (!bytes.is_empty()).then(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
+        })
+        .collect()
+}
+
+/// A path without the `\\?\` prefix, which Explorer and most programs reject.
+pub fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Shows a folder in Explorer. Opens the folder itself, where gpui's reveal would select it
+/// inside its parent, and fails on `\\?\` paths.
+#[cfg(windows)]
+pub fn reveal(dir: &Path) {
+    if let Err(error) = std::process::Command::new("explorer.exe").arg(plain(dir)).spawn() {
+        log::warn!("cannot show {}: {error}", dir.display());
     }
 }
 
@@ -83,6 +180,16 @@ pub fn default<'a>(apps: &'a [App], chosen: Option<&str>) -> Option<&'a App> {
 }
 
 pub fn open(app: &App, dir: &Path) {
+    if let Some(exe) = &app.exe {
+        let mut command = std::process::Command::new(exe);
+        if app.bundle == "win.terminal" {
+            command.arg("-d");
+        }
+        if let Err(error) = command.arg(plain(dir)).spawn() {
+            log::warn!("cannot open {} in {}: {error}", dir.display(), app.name);
+        }
+        return;
+    }
     if let Err(error) = std::process::Command::new("open").arg("-b").arg(app.bundle).arg(dir).spawn() {
         log::warn!("cannot open {} in {}: {error}", dir.display(), app.name);
     }
@@ -93,7 +200,7 @@ mod tests {
     use super::*;
 
     fn app(bundle: &'static str) -> App {
-        App { name: bundle, bundle, icon: None }
+        App { name: bundle, bundle, icon: None, exe: None }
     }
 
     #[test]

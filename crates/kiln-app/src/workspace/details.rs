@@ -82,7 +82,15 @@ impl Workspace {
                         .hover(|d| d.bg(theme.hover).text_color(theme.text))
                         .tooltip(crate::tooltip::tip(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show folder" }, theme))
                         .child(assets::icon(Icon::FolderOpen, 12.))
-                        .on_click(move |_, _, cx| cx.reveal_path(&reveal))),
+                        .on_click(move |_, _, cx| {
+                            #[cfg(windows)]
+                            {
+                                let _ = cx;
+                                crate::open_in::reveal(&reveal);
+                            }
+                            #[cfg(not(windows))]
+                            cx.reveal_path(&reveal);
+                        })),
             );
             if let Some(main) = crate::open_in::default(&self.apps, self.store.settings.open_in.as_deref()) {
                 let bundle = main.bundle;
