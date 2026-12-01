@@ -714,8 +714,13 @@ impl Workspace {
     }
 
     /// Remember where the window is, and write it once moving or resizing pauses.
+    ///
+    /// A window on its way out reports no usable frame, so the last one Kiln
+    /// saw is kept rather than overwritten.
     fn keep_window_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let frame = frame::from_window(window.window_bounds());
+        let Some(frame) = frame::from_window(window.window_bounds()) else {
+            return;
+        };
         if self.store.settings.window == Some(frame) {
             return;
         }
