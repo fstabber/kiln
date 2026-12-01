@@ -22,7 +22,8 @@ rm -rf "$out/macos-$arch"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$root/target/$target/release/kiln" "$app/Contents/MacOS/kiln"
 cp "$root/packaging/icons/kiln.icns" "$app/Contents/Resources/kiln.icns"
-sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+# macOS wants three plain numbers, so a release candidate's suffix is dropped.
+sed "s/@VERSION@/${version%%-*}/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 
 if [[ -n ${APPLE_SIGNING_IDENTITY:-} ]]; then
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"

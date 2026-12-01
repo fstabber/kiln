@@ -1,22 +1,24 @@
 # Arch Linux package that repackages the release tarball. Each release has a
 # copy with pkgver and checksums filled in; build it with `makepkg -si`.
 pkgname=kiln-bin
-pkgver=@VERSION@
+_version=@VERSION@
+# pacman versions cannot contain a hyphen.
+pkgver=${_version//-/_}
 pkgrel=1
-pkgdesc='A privacy-first control plane for coding agents (pre-alpha)'
+pkgdesc='A privacy-first control plane for coding agents'
 arch=('x86_64' 'aarch64')
 url='https://github.com/szpolny/kiln'
 license=('Apache-2.0')
 depends=('fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader' 'git')
 provides=('kiln')
 conflicts=('kiln')
-source_x86_64=("$url/releases/download/v$pkgver/kiln-$pkgver-linux-x86_64.tar.gz")
-source_aarch64=("$url/releases/download/v$pkgver/kiln-$pkgver-linux-aarch64.tar.gz")
+source_x86_64=("$url/releases/download/v$_version/kiln-$_version-linux-x86_64.tar.gz")
+source_aarch64=("$url/releases/download/v$_version/kiln-$_version-linux-aarch64.tar.gz")
 sha256sums_x86_64=('@SHA256_X86_64@')
 sha256sums_aarch64=('@SHA256_AARCH64@')
 
 package() {
-  cd "kiln-$pkgver-linux-$CARCH"
+  cd "kiln-$_version-linux-$CARCH"
   install -Dm755 kiln "$pkgdir/usr/bin/kiln"
   install -Dm644 kiln.desktop "$pkgdir/usr/share/applications/kiln.desktop"
   install -Dm644 kiln.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/kiln.png"

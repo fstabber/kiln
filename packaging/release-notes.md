@@ -1,5 +1,4 @@
-> [!WARNING]
-> Kiln is pre-alpha. Expect missing features, rough edges, and breaking changes between releases.
+@NOTICE@
 
 | Platform | Download |
 | --- | --- |

@@ -2,7 +2,8 @@
 
 Kiln is **pre-alpha**. Releases are numbered `0.0.N` and published as
 pre-releases on [GitHub Releases](https://github.com/szpolny/kiln/releases).
-Expect breaking changes between releases.
+Expect breaking changes between releases. See [versions and
+maturity](#versions-and-maturity) for how that changes.
 
 ## Installing
 
@@ -109,10 +110,41 @@ from the Conventional Commits on `main`:
    every package, signs the checksums, and publishes the pre-release, which
    stays a draft until all of its files are uploaded.
 
-While Kiln is below 1.0, `feat` and `fix` both bump the patch version, so
-pre-alpha releases stay `0.0.N`. A breaking change (`feat!:`) bumps to
-`0.1.0`. To choose the next version, add a `Release-As: 0.0.9` footer to a
-commit.
+### Versions and maturity
+
+The version says how mature Kiln is, so an ordinary commit never changes the
+stage. Only a `Release-As:` footer does.
+
+| Stage | Version | Published as |
+| --- | --- | --- |
+| Pre-alpha | `0.0.N` | Pre-release |
+| Alpha | `0.N.P` from `0.1.0` | Pre-release |
+| Beta | `0.N.0-beta.K` | Pre-release |
+| Release candidate | `1.0.0-rc.K` | Pre-release |
+| Stable | `1.0.0` and later | Normal release |
+
+While Kiln is pre-alpha, release-please always bumps the patch version
+(`always-bump-patch` in `release-please-config.json`), whatever the commit
+type, so a `feat!:` cannot reach `0.1.0` by accident.
+
+To promote Kiln, add a footer to a commit on `main`, such as
+`Release-As: 0.1.0`, `Release-As: 1.0.0-rc.1` or `Release-As: 1.0.0`. In the
+same pull request:
+
+1. Remove `"versioning": "always-bump-patch"` from `release-please-config.json`
+   and, from the alpha on, set `"bump-minor-pre-major": true`. After that `fix`
+   and `perf` bump the patch version, `feat` bumps the minor version, and
+   `feat!` bumps the minor version before 1.0 and the major version after it.
+2. Update the pre-alpha notice in `README.md`.
+
+The release title, its pre-release flag, the stage shown in the app, and the
+notice in the release notes all follow from the version
+(`packaging/stage.sh` and `update/release.rs`), so they need no edit.
+
+Kiln offers updates to the newest published release. A build below 1.0, or a
+release candidate, is offered pre-releases too; a stable build is only offered
+stable releases. Release candidates sort below their release, so `1.0.0-rc.2`
+updates to `1.0.0`.
 
 The workflow needs the `MINISIGN_SECRET_KEY` secret: the contents of the
 minisign secret key whose public half is in

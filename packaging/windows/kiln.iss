@@ -17,7 +17,7 @@
 AppId={{9C367EEE-C5E9-4653-A7A6-1E5468C80FFA}
 AppName=Kiln
 AppVersion={#Version}
-AppVerName=Kiln {#Version} (pre-alpha)
+AppVerName=Kiln {#Version}
 AppPublisher=Kiln
 AppPublisherURL=https://github.com/szpolny/kiln
 AppUpdatesURL=https://github.com/szpolny/kiln/releases

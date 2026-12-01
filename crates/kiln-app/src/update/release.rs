@@ -7,8 +7,6 @@ use serde::Deserialize;
 
 /// Where releases are published.
 pub const REPOSITORY: &str = "szpolny/kiln";
-/// The stage releases are at, shown next to the version.
-pub const CHANNEL: &str = "Pre-alpha";
 /// Signs each release's `SHA256SUMS`; the secret half stays with the release workflow.
 const PUBLIC_KEY: &str = "RWT/np2KTzbTPWyT3sQE3YsjMRp2wPPT/sxs4n3r+qK2kXe06OUtP+ZF";
 pub const CHECKSUMS: &str = "SHA256SUMS";
@@ -16,6 +14,24 @@ pub const SIGNATURE: &str = "SHA256SUMS.minisig";
 
 pub fn current() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("the package version is semver")
+}
+
+/// The maturity stage of `version`, shown next to it; a stable release has none.
+/// Keep in step with `packaging/stage.sh`.
+pub fn stage(version: &Version) -> Option<&'static str> {
+    match version.pre.as_str().split('.').next().unwrap_or_default() {
+        "alpha" => Some("Alpha"),
+        "beta" => Some("Beta"),
+        "rc" => Some("Release candidate"),
+        "" if version.major == 0 && version.minor == 0 => Some("Pre-alpha"),
+        "" if version.major == 0 => Some("Alpha"),
+        _ => None,
+    }
+}
+
+/// The stage of this build.
+pub fn channel() -> Option<&'static str> {
+    stage(&current())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -46,19 +62,26 @@ struct Listed {
     draft: bool,
     html_url: String,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
 /// The newest published release above `current`, from the releases API's JSON.
-/// Pre-releases count: every release is one while Kiln is pre-alpha.
+/// Pre-releases count, except for a stable build (1.0 or later, no suffix),
+/// which only moves to another stable release.
 pub fn newer(json: &[u8], current: &Version) -> Result<Option<Release>, String> {
     let listed: Vec<Listed> =
         serde_json::from_slice(json).map_err(|e| format!("Unexpected release list. {e}"))?;
+    let stable = current.major >= 1 && current.pre.is_empty();
     Ok(listed
         .into_iter()
-        .filter(|release| !release.draft)
+        .filter(|release| !release.draft && !(stable && release.prerelease))
         .filter_map(|release| {
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            if stable && !version.pre.is_empty() {
+                return None;
+            }
             Some(Release { version, page: release.html_url, assets: release.assets })
         })
         .filter(|release| release.version > *current)
@@ -106,7 +129,8 @@ mod tests {
                 serde_json::json!({
                     "tag_name": tag,
                     "draft": draft,
-                    "prerelease": true,
+                    // As the release workflow publishes them: all but stable 1.0 and later.
+                    "prerelease": stage(&Version::parse(&tag[1..]).unwrap_or(Version::new(0, 0, 0))).is_some(),
                     "html_url": format!("https://github.com/{REPOSITORY}/releases/tag/{tag}"),
                     "assets": [{"name": "SHA256SUMS", "browser_download_url": "https://example.com", "size": 10}],
                 })
@@ -123,6 +147,47 @@ mod tests {
         assert!(newest.page.ends_with("/v0.0.10"));
         assert!(newest.asset(CHECKSUMS).is_some());
         assert!(newer(&json, &Version::new(0, 0, 10)).unwrap().is_none());
+    }
+
+    fn pick(tags: &[&str], current: &str) -> Option<String> {
+        let tags: Vec<_> = tags.iter().map(|tag| (*tag, false)).collect();
+        newer(&listing(&tags), &Version::parse(current).unwrap()).unwrap().map(|r| r.version.to_string())
+    }
+
+    #[test]
+    fn pre_releases_order_below_the_release_they_lead_to() {
+        let order = ["0.0.9", "0.0.10", "0.1.0", "0.2.0-beta.1", "0.2.0-beta.2", "0.2.0", "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.1.0"];
+        let versions: Vec<_> = order.iter().map(|v| Version::parse(v).unwrap()).collect();
+        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn a_pre_release_build_moves_through_release_candidates_to_stable() {
+        let tags = ["v0.9.0", "v1.0.0-rc.1", "v1.0.0-rc.2", "v1.0.0-rc.10", "v1.0.0"];
+        assert_eq!(pick(&tags, "0.0.3").as_deref(), Some("1.0.0"));
+        assert_eq!(pick(&tags[..4], "1.0.0-rc.1").as_deref(), Some("1.0.0-rc.10"));
+        assert_eq!(pick(&tags[..4], "1.0.0-rc.10"), None);
+        assert_eq!(pick(&tags, "1.0.0-rc.10").as_deref(), Some("1.0.0"));
+    }
+
+    #[test]
+    fn a_stable_build_ignores_pre_releases() {
+        let tags = ["v1.0.0", "v1.1.0-rc.1", "v1.0.1"];
+        assert_eq!(pick(&tags, "1.0.0").as_deref(), Some("1.0.1"));
+        assert_eq!(pick(&["v1.0.0", "v1.1.0-rc.1"], "1.0.0"), None);
+        assert_eq!(pick(&["v1.1.0-rc.1"], "1.0.0"), None);
+    }
+
+    #[test]
+    fn stages_follow_the_version() {
+        let stage = |v: &str| stage(&Version::parse(v).unwrap());
+        assert_eq!(stage("0.0.3"), Some("Pre-alpha"));
+        assert_eq!(stage("0.1.0"), Some("Alpha"));
+        assert_eq!(stage("0.3.2"), Some("Alpha"));
+        assert_eq!(stage("0.4.0-beta.1"), Some("Beta"));
+        assert_eq!(stage("1.0.0-rc.1"), Some("Release candidate"));
+        assert_eq!(stage("1.0.0"), None);
+        assert_eq!(stage("1.2.3"), None);
     }
 
     #[test]

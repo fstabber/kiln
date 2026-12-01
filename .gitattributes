@@ -1,0 +1,6 @@
+# Check out with LF everywhere, including on Windows, so shell scripts run on
+# Linux and the signed test files keep their bytes.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+crates/kiln-app/src/update/testdata/* -text

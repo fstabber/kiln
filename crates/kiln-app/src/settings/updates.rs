@@ -3,10 +3,7 @@
 use super::{hint, row_icon, setting_row, settings_button};
 use crate::{
     assets::Icon,
-    update::{
-        release::{self, CHANNEL},
-        Status,
-    },
+    update::{release, Status},
     workspace::Workspace,
 };
 use gpui::{div, prelude::*, Context, Div};
@@ -65,7 +62,10 @@ impl Workspace {
         };
         let version = setting_row(
             Some(row_icon(theme, Icon::Package)),
-            format!("Kiln {} · {CHANNEL}", release::current()),
+            match release::channel() {
+                Some(channel) => format!("Kiln {} · {channel}", release::current()),
+                None => format!("Kiln {}", release::current()),
+            },
             Some(hint(theme, text)),
             div().children(control),
         );

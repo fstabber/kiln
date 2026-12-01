@@ -230,12 +230,23 @@ jobs:
           VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           gh release upload "$TAG" dist/* --clobber
-          # The pre-alpha notice and downloads, then release-please's changelog
+          # The maturity stage comes from the version: pre-alpha, alpha, beta and
+          # release candidates are pre-releases, and a plain 1.0 or later is not.
+          stage=$(packaging/stage.sh label "$VERSION")
+          prerelease=$(packaging/stage.sh prerelease "$VERSION")
+          title="Kiln $VERSION"
+          notice=
+          if [[ $prerelease == true ]]; then
+            title="$title (${stage,,})"
+            notice="> [!WARNING]"$'\n'"> Release stage: $stage. Expect missing features, rough edges, and breaking changes between releases."
+          fi
+          # The stage notice and downloads, then release-please's changelog
           # without its version heading, which the title already gives.
           {
-            cat packaging/release-notes.md
+            printf '%s\n' "$notice"
+            tail -n +2 packaging/release-notes.md
             printf '\n## Changes\n\n'
             gh release view "$TAG" --json body --jq .body | sed '/^## /d'
           } > notes.md
-          gh release edit "$TAG" --title "Kiln $VERSION (pre-alpha)" --notes-file notes.md \
-            --prerelease --draft=false
+          gh release edit "$TAG" --title "$title" --notes-file notes.md \
+            --prerelease="$prerelease" --draft=false

@@ -76,7 +76,7 @@ rustPlatform.buildRustPackage {
       mkdir -p $app/MacOS $app/Resources
       ln -s $out/bin/kiln $app/MacOS/kiln
       cp packaging/icons/kiln.icns $app/Resources/kiln.icns
-      sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > $app/Info.plist
+      sed "s/@VERSION@/''${version%%-*}/g" packaging/macos/Info.plist > $app/Info.plist
     '';
 
   postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
