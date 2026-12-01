@@ -220,6 +220,23 @@ pub fn link_path(target: &str) -> Option<PathBuf> {
                 .filter(|path| path.starts_with('/'))
         })
         .unwrap_or(target);
+    // A Windows drive path: `C:\x`, `C:/x`, `/C:/x` (from `file:///C:/x`) or
+    // the verbatim form `\\?\C:\x`, which Markdown may unescape to `\?\C:\x`.
+    let target = target
+        .strip_prefix("\\\\?\\")
+        .or_else(|| target.strip_prefix("\\?\\"))
+        .unwrap_or(target);
+    let unrooted = target.strip_prefix('/').unwrap_or(target).as_bytes();
+    let drive = unrooted.len() > 2
+        && unrooted[0].is_ascii_alphabetic()
+        && unrooted[1] == b':'
+        && matches!(unrooted[2], b'/' | b'\\');
+    let (drive, target) = if drive {
+        let rest = target.strip_prefix('/').unwrap_or(target);
+        (&rest[..2], &rest[2..])
+    } else {
+        ("", target)
+    };
     let path = target.split('#').next()?;
     let path = path
         .split_once(':')
@@ -232,7 +249,7 @@ pub fn link_path(target: &str) -> Option<PathBuf> {
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .ok()?;
-    (!path.is_empty() && !path.starts_with("//")).then(|| PathBuf::from(path.as_ref()))
+    (!path.is_empty() && !path.starts_with("//")).then(|| PathBuf::from(format!("{drive}{path}")))
 }
 
 #[derive(Clone)]
@@ -684,6 +701,15 @@ mod tests {
     #[test]
     fn file_references_recognize_local_paths_only() {
         assert_eq!(link_path("src/main.rs:30:4"), Some("src/main.rs".into()));
+        for (target, expected) in [
+            ("C:/dir/a.png", "C:/dir/a.png"),
+            ("C:\\dir\\a.png", "C:\\dir\\a.png"),
+            ("\\?\\C:\\dir\\a.png", "C:\\dir\\a.png"),
+            ("\\\\?\\C:\\dir\\a.png", "C:\\dir\\a.png"),
+            ("file:///C:/my%20dir/a.rs:30:4", "C:/my dir/a.rs"),
+        ] {
+            assert_eq!(link_path(target), Some(expected.into()), "{target}");
+        }
         assert_eq!(
             link_path("file:///checkout/my%20image.png"),
             Some("/checkout/my image.png".into())
