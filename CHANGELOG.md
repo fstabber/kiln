@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.6](https://github.com/szpolny/kiln/compare/v0.0.5...v0.0.6) (2026-12-01)
+
+
+### Features
+
+* **agent:** add OpenCode provider over ACP ([ede8d77](https://github.com/szpolny/kiln/commit/ede8d7782871fff8c70de800ccf2483c608503c2))
+* **app:** rebuild the model picker for large OpenCode catalogs ([767ac4f](https://github.com/szpolny/kiln/commit/767ac4fcbe3104b56b4a02f672a2b2458d79b4f9))
+
+
+### Fixes
+
+* **app:** embed the Kiln icon in the Windows executable ([8aefcfc](https://github.com/szpolny/kiln/commit/8aefcfcfbeddb9b5271205cd2bc9afaaf831fafb))
+* **app:** render local images given as Windows drive paths ([25d7c90](https://github.com/szpolny/kiln/commit/25d7c90c08417213a041de9935943694c8fd25be))
+
 ## [0.0.5](https://github.com/szpolny/kiln/compare/v0.0.4...v0.0.5) (2026-12-01)
 
 
