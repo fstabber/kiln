@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.5](https://github.com/szpolny/kiln/compare/v0.0.4...v0.0.5) (2026-12-01)
+
+
+### Fixes
+
+* **agent:** discover providers in macOS app launches ([685355b](https://github.com/szpolny/kiln/commit/685355b053bb124f9a0d5fcf67333fac3b27e7a1))
+
 ## [0.0.4](https://github.com/szpolny/kiln/compare/v0.0.3...v0.0.4) (2026-12-01)
 
 
