@@ -1151,11 +1151,12 @@ impl Workspace {
             return;
         };
         let permission_mode = thread.permission_mode;
+        let title = thread.title.clone();
         let (dir, Prompt { body: prompt, attachments }) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 if self.store.settings.system_notifications {
-                    crate::notifications::show("An agent encountered an error.");
+                    crate::notifications::show(title, "An agent encountered an error.".into());
                 }
                 self.apply(id, AgentEvent::Done { error: Some(error) }, permission_mode);
                 self.save();
@@ -1198,7 +1199,7 @@ impl Workspace {
                 log::warn!("thread {id}: could not start {}: {e}", agent.name());
                 let error = Some(format!("Could not start {}: {e}", agent.name()));
                 if self.store.settings.system_notifications {
-                    crate::notifications::show("An agent encountered an error.");
+                    crate::notifications::show(title, "An agent encountered an error.".into());
                 }
                 self.apply(id, AgentEvent::Done { error }, permission_mode);
                 self.save();
@@ -1254,6 +1255,16 @@ impl Workspace {
                     let notification = crate::notifications::for_event(
                         &ev, this.store.settings.system_notifications, canceled,
                     );
+                    // What the agent asked, when the event carries it.
+                    let asked = match &ev {
+                        AgentEvent::ApprovalRequested(request) => request
+                            .questions
+                            .first()
+                            .map(|question| question.text.as_str())
+                            .or(Some(request.summary.as_str()))
+                            .and_then(crate::notifications::preview),
+                        _ => None,
+                    };
                     if done {
                         let turn = this.turns.remove(&id);
                         let projectless = this.store.project_of(id).is_none();
@@ -1277,8 +1288,18 @@ impl Workspace {
                     let shown = |this: &Self| this.turns.get(&id).map(|turn| turn.stream.shown);
                     let before = shown(this);
                     this.apply(id, ev, permission_mode);
-                    if let Some(body) = notification.filter(|_| move_request.is_none()) {
-                        crate::notifications::show(body);
+                    if let Some(generic) = notification.filter(|_| move_request.is_none()) {
+                        let thread = this.store.thread(id);
+                        let reply = match (asked, done) {
+                            (Some(asked), _) => Some(asked),
+                            (None, true) if generic == "An agent finished its turn." => thread
+                                .and_then(|thread| thread.messages.last())
+                                .filter(|message| message.role == Role::Agent)
+                                .and_then(|message| crate::notifications::preview(&message.body)),
+                            _ => None,
+                        };
+                        let title = thread.map_or_else(|| "Kiln".to_string(), |thread| thread.title.clone());
+                        crate::notifications::show(title, reply.unwrap_or_else(|| generic.to_string()));
                     }
                     // Text within an unfinished word changes nothing on screen.
                     if delta && shown(this) == before {

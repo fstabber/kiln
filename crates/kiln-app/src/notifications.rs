@@ -1,4 +1,4 @@
-//! System notifications contain no conversation content.
+//! System notifications show the thread title and the start of the agent's message.
 use kiln_agent::AgentEvent;
 
 pub(crate) fn for_event(event: &AgentEvent, enabled: bool, canceled: bool) -> Option<&'static str> {
@@ -16,7 +16,29 @@ pub(crate) fn for_event(event: &AgentEvent, enabled: bool, canceled: bool) -> Op
     }
 }
 
-pub(crate) fn show(body: &'static str) {
+const BODY_LIMIT: usize = 140;
+
+/// The start of an agent message: whitespace collapsed, cut at a word where it is long.
+pub(crate) fn preview(text: &str) -> Option<String> {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        let extra = word.chars().count() + usize::from(!out.is_empty());
+        if out.chars().count() + extra > BODY_LIMIT {
+            if out.is_empty() {
+                out.extend(word.chars().take(BODY_LIMIT));
+            }
+            out.push('…');
+            return Some(out);
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub(crate) fn show(title: String, body: String) {
     // Desktop notification services can block; never wait for them on the UI thread.
     let _ = std::thread::Builder::new()
         .name("system-notification".into())
@@ -28,7 +50,7 @@ pub(crate) fn show(body: &'static str) {
             }
 
             let mut notification = notify_rust::Notification::new();
-            notification.appname("Kiln").summary("Kiln").body(body);
+            notification.appname("Kiln").summary(&title).body(&body);
 
             #[cfg(windows)]
             match register_windows_app_id() {
@@ -104,6 +126,15 @@ mod tests {
         assert!(for_event(&done, true, true).is_none());
         assert!(for_event(&AgentEvent::Stopped, true, false).is_none());
         assert!(for_event(&AgentEvent::TextDelta("private".into()), true, false).is_none());
+    }
+
+    #[test]
+    fn previews_collapse_whitespace_and_truncate() {
+        assert_eq!(preview("  Hello\n\n world  ").as_deref(), Some("Hello world"));
+        assert_eq!(preview("   "), None);
+        let cut = preview(&"word ".repeat(100)).unwrap();
+        assert!(cut.chars().count() <= BODY_LIMIT + 1);
+        assert!(cut.ends_with("word…"));
     }
 
     #[test]
