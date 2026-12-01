@@ -7,6 +7,12 @@ name: Release
 on:
   push:
     branches: [main]
+  # Builds and publishes a draft release that an earlier run left unfinished.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the existing draft release, such as 0.0.3
+        required: true
 
 permissions:
   contents: read
@@ -22,22 +28,48 @@ jobs:
       contents: write
       pull-requests: write
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
-      tag: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
+      created: ${{ steps.target.outputs.created }}
+      tag: ${{ steps.target.outputs.tag }}
+      version: ${{ steps.target.outputs.version }}
     steps:
       - id: release
+        if: github.event_name == 'push'
         uses: googleapis/release-please-action@v4
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-      - if: steps.release.outputs.release_created
+      # release-please only reports a release it created on this run. A run
+      # that finds the draft already made, such as a rerun, reports nothing, so
+      # a manual run names the draft to build.
+      - id: target
+        env:
+          RELEASED: ${{ steps.release.outputs.release_created }}
+          RELEASED_TAG: ${{ steps.release.outputs.tag_name }}
+          RELEASED_VERSION: ${{ steps.release.outputs.version }}
+          DISPATCHED_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            version=$DISPATCHED_VERSION
+            tag="v$version"
+          elif [[ $RELEASED == true ]]; then
+            version=$RELEASED_VERSION
+            tag=$RELEASED_TAG
+          else
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "created=true"
+            echo "version=$version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.target.outputs.created == 'true'
         uses: actions/checkout@v5
         with:
-          ref: ${{ steps.release.outputs.tag_name }}
-      - if: steps.release.outputs.release_created
+          ref: ${{ steps.target.outputs.tag }}
+      - if: steps.target.outputs.created == 'true'
         env:
-          VERSION: ${{ steps.release.outputs.version }}
+          VERSION: ${{ steps.target.outputs.version }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [[ $version != "$VERSION" ]]; then
@@ -49,6 +81,8 @@ jobs:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
     strategy:
+      # One failed architecture must not cancel the other one's build.
+      fail-fast: false
       matrix:
         arch: [aarch64, x86_64]
     runs-on: macos-latest
@@ -94,6 +128,7 @@ jobs:
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
     strategy:
+      fail-fast: false
       matrix:
         # The oldest supported Ubuntu, so the binary runs on older glibc too.
         runner: [ubuntu-22.04, ubuntu-22.04-arm]
@@ -112,7 +147,15 @@ jobs:
           curl -fsSLo appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
           chmod +x appimagetool
           sudo mv appimagetool /usr/local/bin/
-      - run: packaging/linux/package.sh ${{ needs.release-please.outputs.version }}
+      # appimagetool downloads its runtime from GitHub at build time, which
+      # fails transiently, so retry the whole packaging step.
+      - name: Package (retried on transient download failures)
+        run: |
+          for attempt in 1 2 3; do
+            packaging/linux/package.sh ${{ needs.release-please.outputs.version }} && exit 0
+            sleep 30
+          done
+          exit 1
         env:
           # Runners have no FUSE to mount appimagetool with.
           APPIMAGE_EXTRACT_AND_RUN: 1
