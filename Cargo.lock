@@ -2858,6 +2858,7 @@ dependencies = [
  "blocking",
  "cc",
  "chrono",
+ "embed-resource",
  "encoding_rs",
  "gpui",
  "gpui_platform",
