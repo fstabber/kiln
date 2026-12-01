@@ -25,6 +25,50 @@ pub enum Capability {
     Exec,
 }
 
+impl Capability {
+    /// What the capability lets an agent do, for the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            Capability::ProjectFiles => "project files",
+            Capability::OutsideFiles => "files outside the project",
+            Capability::Network => "network",
+            Capability::Exec => "commands and setup files",
+        }
+    }
+}
+
+/// A standing approval the user gave in one thread: requests from `tool`
+/// that need `capability` go ahead without asking. A policy of Deny still
+/// wins, since such requests never reach the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub tool: String,
+    pub capability: Capability,
+}
+
+/// Whether `policy` and `grants` together let a request from `tool` needing
+/// `needed` go ahead without asking. A request that needs nothing is not let through.
+pub fn granted(policy: &Policy, grants: &[Grant], tool: &str, needed: &[Capability]) -> bool {
+    !needed.is_empty()
+        && needed.iter().all(|&capability| {
+            policy.decide(capability) == Decision::Allow
+                || grants.iter().any(|grant| grant.tool == tool && grant.capability == capability)
+        })
+}
+
+/// The grants that let a request from `tool` needing `needed` through next
+/// time: one for each capability the policy would still ask about.
+pub fn grants_for(policy: &Policy, tool: &str, needed: &[Capability]) -> Vec<Grant> {
+    let mut grants: Vec<Grant> = Vec::new();
+    for &capability in needed {
+        let grant = Grant { tool: tool.to_owned(), capability };
+        if policy.decide(capability) == Decision::Ask && !grants.contains(&grant) {
+            grants.push(grant);
+        }
+    }
+    grants
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decision {
     Allow,
@@ -169,6 +213,19 @@ mod tests {
         assert_eq!(p.decide(Capability::Network), Decision::Ask);
         assert_eq!(p.decide(Capability::OutsideFiles), Decision::Deny);
         assert_eq!(p.decide(Capability::Exec), Decision::Ask);
+    }
+
+    #[test]
+    fn grants_cover_only_their_tool_and_what_the_policy_asks_about() {
+        let policy = Policy::default();
+        let needed = [Capability::ProjectFiles, Capability::Exec, Capability::Exec];
+        let grants = grants_for(&policy, "File change", &needed);
+        assert_eq!(grants, vec![Grant { tool: "File change".into(), capability: Capability::Exec }]);
+        assert!(granted(&policy, &grants, "File change", &needed));
+        assert!(!granted(&policy, &grants, "Shell", &needed));
+        assert!(!granted(&policy, &grants, "File change", &[Capability::Network]));
+        assert!(!granted(&policy, &grants, "File change", &[]));
+        assert!(grants_for(&policy, "Read", &[Capability::OutsideFiles]).is_empty());
     }
 
     #[test]

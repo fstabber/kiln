@@ -176,6 +176,8 @@ mod tests {
         t.session_id = Some("sess-1".into());
         t.model = Some("claude-sonnet-5-5".into());
         t.policy.network = Decision::Allow;
+        let grant = kiln_core::policy::Grant { tool: "Bash".into(), capability: kiln_core::policy::Capability::Exec };
+        t.grants.push(grant.clone());
         t.updated_at = 42;
         t.settled = true;
         store.settled_collapsed = true;
@@ -215,6 +217,7 @@ mod tests {
         assert_eq!(t.model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(t.permission_mode, PermissionMode::Manual);
         assert_eq!(t.policy.network, Decision::Allow);
+        assert_eq!(t.grants, vec![grant]);
         assert_eq!((t.updated_at, t.settled), (42, true));
         assert!(back.settled_collapsed);
         assert_eq!(back.projects[0].icon.as_deref(), Some(Path::new("/pictures/mark.png")));

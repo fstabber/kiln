@@ -72,6 +72,8 @@ pub struct ApprovalRequest {
     pub summary: String,
     /// Not empty when the agent asks rather than seeks approval.
     pub questions: Vec<Question>,
+    /// What allowing it lets the agent do; empty for questions.
+    pub needs: Vec<kiln_core::policy::Capability>,
     pub(crate) reply: Reply,
 }
 

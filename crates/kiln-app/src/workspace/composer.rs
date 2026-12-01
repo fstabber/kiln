@@ -10,12 +10,15 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
     SharedString, Window,
 };
-use kiln_core::policy::{Decision, PermissionMode};
+use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::{Agent, Attachment, Effort, FollowUp, Prompt, Status, Thread};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const SCROLLBAR_GUTTER: f32 = 10.;
+
+/// Picks one rule out of a thread's policy.
+type Rule = fn(&mut Policy) -> &mut Decision;
 
 impl Workspace {
     pub(super) fn suggest_files(&mut self, cx: &mut Context<Self>) {
@@ -547,28 +550,24 @@ impl Workspace {
         self.save();
     }
 
-    fn set_web_access(&mut self, id: u64, access: Decision) {
+    fn set_policy(&mut self, id: u64, rule: Rule, decision: Decision) {
         let Some(thread) = self.store.thread_mut(id) else { return };
         if thread.status == Status::Running || thread.permission_mode != PermissionMode::Manual {
             return;
         }
-        thread.policy.network = access;
+        *rule(&mut thread.policy) = decision;
         self.save();
     }
 
-    /// Composer picker for the next turn's provider mode and Manual web rules.
+    /// Composer picker for the thread's provider mode, Manual policy, and
+    /// standing approvals. Settings apply from the next turn; a standing
+    /// approval can be revoked at any time.
     pub(super) fn permission_picker(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let mode = thread.permission_mode;
+        let running = thread.status == Status::Running;
         let (icon, color) = permission_icon(mode, theme);
         let label = div().font_weight(FontWeight::MEDIUM).child(permission_label(mode));
-        // The mode applies from the next turn, so it stays put while one runs.
-        if thread.status == Status::Running {
-            return div().id("permission-picker").flex().flex_shrink_0().items_center().gap_1p5().h(px(26.))
-                .px_2().text_xs().text_color(theme.muted).tooltip(tip("Permissions change after this turn", theme))
-                .child(assets::icon(icon, 13.).text_color(color)).child(label)
-                .into_any_element();
-        }
         let button = self.footer_button("permission-picker", Menu::Permissions, cx)
             .child(assets::icon(icon, 13.).text_color(color))
             .child(label);
@@ -576,7 +575,7 @@ impl Workspace {
             return self.footer_picker(button, None, window, cx).into_any_element();
         }
         let id = thread.id;
-        let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(285.));
+        let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(300.));
         for &choice in thread.agent.permission_modes() {
             let (key, detail) = match choice {
                 PermissionMode::Manual => ("permissions-manual", "Review approval requests"),
@@ -586,45 +585,109 @@ impl Workspace {
             let (icon, color) = permission_icon(choice, theme);
             menu = menu.child(
                 self.icon_menu_item(key, icon, color, permission_label(choice), Some(detail), mode == choice)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.set_permission_mode(id, choice);
-                        cx.notify();
-                    })),
+                    // The mode applies from the next turn, so it stays put while one runs.
+                    .when(running, |d| d.opacity(0.5))
+                    .when(!running, |d| d.cursor_pointer().hover(|h| h.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.set_permission_mode(id, choice);
+                            cx.notify();
+                        }))),
             );
         }
         if mode == PermissionMode::Manual {
             let codex = thread.agent == Agent::Codex;
-            menu = menu.child(
-                div().mt_1().border_t_1().border_color(theme.border)
-                    .px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted).child(if codex { "Web search" } else { "Web search and fetch" }),
-            );
-            for (key, access, label, icon) in [
-                ("web-ask", Decision::Ask, "Ask first", assets::Icon::MessageCircleQuestion),
-                ("web-allow", Decision::Allow, "Allow", assets::Icon::Globe),
-                ("web-block", Decision::Deny, "Block", assets::Icon::Ban),
-            ] {
-                if codex && access == Decision::Ask {
-                    continue;
-                }
-                let selected = thread.policy.network == access
-                    || (codex && access == Decision::Deny && thread.policy.network == Decision::Ask);
+            menu = menu.child(self.menu_heading("Ask before"));
+            let web = if codex { "Web search" } else { "Web search and fetch" };
+            // Codex cannot ask about web search, so asking means no search.
+            let network = match thread.policy.network {
+                Decision::Ask if codex => Decision::Deny,
+                network => network,
+            };
+            let web_choices: &[Decision] =
+                if codex { &[Decision::Allow, Decision::Deny] } else { &[Decision::Ask, Decision::Allow, Decision::Deny] };
+            let all = [Decision::Ask, Decision::Allow, Decision::Deny];
+            let rows: [(&'static str, &'static str, Decision, &[Decision], Rule); 4] = [
+                ("policy-exec", "Commands", thread.policy.exec, &all, |p| &mut p.exec),
+                ("policy-project", "Project files", thread.policy.project_files,
+                    &[Decision::Ask, Decision::Allow], |p| &mut p.project_files),
+                ("policy-outside", "Outside the project", thread.policy.outside_files, &all, |p| &mut p.outside_files),
+                ("policy-web", web, network, web_choices, |p| &mut p.network),
+            ];
+            for (key, label, current, choices, rule) in rows {
+                menu = menu.child(self.policy_row(id, key, label, current, choices, rule, !running, cx));
+            }
+        }
+        if !thread.grants.is_empty() {
+            menu = menu.child(self.menu_heading("Always allowed in this thread"));
+            for (n, grant) in thread.grants.iter().enumerate() {
+                let revoked = grant.clone();
                 menu = menu.child(
-                    self.icon_menu_item(key, icon, theme.muted, label, None, selected)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.set_web_access(id, access);
-                            cx.notify();
-                        })),
+                    div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().text_sm().text_color(theme.text)
+                        .child(div().flex_1().min_w_0().truncate().child(grant.tool.clone()))
+                        .child(div().text_xs().text_color(theme.muted).child(grant.capability.label()))
+                        .child(
+                            div().id(SharedString::from(format!("grant-revoke-{n}"))).px_1p5().rounded_md()
+                                .text_xs().text_color(theme.muted).cursor_pointer()
+                                .hover(|h| h.bg(theme.hover).text_color(theme.text))
+                                .tooltip(tip("Revoke: ask again next time", theme))
+                                .child("Revoke")
+                                .on_click(cx.listener(move |this, _, _, cx| this.revoke_grant(id, &revoked, cx))),
+                        ),
                 );
             }
         }
-        menu = menu.child(
-            div().px_2().pt_1p5().pb_1().text_xs().text_color(theme.muted)
-                .child("Changes apply to the next turn."),
-        );
+        let note = if running { "Settings change after this turn." } else { "Changes apply to the next turn." };
+        menu = menu.child(div().px_2().pt_1p5().pb_1().text_xs().text_color(theme.muted).child(note));
         self.footer_picker(button, Some(menu), window, cx).into_any_element()
+    }
+
+    fn menu_heading(&self, text: &'static str) -> gpui::Div {
+        div().mt_1().border_t_1().border_color(self.theme.border)
+            .px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.theme.muted).child(text)
+    }
+
+    /// One policy rule with a choice of decisions.
+    #[allow(clippy::too_many_arguments)]
+    fn policy_row(
+        &self,
+        id: u64,
+        key: &'static str,
+        label: &'static str,
+        current: Decision,
+        choices: &[Decision],
+        rule: Rule,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        let mut chips = div().flex().flex_shrink_0().gap_0p5().p_0p5().rounded_md().bg(theme.selected);
+        for &choice in choices {
+            let text = match choice {
+                Decision::Ask => "Ask",
+                Decision::Allow => "Allow",
+                Decision::Deny => "Block",
+            };
+            let active = choice == current;
+            chips = chips.child(
+                div().id(SharedString::from(format!("{key}-{text}"))).px_1p5().rounded(px(4.)).text_xs()
+                    .when(active, |d| d.bg(theme.card).text_color(theme.text).font_weight(FontWeight::MEDIUM))
+                    .when(!active, |d| d.text_color(theme.muted))
+                    .when(enabled && !active, |d| {
+                        d.cursor_pointer().hover(|h| h.text_color(theme.text))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_policy(id, rule, choice);
+                                cx.notify();
+                            }))
+                    })
+                    .child(text),
+            );
+        }
+        div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().text_sm().text_color(theme.text)
+            .when(!enabled, |d| d.opacity(0.6))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(chips)
     }
 
     /// A menu row led by an interface icon.
@@ -638,8 +701,9 @@ impl Workspace {
         active: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        // The caller adds the pointer and hover when the row can be picked.
         div().id(id).flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().rounded_md().text_sm()
-            .text_color(theme.text).cursor_pointer().hover(|h| h.bg(theme.hover))
+            .text_color(theme.text)
             .child(assets::icon(icon, 14.).text_color(color))
             .child(div().flex_1().child(label))
             .when_some(hint, |d, hint| d.child(div().text_xs().text_color(theme.muted).child(hint)))

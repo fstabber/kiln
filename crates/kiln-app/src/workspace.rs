@@ -24,6 +24,7 @@ use crate::text_input::{self, InputEvent, TextInput};
 use crate::theme::{ui_font, Theme, MONO};
 use crate::transcript::{self, markdown, selection, shell, Entry};
 use crate::{assets, file_reference, media, visualization};
+use crate::tooltip::tip;
 use gpui::{
     anchored, deferred, div, img, list, point, prelude::*, px, rgb, svg, AnchoredPositionMode,
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, ListAlignment,
@@ -35,7 +36,7 @@ use kiln_agent::{
     Client,
 };
 use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, DEFAULT_COMMIT_TYPE};
-use kiln_core::policy::PermissionMode;
+use kiln_core::policy::{self, PermissionMode};
 use kiln_core::settings::WindowFrame;
 use kiln_core::{
     title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, Prompt, Role, Status,
@@ -236,6 +237,31 @@ pub(crate) enum Menu {
     Comparison,
     /// The branch or commit the changes panel compares against.
     ComparisonBase,
+}
+
+/// How the user answered an approval request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Deny,
+    Once,
+    /// Allow it, and its like for the rest of the thread.
+    Always,
+}
+
+/// Answer `request` and say in the thread what happened. `granted` when a
+/// standing approval answered rather than the user.
+fn answer_note(client: &Client, request: &ApprovalRequest, allow: bool, granted: bool) -> String {
+    match client.respond(request, allow) {
+        Ok(()) => {
+            let decision = match (allow, granted) {
+                (true, true) => "✓ Allowed for this thread",
+                (true, false) => "✓ Allowed",
+                (false, _) => "✗ Denied",
+            };
+            format!("{decision}: {}\n{}", request.tool, request.summary)
+        }
+        Err(error) => format!("Could not answer the approval: {error}"),
+    }
 }
 
 /// Kiln's saved state, read before the window opens so the window can take its saved frame.
@@ -1643,8 +1669,12 @@ impl Workspace {
             AgentEvent::Context(usage) => thread.context = Some(usage),
             AgentEvent::ApprovalRequested(request) => {
                 if let Some(turn) = self.turns.get_mut(&id).filter(|turn| !turn.process.stop_requested()) {
-                    turn.approvals.push(request);
-                    questions::sync(turn);
+                    if policy::granted(&thread.policy, &thread.grants, &request.tool, &request.needs) {
+                        thread.messages.push(Message::notice(answer_note(&turn.client, &request, true, true)));
+                    } else {
+                        turn.approvals.push(request);
+                        questions::sync(turn);
+                    }
                 }
             }
             AgentEvent::ApprovalResolved(request) => {
@@ -1696,7 +1726,7 @@ impl Workspace {
         id: u64,
         started: Instant,
         request_id: &ApprovalId,
-        allow: bool,
+        answer: Answer,
         cx: &mut Context<Self>,
     ) {
         let Some(turn) = self.turns.get_mut(&id) else { return };
@@ -1704,18 +1734,35 @@ impl Workspace {
             return;
         }
         let Some(index) = turn.approvals.iter().position(|request| &request.id == request_id) else { return };
+        let Some(thread) = self.store.thread_mut(id) else { return };
         let request = turn.approvals.remove(index);
-        let note = match turn.client.respond(&request, allow) {
-            Ok(()) => {
-                let decision = if allow { "✓ Allowed" } else { "✗ Denied" };
-                format!("{decision}: {}\n{}", request.tool, request.summary)
+        let allow = answer != Answer::Deny;
+        thread.touch(now());
+        thread.messages.push(Message::notice(answer_note(&turn.client, &request, allow, false)));
+        if answer == Answer::Always {
+            for grant in policy::grants_for(&thread.policy, &request.tool, &request.needs) {
+                if !thread.grants.contains(&grant) {
+                    thread.grants.push(grant);
+                }
             }
-            Err(error) => format!("Could not answer the approval: {error}"),
-        };
-        if let Some(thread) = self.store.thread_mut(id) {
-            thread.touch(now());
-            thread.messages.push(Message::notice(note));
+            // Requests already waiting that the new grant covers go ahead too.
+            let (covered, waiting) = std::mem::take(&mut turn.approvals).into_iter().partition(|waiting: &ApprovalRequest| {
+                policy::granted(&thread.policy, &thread.grants, &waiting.tool, &waiting.needs)
+            });
+            turn.approvals = waiting;
+            for request in covered {
+                thread.messages.push(Message::notice(answer_note(&turn.client, &request, true, true)));
+            }
+            questions::sync(turn);
         }
+        self.save();
+        cx.notify();
+    }
+
+    /// Withdraw a standing approval; requests it covered ask again.
+    pub(crate) fn revoke_grant(&mut self, id: u64, grant: &policy::Grant, cx: &mut Context<Self>) {
+        let Some(thread) = self.store.thread_mut(id) else { return };
+        thread.grants.retain(|kept| kept != grant);
         self.save();
         cx.notify();
     }
@@ -1737,6 +1784,18 @@ impl Workspace {
                     .child(label)
             };
             let (started, allow_id, deny_id) = (turn.started, request.id.clone(), request.id.clone());
+            let always_id = request.id.clone();
+            let grants = self.store.thread(id)
+                .map(|thread| policy::grants_for(&thread.policy, &request.tool, &request.needs))
+                .unwrap_or_default();
+            let always = (!grants.is_empty()).then(|| {
+                let reach = grants.iter().map(|grant| grant.capability.label()).collect::<Vec<_>>().join(" and ");
+                button(format!("always{i}"), "Always allow", false)
+                    .tooltip(tip(format!("Let {} use {reach} for the rest of this thread", request.tool), theme))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.decide(id, started, &always_id, Answer::Always, cx);
+                    }))
+            });
             col = col.child(centered(
                 div().flex().items_start().gap_2().w_full()
                     .p_3().mb_2().rounded(px(12.)).bg(theme.card)
@@ -1751,11 +1810,12 @@ impl Workspace {
                     )
                     .child(button(format!("deny{i}"), "Deny", false)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.decide(id, started, &deny_id, false, cx);
+                            this.decide(id, started, &deny_id, Answer::Deny, cx);
                         })))
+                    .children(always)
                     .child(button(format!("allow{i}"), "Allow", true)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.decide(id, started, &allow_id, true, cx);
+                            this.decide(id, started, &allow_id, Answer::Once, cx);
                         }))),
             ).flex_shrink_0());
         }

@@ -76,6 +76,9 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `providers` | — | Open Providers settings with Claude Code found and Codex missing. |
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |
+| `approval` | — | Have a stand-in agent ask to run a sample command on the shown thread. |
+| `always` | — | Always allow the approval request in front for the rest of the thread. |
+| `permissions` | — | Open the shown thread's Permissions menu. |
 | `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `hold` | — | Keep the current frame for its duration. |
 

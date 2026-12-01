@@ -1,7 +1,7 @@
 use super::agent::{Agent, Effort};
 use super::message::{Attachment, Message, Prompt, Role};
 use crate::checkout::Checkout;
-use crate::policy::{PermissionMode, Policy};
+use crate::policy::{Grant, PermissionMode, Policy};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -40,6 +40,9 @@ pub struct Thread {
     #[serde(default)]
     pub permission_mode: PermissionMode,
     pub policy: Policy,
+    /// Requests the user chose to always allow in this thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
     pub messages: Vec<Message>,
     /// Provider session id, used to resume the conversation.
     pub session_id: Option<String>,
@@ -124,6 +127,7 @@ impl Thread {
             status: Status::Idle,
             permission_mode: PermissionMode::default(),
             policy: Policy::default(),
+            grants: vec![],
             messages: vec![],
             session_id: None,
             updated_at: now,

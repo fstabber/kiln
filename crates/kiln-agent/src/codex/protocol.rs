@@ -55,6 +55,7 @@ pub(super) fn questions(id: &Value, params: &Value) -> Option<ApprovalRequest> {
         tool: "Question".into(),
         summary: questions.iter().map(|question| question.text.as_str()).collect::<Vec<_>>().join("\n"),
         questions,
+        needs: Vec::new(),
         reply: Reply::Answers,
     })
 }
@@ -322,11 +323,18 @@ pub(super) fn approval(
     } else {
         Decision::Allow
     };
+    let mut needs = Vec::new();
+    for capability in needed {
+        if !needs.contains(&capability) {
+            needs.push(capability);
+        }
+    }
     let request = ApprovalRequest {
         id: ApprovalId(id.clone()),
         tool: tool.to_string(),
         summary,
         questions: Vec::new(),
+        needs,
         reply: permissions.map_or(Reply::Decision, Reply::Permissions),
     };
     Some((request, decision))
@@ -455,6 +463,7 @@ mod tests {
         let (request, decision) = approval(method, &id, &params, &items, &turn).unwrap();
         assert_eq!(decision, Decision::Ask);
         assert!(request.summary.contains("touch kiln-test"));
+        assert_eq!(request.needs, vec![Capability::Exec]);
         assert_eq!(
             response(&request, true),
             json!({ "id": id, "result": { "decision": "accept" } })

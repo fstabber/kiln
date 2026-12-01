@@ -44,7 +44,17 @@ impl Workspace {
                 self.panel_mut(id).open = *open;
             }
             Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
-            Action::Question => self.preview_question()?,
+            Action::Question => self.preview_request(QUESTIONS)?,
+            Action::Approval => self.preview_request(COMMAND)?,
+            Action::Always => {
+                let id = self.selected.ok_or("always needs a conversation scene")?;
+                let turn = self.turns.get(&id).ok_or("always needs an approval request")?;
+                let request = turn.approvals.first().ok_or("always needs an approval request")?.id.clone();
+                let started = turn.started;
+                self.decide(id, started, &request, Answer::Always, cx);
+                self.transcript_built = None;
+            }
+            Action::Permissions => self.menu = Some(Menu::Permissions),
             Action::Pick { choice } => {
                 let id = self.selected.ok_or("pick needs a conversation scene")?;
                 let request = self.turns.get(&id).and_then(|turn| turn.approvals.first())
@@ -109,11 +119,14 @@ const QUESTIONS: &str = r#"{"type":"control_request","request_id":"preview","req
 {"question":"Which platforms should the first release support?","header":"Platforms","multiSelect":true,"options":[
 {"label":"macOS","description":""},{"label":"Linux","description":""},{"label":"Windows","description":""}]}]}}}"#;
 
+/// A sample command for approval, as Claude asks for it.
+const COMMAND: &str = r#"{"type":"control_request","request_id":"preview-command","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"preview-command","input":{"command":"cargo test -p kiln-core","description":"Run the core tests"}}}"#;
+
 impl Workspace {
-    /// Start a stand-in turn on the shown thread that asks [`QUESTIONS`].
-    fn preview_question(&mut self) -> Result<(), String> {
-        let id = self.selected.ok_or("question needs a conversation scene")?;
-        let line = QUESTIONS.replace('\n', "");
+    /// Start a stand-in turn on the shown thread that sends `request`.
+    fn preview_request(&mut self, request: &str) -> Result<(), String> {
+        let id = self.selected.ok_or("this action needs a conversation scene")?;
+        let line = request.replace('\n', "");
         // Read the prompt, ask, then wait until Kiln closes the input.
         let script = format!("IFS= read -r line; echo '{line}'; cat >/dev/null");
         let (process, client, events) = kiln_agent::claude::fixture(&script, std::env::temp_dir())

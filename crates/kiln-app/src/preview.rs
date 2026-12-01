@@ -41,6 +41,12 @@ pub(crate) enum Action {
     Question,
     /// Pick an option of the question in front, counting from zero.
     Pick { choice: usize },
+    /// Have the agent ask to run a sample command, waiting for approval.
+    Approval,
+    /// Always allow the approval request in front for the rest of the thread.
+    Always,
+    /// Open the shown thread's Permissions menu.
+    Permissions,
     /// Settle the shown thread.
     Settle,
     Hold,

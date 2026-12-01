@@ -229,6 +229,7 @@ pub(super) fn questions(id: &Value, request: &Value) -> Option<ApprovalRequest> 
         tool: ASK_TOOL.into(),
         summary: questions.iter().map(|question| question.text.as_str()).collect::<Vec<_>>().join("\n"),
         questions,
+        needs: Vec::new(),
         reply: Reply::Input(input.clone()),
     })
 }
@@ -262,6 +263,7 @@ pub(super) fn approval(id: &Value, request: &Value, turn: &Turn) -> (ApprovalReq
         tool: tool.to_string(),
         summary: describe_input(input),
         questions: Vec::new(),
+        needs: vec![capability],
         reply: Reply::Input(input.clone()),
     };
     (request, turn.policy.decide(capability), why)
