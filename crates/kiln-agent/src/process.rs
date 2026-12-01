@@ -24,13 +24,24 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new(program);
+        if let Some(path) = macos_path::get() {
+            cmd.env("PATH", path);
+        }
+        cmd
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     Command::new(program)
 }
 
 /// Where [`command`] finds a bare `program` on `PATH`, or None when it is not
 /// there. On Windows the name is tried with each `PATHEXT` extension.
 pub fn find(program: impl AsRef<OsStr>) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let path = macos_path::get().cloned();
+    #[cfg(not(target_os = "macos"))]
     let path = std::env::var_os("PATH");
     #[cfg(windows)]
     let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
@@ -73,6 +84,9 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     path.is_file()
 }
+
+#[cfg(target_os = "macos")]
+mod macos_path;
 
 /// How long a process asked to stop may take before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
