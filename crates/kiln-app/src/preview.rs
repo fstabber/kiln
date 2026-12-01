@@ -47,6 +47,11 @@ pub(crate) enum Action {
     Always,
     /// Open the shown thread's Permissions menu.
     Permissions,
+    /// Open the model picker on sample OpenCode models, optionally searching.
+    Models {
+        #[serde(default)]
+        search: String,
+    },
     /// Settle the shown thread.
     Settle,
     Hold,

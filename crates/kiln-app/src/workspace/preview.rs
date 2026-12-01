@@ -55,6 +55,37 @@ impl Workspace {
                 self.transcript_built = None;
             }
             Action::Permissions => self.menu = Some(Menu::Permissions),
+            Action::Models { search } => {
+                let direct = [
+                    ("anthropic", "Anthropic", ["Claude Opus 4.5", "Claude Sonnet 4.5", "Claude Haiku 4.5"].as_slice()),
+                    ("openai", "OpenAI", ["GPT-5", "GPT-5 mini", "o4-mini"].as_slice()),
+                    ("google", "Google", ["Gemini 2.5 Pro", "Gemini 2.5 Flash"].as_slice()),
+                ];
+                let mut choices = vec![ModelChoice { id: "default".into(), name: "OpenCode default".into() }];
+                let slug = |name: &str| name.to_lowercase().replace(' ', "-");
+                for (key, vendor, names) in direct {
+                    for name in names {
+                        choices.push(ModelChoice { id: format!("{key}/{}", slug(name)), name: format!("{vendor} / {name}") });
+                    }
+                }
+                // An OpenRouter-sized catalog, to show the list stays light at thousands of rows.
+                let routed = [
+                    ("anthropic", "Anthropic", "Claude"), ("deepseek", "DeepSeek", "DeepSeek"),
+                    ("moonshotai", "Moonshot AI", "Kimi"), ("qwen", "Qwen", "Qwen3"), ("z-ai", "Z.ai", "GLM"),
+                    ("x-ai", "xAI", "Grok"), ("meta-llama", "Meta", "Llama"), ("mistralai", "Mistral", "Mistral"),
+                ];
+                for (index, (key, maker, family)) in routed.iter().cycle().take(4000).enumerate() {
+                    let name = format!("{family} {}.{}", 1 + index / 80, index % 10);
+                    choices.push(ModelChoice {
+                        id: format!("openrouter/{key}/{}-{index}", slug(&name)),
+                        name: format!("OpenRouter / {maker}: {name}"),
+                    });
+                }
+                self.opencode_models = Some(Ok(choices));
+                self.model_search.update(cx, |input, cx| input.set_text(search, cx));
+                self.menu = Some(Menu::Model { agent: Agent::OpenCode });
+                self.model_reveal.set(true);
+            }
             Action::Pick { choice } => {
                 let id = self.selected.ok_or("pick needs a conversation scene")?;
                 let request = self.turns.get(&id).and_then(|turn| turn.approvals.first())

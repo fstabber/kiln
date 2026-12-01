@@ -24,6 +24,31 @@ pub fn icon(icon: Icon, size: f32) -> Div {
 
 pub const CLAUDE: &str = "icons/claude.svg";
 pub const OPENAI: &str = "icons/openai.svg";
+pub const OPENCODE: &str = "icons/opencode.svg";
+
+/// Model makers' marks, drawn in one color, with the maker keys model ids use.
+const MAKER_LOGOS: &[(&[&str], &str, &[u8])] = &[
+    (&["google"], "icons/google.svg", include_bytes!("../assets/icons/google.svg")),
+    (&["deepseek"], "icons/deepseek.svg", include_bytes!("../assets/icons/deepseek.svg")),
+    (&["xai", "x-ai"], "icons/xai.svg", include_bytes!("../assets/icons/xai.svg")),
+    (&["qwen"], "icons/qwen.svg", include_bytes!("../assets/icons/qwen.svg")),
+    (&["moonshotai"], "icons/moonshot.svg", include_bytes!("../assets/icons/moonshot.svg")),
+    (&["z-ai", "zai", "zhipuai"], "icons/zai.svg", include_bytes!("../assets/icons/zai.svg")),
+    (&["meta", "meta-llama"], "icons/meta.svg", include_bytes!("../assets/icons/meta.svg")),
+    (&["mistral", "mistralai"], "icons/mistral.svg", include_bytes!("../assets/icons/mistral.svg")),
+    (&["minimax"], "icons/minimax.svg", include_bytes!("../assets/icons/minimax.svg")),
+    (&["nvidia"], "icons/nvidia.svg", include_bytes!("../assets/icons/nvidia.svg")),
+    (&["cohere"], "icons/cohere.svg", include_bytes!("../assets/icons/cohere.svg")),
+    (&["perplexity"], "icons/perplexity.svg", include_bytes!("../assets/icons/perplexity.svg")),
+    (&["openrouter"], "icons/openrouter.svg", include_bytes!("../assets/icons/openrouter.svg")),
+    (&["microsoft"], "icons/microsoft.svg", include_bytes!("../assets/icons/microsoft.svg")),
+    (&["amazon", "amazon-bedrock"], "icons/amazon.svg", include_bytes!("../assets/icons/amazon.svg")),
+];
+
+/// The mark of a model maker, like `deepseek` in `openrouter/deepseek/…`.
+pub fn maker_logo(maker: &str) -> Option<&'static str> {
+    MAKER_LOGOS.iter().find(|(keys, _, _)| keys.contains(&maker)).map(|(_, path, _)| *path)
+}
 
 // GPUI rasterizes an SVG image at twice the size the file declares and shrinks it
 // with plain bilinear filtering, so each brand file declares the size it is drawn
@@ -49,23 +74,18 @@ impl AssetSource for Assets {
         Ok(match path {
             CLAUDE => Some(Cow::Borrowed(include_bytes!("../assets/icons/claude.svg"))),
             OPENAI => Some(Cow::Borrowed(include_bytes!("../assets/icons/openai.svg"))),
+            OPENCODE => Some(Cow::Borrowed(include_bytes!("../assets/icons/opencode.svg"))),
             LOGO_DARK => Some(Cow::Borrowed(include_bytes!("../assets/brand/kiln-mark-dark.svg"))),
             LOGO_LIGHT => Some(Cow::Borrowed(include_bytes!("../assets/brand/kiln-mark-light.svg"))),
             LOCKUP_DARK => Some(Cow::Borrowed(include_bytes!("../assets/brand/kiln-lockup-dark.svg"))),
             LOCKUP_LIGHT => Some(Cow::Borrowed(include_bytes!("../assets/brand/kiln-lockup-light.svg"))),
-            _ => None,
+            _ => MAKER_LOGOS.iter().find(|(_, logo, _)| *logo == path).map(|(_, _, bytes)| Cow::Borrowed(*bytes)),
         })
     }
 
     fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
-        Ok(vec![
-            CLAUDE.into(),
-            OPENAI.into(),
-            LOGO_DARK.into(),
-            LOGO_LIGHT.into(),
-            LOCKUP_DARK.into(),
-            LOCKUP_LIGHT.into(),
-        ])
+        let fixed = [CLAUDE, OPENAI, OPENCODE, LOGO_DARK, LOGO_LIGHT, LOCKUP_DARK, LOCKUP_LIGHT];
+        Ok(fixed.into_iter().chain(MAKER_LOGOS.iter().map(|(_, path, _)| *path)).map(SharedString::from).collect())
     }
 }
 

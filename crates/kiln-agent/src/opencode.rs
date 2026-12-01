@@ -13,13 +13,15 @@ use protocol::{
 use crate::process::{self, Process};
 use crate::{visualization, AgentEvent, ApprovalRequest};
 use kiln_core::policy::{Decision, PermissionMode};
-use kiln_core::Attachment;
+use kiln_core::{Attachment, ModelChoice, OPENCODE_DEFAULT_MODEL};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command};
-use std::sync::{Arc, Mutex};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Request id of `initialize`.
 const INIT: u64 = 1;
@@ -146,6 +148,123 @@ fn command(turn: &Turn) -> Command {
     // updates and can share sessions unless told not to.
     cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1").env("OPENCODE_AUTO_SHARE", "0");
     cmd
+}
+
+/// How long OpenCode may take to list its models.
+const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The models OpenCode can run, read from its local API without opening a session.
+pub fn models() -> Result<Vec<ModelChoice>, String> {
+    // The shared server can be starting on the first call, so try once more.
+    list_models().or_else(|_| {
+        thread::sleep(Duration::from_millis(500));
+        list_models()
+    })
+}
+
+fn list_models() -> Result<Vec<ModelChoice>, String> {
+    let mut cmd = crate::process::command("opencode");
+    cmd.current_dir(std::env::temp_dir())
+        .args(["api", "GET", "/api/model"])
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_AUTO_SHARE", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|error| format!("Could not start OpenCode: {error}"))?;
+    let mut output = child
+        .stdout
+        .take()
+        .ok_or_else(|| "OpenCode did not report its models.".to_string())?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = output.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < MODELS_TIMEOUT => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                // Only the child spawned above is killed.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("OpenCode took too long to list its models.".into());
+            }
+        }
+    }
+    let bytes = rx
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| "OpenCode did not report its models.".to_string())?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "OpenCode printed an unexpected model list.".to_string())?;
+    choices_from_api(&value)
+}
+
+/// The picker's choices from OpenCode's model API: enabled chat models, by name.
+fn choices_from_api(value: &Value) -> Result<Vec<ModelChoice>, String> {
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(|| "OpenCode did not return a model list.".to_string())?;
+    let mut choices = Vec::new();
+    let mut seen = HashSet::new();
+    for item in data {
+        if item["type"] != "chat" || item["enabled"] == false || item["capabilities"]["tools"] == false {
+            continue;
+        }
+        let (Some(provider), Some(model)) = (item["providerID"].as_str(), item["modelID"].as_str()) else {
+            continue;
+        };
+        let id = format!("{provider}/{model}");
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or(model);
+        choices.push(ModelChoice {
+            id,
+            name: format!("{} / {name}", provider_name(provider)),
+        });
+    }
+    if choices.is_empty() {
+        return Err("OpenCode has no models enabled.".into());
+    }
+    choices.sort_by_key(|choice| choice.name.to_lowercase());
+    let mut all = vec![ModelChoice {
+        id: OPENCODE_DEFAULT_MODEL.to_owned(),
+        name: "OpenCode default".into(),
+    }];
+    all.extend(choices);
+    Ok(all)
+}
+
+fn provider_name(id: &str) -> String {
+    match id {
+        "openrouter" => "OpenRouter".into(),
+        "opencode" => "OpenCode".into(),
+        "openai" => "OpenAI".into(),
+        "anthropic" => "Anthropic".into(),
+        "google" => "Google".into(),
+        "xai" | "x-ai" => "xAI".into(),
+        "deepseek" => "DeepSeek".into(),
+        "amazon" => "Amazon".into(),
+        "cohere" => "Cohere".into(),
+        "mistral" | "mistralai" => "Mistral".into(),
+        "meta" | "meta-llama" => "Meta".into(),
+        "minimax" => "MiniMax".into(),
+        "moonshotai" => "Moonshot".into(),
+        "nvidia" => "NVIDIA".into(),
+        "perplexity" => "Perplexity".into(),
+        "qwen" => "Qwen".into(),
+        "z-ai" => "Z.ai".into(),
+        _ => {
+            let mut chars = id.chars();
+            chars.next().map_or_else(|| id.to_owned(), |first| {
+                first.to_uppercase().collect::<String>() + chars.as_str()
+            })
+        }
+    }
 }
 
 /// State the driver keeps across the turn.
@@ -653,6 +772,34 @@ mod tests {
         assert!(choices.iter().any(|choice| choice.id == "a/b" && choice.name == "A / B"));
         assert!(choices.iter().any(|choice| choice.id == "c/d" && choice.name == "C / D"));
         assert!(model_choices(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_model_api_lists_enabled_chat_models_by_name() {
+        let value = json!({ "data": [
+            { "providerID": "openrouter", "modelID": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "type": "chat", "enabled": true },
+            { "providerID": "openrouter", "modelID": "off", "name": "Off", "type": "chat", "enabled": false },
+            { "providerID": "openrouter", "modelID": "image", "name": "Image", "type": "image", "enabled": true },
+            { "providerID": "openrouter", "modelID": "plain", "name": "Plain", "type": "chat", "capabilities": { "tools": false } },
+            { "providerID": "opencode", "modelID": "beam-free", "name": "Beam Free", "type": "chat" },
+        ]});
+        let choices = choices_from_api(&value).unwrap();
+        assert_eq!(choices[0].id, kiln_core::OPENCODE_DEFAULT_MODEL);
+        assert!(choices.iter().any(|choice| {
+            choice.id == "openrouter/openai/gpt-6.2-sol" && choice.name == "OpenRouter / GPT-6.2 Sol"
+        }));
+        assert!(choices.iter().any(|choice| choice.id == "opencode/beam-free"));
+        assert!(!choices.iter().any(|choice| choice.id == "openrouter/off"));
+        assert!(!choices.iter().any(|choice| choice.id == "openrouter/image"));
+        assert!(!choices.iter().any(|choice| choice.id == "openrouter/plain"));
+    }
+
+    #[test]
+    #[ignore = "requires the OpenCode CLI"]
+    fn live_opencode_lists_models() {
+        let choices = models().unwrap();
+        assert!(choices.len() > 1, "the picker needs more than the configured default");
+        assert!(choices.iter().any(|choice| choice.id == kiln_core::OPENCODE_DEFAULT_MODEL));
     }
 
     #[test]

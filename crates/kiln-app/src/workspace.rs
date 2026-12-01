@@ -8,6 +8,7 @@ mod panel;
 use panel::{Panel, Tab};
 mod checkout_menu;
 mod composer;
+mod model_picker;
 mod conversation;
 mod project_icon;
 mod project_menu;
@@ -28,7 +29,7 @@ use crate::tooltip::tip;
 use gpui::{
     anchored, deferred, div, img, list, point, prelude::*, px, rgb, svg, AnchoredPositionMode,
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, MouseButton, PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollHandle,
+    ListState, MouseButton, PathPromptOptions, Pixels, Point, Render, RenderImage,
     SharedString, Task, WeakEntity, Window,
 };
 use kiln_agent::{
@@ -39,8 +40,8 @@ use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, 
 use kiln_core::policy::{self, PermissionMode};
 use kiln_core::settings::WindowFrame;
 use kiln_core::{
-    title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, Prompt, Role, Status,
-    Store, Thread, NEW_THREAD_TITLE,
+    title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, ModelChoice, Prompt,
+    Role, Status, Store, Thread, NEW_THREAD_TITLE,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -115,6 +116,13 @@ pub struct Workspace {
     preview_view: crate::preview::View,
     changes: changes::Changes,
     comparison_input: Entity<TextInput>,
+    /// Filters the model picker; OpenCode can offer hundreds of models.
+    model_search: Entity<TextInput>,
+    /// The model picker's highlighted row; follows the first match until moved.
+    model_highlight: Cell<usize>,
+    /// Scroll the highlighted model into view at the next draw.
+    model_reveal: Cell<bool>,
+    model_catalog: std::cell::RefCell<Option<Rc<model_picker::Catalog>>>,
     /// Each thread's right panel; a thread without one shows the default.
     panels: HashMap<u64, Panel>,
     panel_width: f32,
@@ -149,6 +157,9 @@ pub struct Workspace {
     pub(crate) usage: crate::settings::usage::UsageState,
     /// Which providers' tools are installed, checked in the background at start.
     pub(crate) providers: crate::settings::providers::ProvidersState,
+    /// OpenCode's models for its picker, read the first time it is needed.
+    pub(crate) opencode_models: Option<Result<Vec<ModelChoice>, String>>,
+    opencode_models_load: Option<Task<()>>,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
@@ -195,7 +206,7 @@ pub struct Workspace {
     pub(crate) menu_at: Point<Pixels>,
     /// The preview of a thread being dragged; gone once the drag ends.
     pub(crate) thread_drag: WeakEntity<sidebar::ThreadDrag>,
-    model_scroll: ScrollHandle,
+    model_scroll: gpui::UniformListScrollHandle,
     model_scroll_grab: Rc<Cell<Option<Pixels>>>,
     /// The open project menu reports that the picked file is no icon.
     pub(crate) icon_rejected: bool,
@@ -225,7 +236,7 @@ impl Drop for Workspace {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Menu {
     NewThread,
-    Model { agent: Agent, expanded: bool, choosing_provider: bool },
+    Model { agent: Agent },
     Effort,
     Permissions,
     Project,
@@ -392,6 +403,17 @@ impl Workspace {
         .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
         cx.subscribe(&comparison_input, |_, _, _, cx| cx.notify()).detach();
+        let model_search = cx.new(|cx| TextInput::new("Search models…", window, cx));
+        cx.subscribe_in(&model_search, window, |this, _, ev, window, cx| match ev {
+            InputEvent::Changed => {
+                this.reset_model_scroll();
+                this.model_highlight.set(model_picker::FIRST_MATCH);
+                cx.notify();
+            }
+            InputEvent::Submit => this.choose_highlighted_model(window, cx),
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) => {}
+        })
+        .detach();
         let mut this = Self {
             #[cfg(feature = "preview")]
             preview_view: crate::preview::View::Workspace,
@@ -402,6 +424,10 @@ impl Workspace {
             turns: HashMap::new(),
             changes: changes::Changes::new(),
             comparison_input,
+            model_search,
+            model_highlight: Cell::new(model_picker::FIRST_MATCH),
+            model_reveal: Cell::new(false),
+            model_catalog: Default::default(),
             panels,
             panel_width,
             sidebar_width,
@@ -419,6 +445,8 @@ impl Workspace {
             spelling: Default::default(),
             usage: Default::default(),
             providers: Default::default(),
+            opencode_models: None,
+            opencode_models_load: None,
             image_lightbox: None,
             palette: None,
             palette_input,
@@ -443,7 +471,7 @@ impl Workspace {
             menu: None,
             menu_at: Point::default(),
             thread_drag: WeakEntity::new_invalid(),
-            model_scroll: ScrollHandle::new(),
+            model_scroll: gpui::UniformListScrollHandle::new(),
             model_scroll_grab: Rc::default(),
             icon_rejected: false,
             draft_save: Task::ready(()),
@@ -783,10 +811,10 @@ impl Workspace {
         if ev.keystroke.key != "escape" || ev.is_held {
             return;
         }
-        if let Some(Menu::Model { agent, expanded, choosing_provider: true }) = self.menu {
-            self.menu = Some(Menu::Model { agent, expanded, choosing_provider: false });
-            cx.notify();
-        } else if self.menu.take().is_some() {
+        if let Some(menu) = self.menu.take() {
+            if matches!(menu, Menu::Model { .. }) {
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
             cx.notify();
         } else if self.suggestions_visible(window, cx) {
             self.dismissed_file_query = self.input.read(cx).reference_query();
@@ -1833,6 +1861,9 @@ impl Workspace {
             self.reset_model_scroll();
         }
         self.menu = (self.menu != Some(menu)).then_some(menu);
+        if let Some(Menu::Model { agent: Agent::OpenCode, .. }) = self.menu {
+            self.load_opencode_models(cx);
+        }
         self.icon_rejected = false;
         cx.notify();
     }
@@ -1978,7 +2009,7 @@ pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> gpu
             .text_color(rgb(0xd97757)).into_any_element(),
         Agent::Codex => svg().path(assets::OPENAI).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
-        Agent::OpenCode => assets::icon(assets::Icon::SquareTerminal, size)
+        Agent::OpenCode => svg().path(assets::OPENCODE).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
     }
 }
@@ -2004,7 +2035,7 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input] {
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search] {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),

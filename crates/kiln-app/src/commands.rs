@@ -120,6 +120,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-p", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-n", PaletteDown, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-s", PaletteToggleSettled, Some("Palette > TextInput")),
+        KeyBinding::new("up", PaletteUp, Some("ModelPicker > TextInput")),
+        KeyBinding::new("down", PaletteDown, Some("ModelPicker > TextInput")),
     ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-h", Hide, None)]);

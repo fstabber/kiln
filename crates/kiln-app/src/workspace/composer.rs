@@ -1,21 +1,18 @@
-use super::sidebar::now;
-use super::{agent_icon, centered, permission_label, FileIndex, Menu, Workspace, MENU_ROW_HEIGHT, REFRESH};
+use super::{centered, permission_label, FileIndex, Menu, Workspace, MENU_ROW_HEIGHT, REFRESH};
 use crate::theme::Theme;
 use crate::tooltip::tip;
 use crate::{assets, file_reference, media};
 use gpui::{
-    anchored, canvas, deferred, div, ease_out_quint, fill, point, prelude::*, px, rgb, size, Anchor,
-    Animation, AnimationExt, Bounds, ClickEvent, Context, DispatchPhase, ExternalPaths, Focusable,
-    FontWeight, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
+    anchored, deferred, div, ease_out_quint, prelude::*, px, rgb, Anchor,
+    Animation, AnimationExt, ClickEvent, Context, ExternalPaths, Focusable,
+    FontWeight, IntoElement,
+    PathPromptOptions,
     SharedString, Window,
 };
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::{Agent, Attachment, Effort, FollowUp, Prompt, Status, Thread};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-const SCROLLBAR_GUTTER: f32 = 10.;
 
 /// Picks one rule out of a thread's policy.
 type Rule = fn(&mut Policy) -> &mut Decision;
@@ -245,244 +242,11 @@ impl Workspace {
         self.input.update(cx, |input, cx| input.clear(cx));
     }
 
-    fn set_model(&mut self, id: u64, agent: Agent, model: &str, cx: &mut Context<Self>) {
-        if self.provider_missing(agent) {
-            return;
-        }
-        if let Some(target) = self.store.choose_model(id, agent, model, now()) {
-            self.select(Some(target), cx);
-        }
-        cx.notify();
-    }
-
     fn set_effort(&mut self, id: u64, effort: Effort, cx: &mut Context<Self>) {
         if self.store.select_effort(id, effort) {
             self.save();
             cx.notify();
         }
-    }
-
-    /// Compact picker in the composer footer; the choice applies from the next turn.
-    fn model_picker(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const PREVIEW_LEN: usize = 4;
-        const PROVIDER_CHIP_HEIGHT: f32 = 26.;
-
-        let theme = self.theme;
-        let (agent, expanded, choosing_provider) = match self.menu {
-            Some(Menu::Model { agent, expanded, choosing_provider }) => (agent, expanded, choosing_provider),
-            _ => (thread.agent, false, false),
-        };
-        let state = Menu::Model { agent, expanded, choosing_provider };
-        let button = self.footer_button("model-picker", state, cx)
-            .child(agent_icon(thread.agent, 13., theme.text))
-            .child(div().font_weight(FontWeight::MEDIUM)
-                .child(thread.model_name().to_string()));
-        if self.menu != Some(state) {
-            return self.footer_picker(button, None, window, cx);
-        }
-
-        let provider_chip = div().id("choose-model-provider").flex().items_center().gap_1p5()
-            .h(px(PROVIDER_CHIP_HEIGHT)).px_2().rounded_md().bg(theme.fill).border_1().border_color(theme.border)
-            .text_xs().font_weight(FontWeight::SEMIBOLD).cursor_pointer()
-            .when(choosing_provider, |d| d.bg(theme.selected))
-            .hover(|h| h.bg(theme.selected))
-            .child(agent_icon(agent, 13., theme.text))
-            .child(agent.name())
-            .child(assets::icon(assets::Icon::ChevronDown, 12.).text_color(theme.muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = Some(Menu::Model { agent, expanded, choosing_provider: !choosing_provider });
-                cx.notify();
-            }));
-        let header = div().flex().items_center().justify_between().px_1().pb_1()
-            .child(div().pl_1().text_xs().text_color(theme.muted).child("Models"))
-            .child(provider_chip);
-
-        // A provider that advertises its models at runtime takes precedence
-        // over the offline list Kiln ships with.
-        let models: Vec<(String, String)> = if agent == thread.agent && !thread.choices.is_empty() {
-            thread.choices.iter().map(|choice| (choice.id.clone(), choice.name.clone())).collect()
-        } else {
-            agent.models().iter().map(|model| (model.id.to_owned(), model.name.to_owned())).collect()
-        };
-        let list_height = (window.viewport_size().height - px(164.)).clamp(px(56.), px(196.));
-        let selected = (agent == thread.agent).then(|| thread.model());
-        let preview_len = models.len().min(PREVIEW_LEN);
-        let preview = &models[..preview_len];
-        let selected_below_preview = models[preview_len..].iter().find(|(id, _)| Some(id.as_str()) == selected);
-        let shown: Vec<&(String, String)> = if expanded { models.iter().collect() } else { preview.iter().collect() };
-        let overflows = px(MENU_ROW_HEIGHT * shown.len() as f32) > list_height;
-        let id = thread.id;
-        let results = div().id(SharedString::from(format!("model-options-{}-{expanded}", agent.label())))
-            .flex().flex_col().max_h(list_height).overflow_y_scroll()
-            .track_scroll(&self.model_scroll)
-            .when(overflows, |d| d.pr(px(SCROLLBAR_GUTTER)))
-            .children(shown.iter().enumerate().map(|(index, model)| {
-                let model = if !expanded && index + 1 == PREVIEW_LEN {
-                    selected_below_preview.unwrap_or(model)
-                } else {
-                    model
-                };
-                let (model_id, model_name) = model;
-                let active = Some(model_id.as_str()) == selected;
-                let clicked = model_id.clone();
-                self.menu_item(SharedString::from(model_id.clone()), None, model_name.clone(), None, active)
-                    .flex_shrink_0()
-                    .when(active, |d| d.bg(theme.selected).font_weight(FontWeight::MEDIUM))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.menu = None;
-                        this.set_model(id, agent, &clicked, cx);
-                        window.focus(&this.input.focus_handle(cx), cx);
-                    }))
-            }));
-
-        let missing = self.provider_missing(agent);
-        let not_installed = missing.then(|| {
-            div().flex().flex_col().gap_2().px_2().py_1()
-                .child(div().text_xs().text_color(theme.muted)
-                    .child(format!("{} is not installed, so its models can't be chosen.", agent.name())))
-                .child(div().flex().child(div().id("set-up-provider").flex().items_center().gap_1()
-                    .h(px(28.)).px_2().rounded_md().text_xs().text_color(theme.accent)
-                    .cursor_pointer().hover(|h| h.bg(theme.hover))
-                    .child(assets::icon(assets::Icon::Download, 12.))
-                    .child(format!("Install {}…", agent.name()))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.menu = None;
-                        this.open_providers(window, cx);
-                    }))))
-        });
-        let menu = self.menu_surface("model-menu").relative().w(px(288.)).child(header)
-            .when(!missing && agent != thread.agent && !thread.can_change_agent(), |d| {
-                d.child(div().px_2().pb_1().text_xs().text_color(theme.muted)
-                    .child("Selecting a model starts a new thread"))
-            })
-            .children(not_installed)
-            .when(!missing, |d| d.child(div().relative().child(results)
-                .when(overflows, |d| d.child(self.model_scrollbar()))))
-            .when(!missing && models.len() > PREVIEW_LEN, |d| {
-                let action_color = theme.accent.blend(theme.text.alpha(0.3));
-                let (label, icon) = if expanded {
-                    ("Show fewer models".to_string(), assets::Icon::Minus)
-                } else {
-                    (format!("Show all {} models", models.len()), assets::Icon::Plus)
-                };
-                d.child(div().flex().mt_1().child(div().id("toggle-model-list").flex().items_center().gap_1()
-                        .h(px(28.)).px_2().rounded_md().text_xs().text_color(action_color)
-                        .cursor_pointer().hover(|h| h.bg(theme.hover))
-                        .child(assets::icon(icon, 12.))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.reset_model_scroll();
-                            this.menu = Some(Menu::Model { agent, expanded: !expanded, choosing_provider: false });
-                            cx.notify();
-                        }))))
-            })
-            .when(choosing_provider, |d| {
-                // Paint above the model rows without changing the picker's size.
-                d.child(self.menu_surface("model-providers").absolute()
-                    .top(px(PROVIDER_CHIP_HEIGHT + 8.)).right_2().w(px(152.)).bg(theme.fill)
-                    .children(Agent::ALL.map(|provider| {
-                        let missing = self.provider_missing(provider);
-                        let unavailable = thread.status == Status::Running && provider != thread.agent;
-                        let hint = missing.then_some("Not installed");
-                        self.menu_item(provider.label(), Some(provider), provider.name(), hint, provider == agent)
-                            .when(provider == agent, |d| d.bg(theme.selected))
-                            .when(unavailable || missing, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if missing {
-                                    // Point to how to install it rather than offering its models.
-                                    this.menu = None;
-                                    this.open_providers(window, cx);
-                                    return;
-                                }
-                                if unavailable {
-                                    return;
-                                }
-                                if provider != agent {
-                                    this.reset_model_scroll();
-                                }
-                                this.menu = Some(Menu::Model {
-                                    agent: provider,
-                                    expanded: provider == agent && expanded,
-                                    choosing_provider: false,
-                                });
-                                cx.notify();
-                            }))
-                    })))
-            });
-        self.footer_picker(button, Some(menu), window, cx)
-    }
-
-    pub(super) fn reset_model_scroll(&self) {
-        self.model_scroll.set_offset(point(px(0.), px(0.)));
-        self.model_scroll_grab.set(None);
-    }
-
-    fn model_scrollbar(&self) -> impl IntoElement {
-        let scroll = self.model_scroll.clone();
-        let grab = self.model_scroll_grab.clone();
-        let theme = self.theme;
-        canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, _| {
-                let max_offset = scroll.max_offset().y;
-                if max_offset <= px(0.) {
-                    return;
-                }
-                let track_height = bounds.size.height - px(4.);
-                let thumb_height = (track_height * (bounds.size.height / (bounds.size.height + max_offset)))
-                    .clamp(px(16.), track_height);
-                let travel = track_height - thumb_height;
-                let track_top = bounds.top() + px(2.);
-                let thumb_top = track_top + travel * (-scroll.offset().y / max_offset);
-                let track_left = bounds.left() + px(4.);
-                let paint_bar = |top, height, color, window: &mut Window| {
-                    let mut bar = fill(Bounds::new(point(track_left, top), size(px(3.), height)), color);
-                    bar.corner_radii = px(1.5).into();
-                    window.paint_quad(bar);
-                };
-                paint_bar(track_top, track_height, theme.border.opacity(0.65), window);
-                paint_bar(thumb_top, thumb_height, theme.muted.alpha(0.56), window);
-
-                let scroll_to = move |y: Pixels, anchor: Pixels, window: &mut Window| {
-                    let progress = ((y - track_top - anchor) / travel).clamp(0., 1.);
-                    scroll.set_offset(point(px(0.), -max_offset * progress));
-                    window.refresh();
-                };
-                let drag_scroll = scroll_to.clone();
-                let start_grab = grab.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble || event.button != MouseButton::Left
-                        || !hitbox.is_hovered(window)
-                    {
-                        return;
-                    }
-                    let within_thumb = event.position.y - thumb_top;
-                    let anchor = if (px(0.)..=thumb_height).contains(&within_thumb) {
-                        within_thumb
-                    } else {
-                        thumb_height / 2.
-                    };
-                    start_grab.set(Some(anchor));
-                    scroll_to(event.position.y, anchor, window);
-                    cx.stop_propagation();
-                });
-                let moving_grab = grab.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && event.dragging() {
-                        if let Some(anchor) = moving_grab.get() {
-                            drag_scroll(event.position.y, anchor, window);
-                            cx.stop_propagation();
-                        }
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        grab.set(None);
-                    }
-                });
-            },
-        )
-        .absolute().top_0().right_0().bottom_0().w(px(SCROLLBAR_GUTTER))
     }
 
     /// Reasoning level picker beside the model; applies from the next turn.
@@ -509,7 +273,7 @@ impl Workspace {
     }
 
     /// A dropdown button in the composer footer. The caller adds its label.
-    fn footer_button(
+    pub(super) fn footer_button(
         &self,
         id: &'static str,
         menu: Menu,
@@ -521,11 +285,16 @@ impl Workspace {
             .rounded_md().text_xs().cursor_pointer()
             .when(open, |d| d.bg(theme.selected).text_color(theme.text))
             .when(!open, |d| d.text_color(theme.muted).hover(|h| h.bg(theme.hover).text_color(theme.text)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(menu, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_menu(menu, cx);
+                if matches!(menu, Menu::Model { .. }) && this.menu == Some(menu) {
+                    this.model_menu_opened(window, cx);
+                }
+            }))
     }
 
     /// Finish a footer dropdown, showing `menu` above its button when open.
-    fn footer_picker(
+    pub(super) fn footer_picker(
         &self,
         button: gpui::Stateful<gpui::Div>,
         menu: Option<gpui::Stateful<gpui::Div>>,
