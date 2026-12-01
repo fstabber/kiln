@@ -19,7 +19,7 @@ nix run github:szpolny/kiln
 
 See [installing and updating](docs/releases.md) for each platform's package and how updates work.
 
-Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code and the local `codex app-server` for Codex.
+Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code, the local `codex app-server` for Codex, and `opencode acp` for OpenCode. OpenCode decides what to ask about with its own permission rules; Kiln shows and answers those requests.
 
 ## Privacy
 
@@ -27,6 +27,7 @@ Install and sign in to the CLI for the agent you want to use and make sure it is
 - Projects and threads are stored on your machine.
 - Release builds ask GitHub Releases for new versions, sending no identifiers. You can turn this off in Settings.
 - Kiln disables Claude Code telemetry and non-essential traffic, and Codex analytics and feedback. Agents still send prompts and the context they read to their model providers.
+- Kiln turns off OpenCode's update checks and automatic session sharing. OpenCode still sends your prompts and the context it reads to the providers you signed in to.
 
 ## Building from source
 

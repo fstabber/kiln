@@ -33,8 +33,8 @@ enum UsageTab {
 
 #[derive(Default)]
 pub(crate) struct UsageState {
-    /// Each provider's last report, in `Agent::ALL` order; `None` until it first answers.
-    reports: [Option<Result<SubscriptionUsage, String>>; Agent::ALL.len()],
+    /// Each provider's last report, in `Agent::USAGE` order; `None` until it first answers.
+    reports: [Option<Result<SubscriptionUsage, String>>; Agent::USAGE.len()],
     /// Unix seconds when the last reading finished.
     checked_at: Option<u64>,
     reading: Vec<Task<()>>,
@@ -86,8 +86,8 @@ impl Workspace {
         }
         self.refresh_usage_history(cx);
         self.usage.reset_confirmation = None;
-        self.usage.pending = Agent::ALL.len();
-        self.usage.reading = Agent::ALL.into_iter().enumerate().map(|(i, agent)| {
+        self.usage.pending = Agent::USAGE.len();
+        self.usage.reading = Agent::USAGE.into_iter().enumerate().map(|(i, agent)| {
             cx.spawn(async move |this, cx| {
                 let report = blocking::unblock(move || kiln_agent::usage::read(agent)).await;
                 let _ = this.update(cx, |this, cx| {
@@ -218,7 +218,7 @@ impl Workspace {
                     }))
             }))
             .child(label("PROVIDERS"))
-            .children(Agent::ALL.into_iter().map(|agent| {
+            .children(Agent::USAGE.into_iter().map(|agent| {
                 let on = usage.provider.is_none_or(|p| p == agent);
                 let last = usage.provider == Some(agent);
                 rail_item(("usage-agent", agent as usize), theme, false)
@@ -229,7 +229,7 @@ impl Workspace {
                     .child(icon(if on { Icon::SquareCheck } else { Icon::Square }, 14.)
                         .text_color(if on { theme.accent } else { theme.muted }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let other = Agent::ALL.into_iter().find(|a| *a != agent);
+                        let other = Agent::USAGE.into_iter().find(|a| *a != agent);
                         this.usage.provider = match this.usage.provider {
                             None => other,
                             Some(p) if p == agent => Some(p),
@@ -255,7 +255,7 @@ impl Workspace {
         let theme = self.theme;
         let usage = &self.usage;
         let now = now();
-        let cards = Agent::ALL.into_iter().zip(&usage.reports)
+        let cards = Agent::USAGE.into_iter().zip(&usage.reports)
             .filter(|(agent, _)| usage.provider.is_none_or(|p| p == *agent))
             .map(|(agent, report)| {
                 let ok = report.as_ref().and_then(|r| r.as_ref().ok());
@@ -272,6 +272,7 @@ impl Workspace {
                 let footer = match agent {
                     Agent::Claude => claude_resets(theme),
                     Agent::Codex => self.codex_resets(resets, now, cx),
+                    Agent::OpenCode => div().into_any_element(),
                 };
                 div().flex().flex_col().flex_1().min_w_0().rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
                     .child(div().flex().items_center().gap_2().px_4().py_3().border_b_1().border_color(theme.border)
@@ -429,7 +430,7 @@ impl Workspace {
             .children(hovered.map(|i| {
                 let b = buckets[i];
                 let left = (i as f32 + 0.5) / range.len as f32;
-                let rows = Agent::ALL.into_iter().zip(b).filter(|(a, _)| usage.provider.is_none_or(|p| p == *a))
+                let rows = Agent::USAGE.into_iter().zip(b).filter(|(a, _)| usage.provider.is_none_or(|p| p == *a))
                     .map(|(agent, n)| div().flex().items_center().gap_2()
                         .child(div().size(px(7.)).rounded_full().bg(agent_color(theme, agent)))
                         .child(div().flex_1().text_color(theme.muted).child(agent.name()))
@@ -447,7 +448,7 @@ impl Workspace {
         let axis = div().relative().w(px(52.)).h(px(CHART_HEIGHT)).flex_shrink_0()
             .children((1..=3).map(|k| div().absolute().right(px(10.)).top(relative(1. - k as f32 / 3.)).mt(px(-7.))
                 .text_size(px(10.)).text_color(theme.muted).child(show(top * k as f64 / 3.))));
-        let legend = Agent::ALL.into_iter().filter(|a| usage.provider.is_none_or(|p| p == *a)).map(|agent| {
+        let legend = Agent::USAGE.into_iter().filter(|a| usage.provider.is_none_or(|p| p == *a)).map(|agent| {
             div().flex().items_center().gap_1p5().px_2().py_0p5().rounded(px(6.)).bg(theme.fill).text_xs()
                 .child(div().size(px(7.)).rounded_full().bg(agent_color(theme, agent)))
                 .child(agent.name())
@@ -869,6 +870,7 @@ fn agent_color(theme: Theme, agent: Agent) -> Rgba {
     match agent {
         Agent::Claude => theme.accent,
         Agent::Codex => theme.text,
+        Agent::OpenCode => theme.muted,
     }
 }
 

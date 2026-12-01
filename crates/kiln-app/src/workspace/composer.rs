@@ -276,7 +276,7 @@ impl Workspace {
         let button = self.footer_button("model-picker", state, cx)
             .child(agent_icon(thread.agent, 13., theme.text))
             .child(div().font_weight(FontWeight::MEDIUM)
-                .child(thread.agent.model_name(thread.model()).to_string()));
+                .child(thread.model_name().to_string()));
         if self.menu != Some(state) {
             return self.footer_picker(button, None, window, cx);
         }
@@ -297,12 +297,19 @@ impl Workspace {
             .child(div().pl_1().text_xs().text_color(theme.muted).child("Models"))
             .child(provider_chip);
 
-        let models = agent.models();
+        // A provider that advertises its models at runtime takes precedence
+        // over the offline list Kiln ships with.
+        let models: Vec<(String, String)> = if agent == thread.agent && !thread.choices.is_empty() {
+            thread.choices.iter().map(|choice| (choice.id.clone(), choice.name.clone())).collect()
+        } else {
+            agent.models().iter().map(|model| (model.id.to_owned(), model.name.to_owned())).collect()
+        };
         let list_height = (window.viewport_size().height - px(164.)).clamp(px(56.), px(196.));
         let selected = (agent == thread.agent).then(|| thread.model());
-        let preview = &models[..models.len().min(PREVIEW_LEN)];
-        let selected_below_preview = models[preview.len()..].iter().find(|m| Some(m.id) == selected);
-        let shown = if expanded { models } else { preview };
+        let preview_len = models.len().min(PREVIEW_LEN);
+        let preview = &models[..preview_len];
+        let selected_below_preview = models[preview_len..].iter().find(|(id, _)| Some(id.as_str()) == selected);
+        let shown: Vec<&(String, String)> = if expanded { models.iter().collect() } else { preview.iter().collect() };
         let overflows = px(MENU_ROW_HEIGHT * shown.len() as f32) > list_height;
         let id = thread.id;
         let results = div().id(SharedString::from(format!("model-options-{}-{expanded}", agent.label())))
@@ -310,19 +317,20 @@ impl Workspace {
             .track_scroll(&self.model_scroll)
             .when(overflows, |d| d.pr(px(SCROLLBAR_GUTTER)))
             .children(shown.iter().enumerate().map(|(index, model)| {
-                let model = if !expanded && index == PREVIEW_LEN - 1 {
+                let model = if !expanded && index + 1 == PREVIEW_LEN {
                     selected_below_preview.unwrap_or(model)
                 } else {
                     model
                 };
-                let model_id = model.id;
-                let active = Some(model_id) == selected;
-                self.menu_item(model_id, None, model.name, None, active)
+                let (model_id, model_name) = model;
+                let active = Some(model_id.as_str()) == selected;
+                let clicked = model_id.clone();
+                self.menu_item(SharedString::from(model_id.clone()), None, model_name.clone(), None, active)
                     .flex_shrink_0()
                     .when(active, |d| d.bg(theme.selected).font_weight(FontWeight::MEDIUM))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        this.set_model(id, agent, model_id, cx);
+                        this.set_model(id, agent, &clicked, cx);
                         window.focus(&this.input.focus_handle(cx), cx);
                     }))
             }));

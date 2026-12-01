@@ -19,6 +19,9 @@ const CODEX_REQUEST: u64 = 2;
 /// Ask the provider how much of the signed-in subscription is used. The error
 /// is a sentence to show in place of the limits.
 pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
+    if agent == Agent::OpenCode {
+        return Err("OpenCode does not report subscription limits to Kiln.".into());
+    }
     let (cmd, requests) = match agent {
         Agent::Claude => (claude_command(), vec![
             json!({ "type": "control_request", "request_id": "kiln-init", "request": { "subtype": "initialize" } }),
@@ -32,10 +35,12 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
             json!({ "method": "initialized" }),
             json!({ "id": CODEX_REQUEST, "method": "account/rateLimits/read" }),
         ]),
+        Agent::OpenCode => (crate::process::command("opencode"), vec![]),
     };
     let is_answer = |message: &Value| match agent {
         Agent::Claude => message["type"] == "control_response" && message["response"]["request_id"] == CLAUDE_REQUEST,
         Agent::Codex => message["id"] == CODEX_REQUEST,
+        Agent::OpenCode => false,
     };
     let answer = ask(cmd, &requests, is_answer).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => format!("{} is not installed.", agent.name()),
@@ -45,6 +50,7 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
     match agent {
         Agent::Claude => claude_usage(&answer),
         Agent::Codex => codex_usage(&answer),
+        Agent::OpenCode => Err("OpenCode does not report subscription limits to Kiln.".into()),
     }
 }
 

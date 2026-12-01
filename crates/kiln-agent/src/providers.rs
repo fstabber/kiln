@@ -23,6 +23,7 @@ pub fn program(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude",
         Agent::Codex => "codex",
+        Agent::OpenCode => "opencode",
     }
 }
 
@@ -45,6 +46,9 @@ fn version(agent: Agent, path: &std::path::Path) -> Option<String> {
         cmd.env("DISABLE_TELEMETRY", "1")
             .env("DISABLE_ERROR_REPORTING", "1")
             .env("DISABLE_AUTOUPDATER", "1");
+    }
+    if agent == Agent::OpenCode {
+        cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1");
     }
     let mut child = cmd.spawn().ok()?;
     let start = Instant::now();

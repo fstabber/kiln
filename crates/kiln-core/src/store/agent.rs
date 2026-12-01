@@ -7,9 +7,13 @@ pub enum Agent {
     #[default]
     Claude,
     Codex,
+    OpenCode,
 }
 
 const CODEX_DEFAULT_MODEL: &str = "gpt-6.2-sol";
+
+/// The model id that leaves OpenCode's model as the user configured it.
+pub const OPENCODE_DEFAULT_MODEL: &str = "opencode-default";
 
 // Visible models reported by Codex CLI 0.171.0's model/list.
 const CODEX_MODELS: &[Model] = &[
@@ -27,12 +31,16 @@ const CODEX_MODELS: &[Model] = &[
 ];
 
 impl Agent {
-    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::OpenCode];
+
+    /// Providers whose subscription limits Kiln reads from local CLI sessions.
+    pub const USAGE: [Self; 2] = [Self::Claude, Self::Codex];
 
     pub fn label(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
         }
     }
 
@@ -40,6 +48,7 @@ impl Agent {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+            Agent::OpenCode => "OpenCode",
         }
     }
 
@@ -57,6 +66,7 @@ impl Agent {
                 Model { id: "claude-haiku-5-5", name: "Haiku 5.5", alias: "haiku" },
             ],
             Agent::Codex => CODEX_MODELS,
+            Agent::OpenCode => &[Model { id: OPENCODE_DEFAULT_MODEL, name: "OpenCode default", alias: OPENCODE_DEFAULT_MODEL }],
         }
     }
 
@@ -65,6 +75,7 @@ impl Agent {
         match self {
             Agent::Claude => "claude-opus-5-5",
             Agent::Codex => CODEX_DEFAULT_MODEL,
+            Agent::OpenCode => OPENCODE_DEFAULT_MODEL,
         }
     }
 
@@ -72,6 +83,8 @@ impl Agent {
     pub fn efforts(self, model: &str) -> &'static [Effort] {
         match (self, model) {
             (Agent::Codex, "gpt-5.5") => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
+            // OpenCode exposes the model's variants, which stop at extra high.
+            (Agent::OpenCode, _) => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
             _ => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max],
         }
     }
@@ -100,6 +113,13 @@ impl Model {
     const fn named(id: &'static str, name: &'static str) -> Self {
         Self { id, name, alias: id }
     }
+}
+
+/// A model the provider advertised for a thread, with its display name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub id: String,
+    pub name: String,
 }
 
 /// How much the model reasons before it answers.

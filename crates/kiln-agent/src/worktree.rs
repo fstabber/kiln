@@ -75,6 +75,7 @@ pub fn local_instructions(repo: &Path, tree: &Path, agent: Agent) -> io::Result<
     let name = match agent {
         Agent::Codex => "AGENTS.override.md",
         Agent::Claude => "CLAUDE.local.md",
+        Agent::OpenCode => "AGENTS.md",
     };
     let source = repo.join(name);
     let result = (|| {

@@ -79,6 +79,7 @@ impl Workspace {
                 version: Some("2.1.0 (Claude Code)".into()),
             })),
             Some(None),
+            Some(None),
         ];
         self.settings_modal = Some(super::SettingsModal {
             focus: cx.focus_handle(),
@@ -142,6 +143,17 @@ impl Workspace {
             ),
         };
         let lead = row_tile(theme).child(agent_icon(agent, 15., theme.text));
+        let about = if agent == Agent::OpenCode && matches!(found, Some(Some(_))) {
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(about)
+                .child(hint(theme, "Uses the providers you signed in to with `opencode auth login`."))
+                .into_any_element()
+        } else {
+            about
+        };
         let badge = div()
             .flex()
             .items_center()
@@ -217,6 +229,9 @@ impl Workspace {
                         .on_click(move |_, _, cx| cx.open_url(guide)),
                 ),
             )
+            .when(agent == Agent::OpenCode, |d| {
+                d.child(hint(theme, "OpenCode uses the providers you sign in to with `opencode auth login`."))
+            })
     }
 }
 
@@ -229,6 +244,8 @@ fn index(agent: Agent) -> usize {
 fn install(agent: Agent) -> (&'static [Step], &'static str) {
     const NPM_CLAUDE: Step = Step { shell: "npm", command: "npm install -g @anthropic-ai/claude-code" };
     const NPM_CODEX: Step = Step { shell: "npm", command: "npm install -g @openai/codex" };
+    const NPM_OPENCODE: Step = Step { shell: "npm", command: "npm install -g @opencode/cli" };
+    const CURL_OPENCODE: Step = Step { shell: "Terminal", command: "curl -fsSL https://opencode.ai/v2/install | bash" };
     match agent {
         Agent::Claude => (
             if cfg!(windows) {
@@ -251,6 +268,16 @@ fn install(agent: Agent) -> (&'static [Step], &'static str) {
                 &[NPM_CODEX]
             },
             "https://developers.openai.com/codex/cli",
+        ),
+        Agent::OpenCode => (
+            if cfg!(target_os = "macos") {
+                &[CURL_OPENCODE, Step { shell: "Homebrew", command: "brew install anomalyco/tap/opencode-v2" }, NPM_OPENCODE]
+            } else if cfg!(windows) {
+                &[NPM_OPENCODE]
+            } else {
+                &[CURL_OPENCODE, NPM_OPENCODE]
+            },
+            "https://opencode.ai/docs/",
         ),
     }
 }

@@ -32,8 +32,8 @@ use gpui::{
     SharedString, Task, WeakEntity, Window,
 };
 use kiln_agent::{
-    claude, codex, process::Process, project, worktree, AgentEvent, ApprovalId, ApprovalRequest,
-    Client,
+    claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
+    ApprovalRequest, Client,
 };
 use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, DEFAULT_COMMIT_TYPE};
 use kiln_core::policy::{self, PermissionMode};
@@ -877,7 +877,7 @@ impl Workspace {
 
     fn steer(&mut self, id: u64, prompt: Prompt, cx: &mut Context<Self>) {
         let body = match self.store.thread(id).map(|thread| thread.agent) {
-            Some(Agent::Codex) => media::save_documents(&self.scratch_dir(id), &prompt.body, &prompt.attachments),
+            Some(Agent::Codex | Agent::OpenCode) => media::save_documents(&self.scratch_dir(id), &prompt.body, &prompt.attachments),
             _ => Ok(prompt.body.clone()),
         };
         let sent = match self.turns.get(&id).filter(|turn| !turn.process.stop_requested()) {
@@ -1073,7 +1073,7 @@ impl Workspace {
                 prompt
             };
             let prompt = match &scratch {
-                Some(scratch) if agent == Agent::Codex => media::save_documents(scratch, &prompt, &attachments)?,
+                Some(scratch) if matches!(agent, Agent::Codex | Agent::OpenCode) => media::save_documents(scratch, &prompt, &attachments)?,
                 _ => prompt,
             };
             Ok((dir, Prompt { body: prompt, attachments }))
@@ -1148,6 +1148,11 @@ impl Workspace {
                 permission_mode, policy, compact,
             }),
             Agent::Codex => codex::run(codex::Turn {
+                browser_socket,
+                dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
+                effort, permission_mode, policy, compact,
+            }),
+            Agent::OpenCode => opencode::run(opencode::Turn {
                 browser_socket,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact,
@@ -1576,6 +1581,7 @@ impl Workspace {
                 thread.handoff = false;
             }
             AgentEvent::Model(model) => thread.reported_model = Some(model),
+            AgentEvent::Models(choices) => thread.choices = choices,
             AgentEvent::PermissionMode(mode) => {
                 if mode != permission_mode {
                     thread.messages.push(Message::notice(format!(
@@ -1966,12 +1972,15 @@ fn centered(child: impl IntoElement) -> gpui::Div {
 }
 
 /// The provider's mark at the size of the surrounding text.
-pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> impl IntoElement {
-    let (path, color) = match agent {
-        Agent::Claude => (assets::CLAUDE, rgb(0xd97757)),
-        Agent::Codex => (assets::OPENAI, foreground),
-    };
-    svg().path(path).flex_shrink_0().size(px(size)).text_color(color)
+pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> gpui::AnyElement {
+    match agent {
+        Agent::Claude => svg().path(assets::CLAUDE).flex_shrink_0().size(px(size))
+            .text_color(rgb(0xd97757)).into_any_element(),
+        Agent::Codex => svg().path(assets::OPENAI).flex_shrink_0().size(px(size))
+            .text_color(foreground).into_any_element(),
+        Agent::OpenCode => assets::icon(assets::Icon::SquareTerminal, size)
+            .text_color(foreground).into_any_element(),
+    }
 }
 
 impl Focusable for Workspace {

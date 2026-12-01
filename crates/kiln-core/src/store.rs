@@ -2,7 +2,7 @@ mod agent;
 mod message;
 mod thread;
 
-pub use agent::{Agent, Effort, Model};
+pub use agent::{Agent, Effort, Model, ModelChoice, OPENCODE_DEFAULT_MODEL};
 pub use message::{Attachment, AttachmentContent, Message, Prompt, Role};
 pub use thread::{ContextUsage, Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
 
@@ -292,15 +292,21 @@ impl Store {
     /// Select the next model in the same thread. Provider sessions cannot cross
     /// providers, so a switch starts a fresh session with a conversation handoff.
     pub fn choose_model(&mut self, id: u64, agent: Agent, model: &str, now: u64) -> Option<u64> {
-        if !agent.models().iter().any(|choice| choice.id == model) {
+        let known = agent.models().iter().any(|choice| choice.id == model)
+            // OpenCode advertises its models at runtime; the picker only offers known ids.
+            || (agent == Agent::OpenCode && !model.is_empty());
+        if !known {
             return None;
         }
         let source = self.thread_mut(id)?;
         let changed = source.agent != agent || source.model() != model;
+        let source_name = source.choices.iter().find(|choice| choice.id == source.model())
+            .map_or_else(|| source.agent.model_name(source.model()).to_owned(), |choice| choice.name.clone());
+        let target_name = source.choices.iter().find(|choice| choice.id == model)
+            .map_or_else(|| agent.model_name(model).to_owned(), |choice| choice.name.clone());
         let notice = (changed && !source.messages.is_empty()).then(|| format!(
             "Switched from {} · {} to {} · {}",
-            source.agent.name(), source.agent.model_name(source.model()),
-            agent.name(), agent.model_name(model),
+            source.agent.name(), source_name, agent.name(), target_name,
         ));
         if source.agent != agent {
             if source.status == Status::Running {
@@ -309,6 +315,7 @@ impl Store {
             source.agent = agent;
             source.session_id = None;
             source.reported_model = None;
+            source.choices.clear();
             source.effort = None;
             source.handoff = !source.messages.is_empty();
         }

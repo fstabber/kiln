@@ -1,0 +1,704 @@
+//! OpenCode adapter: one `opencode acp` process per turn, resumed by session id.
+//!
+//! OpenCode speaks the Agent Client Protocol over newline-delimited JSON-RPC on
+//! stdin and stdout, so approvals and questions can wait for the user inside a
+//! turn.
+
+mod protocol;
+
+use protocol::{
+    cancel, config_option, config_value, description, initialize, is_visualization, model_choices,
+    permission, prompt_request, session_request, steering_request, update_event, EFFORT, MODEL,
+};
+use crate::process::{self, Process};
+use crate::{visualization, AgentEvent, ApprovalRequest};
+use kiln_core::policy::{Decision, PermissionMode};
+use kiln_core::Attachment;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{ChildStdin, Command};
+use std::sync::{Arc, Mutex};
+
+/// Request id of `initialize`.
+const INIT: u64 = 1;
+/// Request id of creating or resuming a session.
+const SESSION: u64 = 2;
+/// Request id of the turn's prompt.
+const PROMPT: u64 = 3;
+/// Request ids at or above this belong to steering, whose refusal must not end the turn.
+const STEER: u64 = 100;
+
+pub struct Turn {
+    pub browser_socket: Option<PathBuf>,
+    pub dir: PathBuf,
+    pub prompt: String,
+    pub attachments: Vec<Attachment>,
+    pub resume: Option<String>,
+    /// `opencode-default` leaves the model as OpenCode is configured.
+    pub model: Option<String>,
+    pub effort: String,
+    pub permission_mode: PermissionMode,
+    pub policy: kiln_core::policy::Policy,
+    /// Compact the resumed session's context instead of sending the prompt.
+    pub compact: bool,
+}
+
+/// The live connection for answering requests and stopping this turn.
+#[derive(Clone)]
+pub struct Client(Arc<Mutex<Connection>>);
+
+struct Connection {
+    input: Option<ChildStdin>,
+    session: Option<String>,
+    next_id: u64,
+}
+
+impl Default for Connection {
+    fn default() -> Self {
+        Self { input: None, session: None, next_id: STEER }
+    }
+}
+
+impl Client {
+    pub fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
+        let option = if allow { "once" } else { "reject" };
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": request.id.0.clone(),
+            "result": { "outcome": { "outcome": "selected", "optionId": option } },
+        }))
+    }
+
+    /// OpenCode only asks questions through the forms capability, which Kiln
+    /// does not advertise, so there is nothing to answer here.
+    pub(crate) fn answer_questions(&self, _request: &ApprovalRequest, _answers: Option<&[Vec<String>]>) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Add guidance to the turn in progress through OpenCode's steering extension.
+    pub(crate) fn steer_with(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let session = connection
+            .session
+            .clone()
+            .ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+        let id = connection.next_id;
+        connection.next_id += 1;
+        let request = steering_request(id, &session, text, attachments);
+        connection.send(request)
+    }
+
+    pub fn stop(&self, process: &Process) {
+        process.stop_with(|| {
+            let connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let session = connection
+                .session
+                .as_ref()
+                .ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+            connection.send(cancel(session))
+        });
+    }
+
+    fn send(&self, message: Value) -> io::Result<()> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).send(message)
+    }
+}
+
+impl Connection {
+    fn send(&self, message: Value) -> io::Result<()> {
+        let mut input = self
+            .input
+            .as_ref()
+            .ok_or_else(|| io::Error::other("OpenCode turn has ended"))?;
+        writeln!(input, "{message}")?;
+        input.flush()
+    }
+}
+
+pub fn run(mut turn: Turn) -> io::Result<(Process, crate::Client, async_channel::Receiver<AgentEvent>)> {
+    turn.dir = turn.dir.canonicalize()?;
+    let (process, client, events) = run_command(command(&turn), turn)?;
+    Ok((process, crate::Client::OpenCode(client), events))
+}
+
+fn run_command(
+    cmd: Command,
+    turn: Turn,
+) -> io::Result<(Process, Client, async_channel::Receiver<AgentEvent>)> {
+    let client = Client(Arc::default());
+    let wire = client.clone();
+    let (process, events) = process::spawn_protocol(cmd, move |input, output, events| {
+        wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = Some(input);
+        let result = drive(&wire, BufReader::new(output), events, turn);
+        // Closing stdin asks the ACP server to shut down.
+        wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = None;
+        result
+    })?;
+    Ok((process, client, events))
+}
+
+fn command(turn: &Turn) -> Command {
+    let mut cmd = crate::process::command("opencode");
+    cmd.current_dir(&turn.dir).arg("acp");
+    // `opencode acp` starts a private server, but the CLI still checks for
+    // updates and can share sessions unless told not to.
+    cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1").env("OPENCODE_AUTO_SHARE", "0");
+    cmd
+}
+
+/// State the driver keeps across the turn.
+#[derive(Default)]
+struct Driven {
+    session: String,
+    /// Text of the reply not yet published whole.
+    text: String,
+    /// The message the text belongs to.
+    message: Option<String>,
+    /// Tool calls seen this turn, by their ACP id.
+    tools: HashMap<String, Value>,
+    /// Input of visualization tool calls, by their ACP id.
+    visualizations: HashMap<String, Value>,
+    /// The session's config options, as last advertised.
+    options: Vec<Value>,
+    /// A resume failed and a new session was started instead.
+    retried: bool,
+    /// A compaction marker closed the compaction Kiln asked for.
+    compacted: bool,
+}
+
+fn drive(
+    wire: &Client,
+    output: impl BufRead,
+    events: &async_channel::Sender<AgentEvent>,
+    turn: Turn,
+) -> io::Result<()> {
+    let emit = |event| events.send_blocking(event).map_err(io::Error::other);
+    wire.send(initialize())?;
+    let mut state = Driven::default();
+    for line in output.lines() {
+        let line = line?;
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            log::debug!("opencode printed a line that is not JSON: {line}");
+            continue;
+        };
+        if let Some(method) = message["method"].as_str() {
+            let params = &message["params"];
+            match method {
+                "session/update" => {
+                    let update = &params["update"];
+                    if let Some(event) = update_event(update) {
+                        emit(event)?;
+                    }
+                    if update["sessionUpdate"] == "agent_message_chunk" {
+                        if let Some(delta) = update["content"]["text"].as_str() {
+                            if let Some(id) = update["messageId"].as_str() {
+                                if state.message.as_deref() != Some(id) {
+                                    flush(&mut state, &emit)?;
+                                    state.message = Some(id.to_owned());
+                                }
+                            }
+                            state.text.push_str(delta);
+                            emit(AgentEvent::TextDelta(delta.to_owned()))?;
+                        }
+                    }
+                    if update["sessionUpdate"] == "config_option_update" {
+                        if let Some(options) = update["configOptions"].as_array() {
+                            state.options = options.clone();
+                            if let Some(model) = config_value(&state.options, "model") {
+                                emit(AgentEvent::Model(model.to_owned()))?;
+                            }
+                            let choices = model_choices(&state.options);
+                            if !choices.is_empty() {
+                                emit(AgentEvent::Models(choices))?;
+                            }
+                        }
+                    }
+                    if update["sessionUpdate"] == "tool_call" || update["sessionUpdate"] == "tool_call_update" {
+                        let id = update["toolCallId"].as_str().unwrap_or_default().to_owned();
+                        let known = state.tools.get(&id).cloned();
+                        let call = merge(known, update);
+                        state.tools.insert(id.clone(), call.clone());
+                        if is_visualization(&call) {
+                            if let Some(input) = call.get("rawInput") {
+                                state.visualizations.insert(id.clone(), input.clone());
+                            }
+                            if call["status"] == "completed" {
+                                if let Some(input) = state.visualizations.remove(&id) {
+                                    if let Ok(visual) = visualization::Visualization::parse(&input) {
+                                        emit(AgentEvent::Visualization(visual))?;
+                                    }
+                                }
+                            }
+                        } else if update["sessionUpdate"] == "tool_call" {
+                            emit(AgentEvent::Tool {
+                                name: description::tool_name(&call).into(),
+                                input: description::tool_input(&call),
+                                command_bytes: description::command_bytes(&call),
+                            })?;
+                        }
+                    }
+                    if update["sessionUpdate"] == "session_info_update" {
+                        let marker = &update["_meta"]["opencode/compaction"];
+                        match marker["status"].as_str() {
+                            Some("started") => emit(AgentEvent::Compacting)?,
+                            Some("completed") => {
+                                state.compacted = true;
+                                emit(AgentEvent::Compacted {
+                                    auto: marker["reason"] == "auto",
+                                    before: None,
+                                    after: None,
+                                })?;
+                            }
+                            Some("failed") => {
+                                let why = marker["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("the provider refused it");
+                                emit(AgentEvent::Notice(format!("Could not compact the context: {why}")))?;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "session/request_permission" => {
+                    let request = permission(&message, &state.tools, &turn);
+                    match request {
+                        Some((request, Decision::Ask)) => emit(AgentEvent::ApprovalRequested(request))?,
+                        Some((request, Decision::Allow)) => wire.respond(&request, true)?,
+                        Some((request, Decision::Deny)) => wire.respond(&request, false)?,
+                        None => {
+                            // Every request must be answered so it cannot stall the turn.
+                            wire.send(json!({ "jsonrpc": "2.0", "id": message["id"].clone(),
+                                "result": { "outcome": { "outcome": "cancelled" } } }))?;
+                        }
+                    }
+                }
+                // Kiln does not advertise forms, so a question is declined and
+                // OpenCode continues without an answer.
+                "elicitation/create" => {
+                    wire.send(json!({ "jsonrpc": "2.0", "id": message["id"].clone(),
+                        "result": { "action": "decline" } }))?;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Some(id) = message["id"].as_u64() else { continue };
+        if let Some(error) = message.get("error") {
+            let why = error["message"].as_str().unwrap_or("OpenCode request failed").to_owned();
+            match id {
+                INIT => return Err(io::Error::other(why)),
+                SESSION if turn.resume.is_some() && !state.retried => {
+                    state.retried = true;
+                    emit(AgentEvent::Notice(
+                        "Could not resume the OpenCode session; a new one is starting.".into(),
+                    ))?;
+                    wire.send(session_request(&turn, false))?;
+                }
+                SESSION | PROMPT => return Err(io::Error::other(why)),
+                id if id >= STEER => emit(AgentEvent::Notice(format!("Could not steer: {why}")))?,
+                // A refused config option leaves the session's own choice.
+                _ => {}
+            }
+            continue;
+        }
+        if id >= STEER {
+            if message["result"]["outcome"] == "promptRequired" {
+                emit(AgentEvent::Notice(
+                    "Could not steer: the turn ended before the message could be added.".into(),
+                ))?;
+            }
+            continue;
+        }
+        match id {
+            INIT => wire.send(session_request(&turn, turn.resume.is_some()))?,
+            SESSION => {
+                let result = &message["result"];
+                // A resumed session reports no id: the client already knows it.
+                let resumed = turn.resume.is_some() && !state.retried;
+                let session = match result["sessionId"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => turn.resume.clone().filter(|_| resumed)
+                        .ok_or_else(|| io::Error::other("OpenCode did not return a session id"))?,
+                };
+                wire.0.lock().unwrap_or_else(|e| e.into_inner()).session = Some(session.clone());
+                state.session = session.clone();
+                state.options = result["configOptions"].as_array().cloned().unwrap_or_default();
+                if let Some(model) = turn.model.as_deref().filter(|model| *model != "opencode-default") {
+                    wire.send(config_option(MODEL, &state.session, "model", model))?;
+                }
+                if state.options.is_empty() || config_value(&state.options, "effort").is_some() {
+                    wire.send(config_option(EFFORT, &state.session, "effort", effort(&turn.effort)))?;
+                }
+                // The prompt goes out before the session is announced, so a
+                // steer or stop the app sends on hearing it cannot overtake it.
+                wire.send(prompt_request(&state.session, &turn))?;
+                emit(AgentEvent::Session(session))?;
+                if let Some(model) = config_value(&state.options, "model") {
+                    emit(AgentEvent::Model(model.to_owned()))?;
+                }
+                let choices = model_choices(&state.options);
+                if !choices.is_empty() {
+                    emit(AgentEvent::Models(choices))?;
+                }
+                if turn.compact {
+                    emit(AgentEvent::Compacting)?;
+                }
+            }
+            PROMPT => {
+                flush(&mut state, &emit)?;
+                if turn.compact && !state.compacted {
+                    emit(AgentEvent::Compacted { auto: false, before: None, after: None })?;
+                }
+                return match message["result"]["stopReason"].as_str() {
+                    Some("cancelled") => Ok(()),
+                    Some("end_turn" | "max_tokens" | "max_turn_requests") => Ok(()),
+                    Some(reason) => Err(io::Error::other(format!("OpenCode stopped: {reason}"))),
+                    None => Ok(()),
+                };
+            }
+            _ => {}
+        }
+    }
+    Err(io::Error::other("OpenCode exited without a result"))
+}
+
+fn effort(effort: &str) -> &str {
+    // OpenCode's variants stop at extra high.
+    if effort == "max" { "xhigh" } else { effort }
+}
+
+/// Publish the accumulated reply as one message, so the app can settle it.
+fn flush(
+    state: &mut Driven,
+    emit: &impl Fn(AgentEvent) -> io::Result<()>,
+) -> io::Result<()> {
+    let text = std::mem::take(&mut state.text);
+    state.message = None;
+    if !text.is_empty() {
+        emit(AgentEvent::Text(text))?;
+    }
+    Ok(())
+}
+
+/// A later update of a tool call, with what was known of it before.
+fn merge(known: Option<Value>, update: &Value) -> Value {
+    let mut merged = known.unwrap_or_else(|| json!({}));
+    let Some(fields) = update.as_object() else { return merged };
+    let Some(target) = merged.as_object_mut() else { return update.clone() };
+    for (key, value) in fields {
+        if key == "sessionUpdate" || (value.is_null() && target.contains_key(key)) {
+            continue;
+        }
+        target.insert(key.clone(), value.clone());
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::policy::Policy;
+
+    fn turn() -> Turn {
+        Turn {
+            browser_socket: None,
+            dir: std::env::current_dir().unwrap().canonicalize().unwrap(),
+            prompt: "Continue.".into(),
+            attachments: vec![],
+            resume: Some("session".into()),
+            model: Some("opencode-default".into()),
+            effort: "medium".into(),
+            permission_mode: PermissionMode::Manual,
+            policy: Policy::default(),
+            compact: false,
+        }
+    }
+
+    /// Start `script` as OpenCode, after it answered `initialize`.
+    fn fixture(script: &str, turn: Turn) -> (Process, Client, async_channel::Receiver<AgentEvent>) {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+            echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}'
+            {script}
+            "#
+        )]);
+        let (process, client, events) = run_command(cmd, turn).unwrap();
+        (process, client, events)
+    }
+
+    /// Answer the session request with `reply`, then run `script`.
+    fn session_fixture(script: &str, turn: Turn) -> (Process, Client, async_channel::Receiver<AgentEvent>) {
+        let reply = r#"echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"model","currentValue":"test/model"},{"id":"effort","currentValue":"default"}]}}'"#;
+        let request = r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/resume"'*'"sessionId":"session"'*) ;; *) exit 1 ;; esac
+        "#;
+        let config = r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/set_config_option"'*) ;; *) exit 1 ;; esac
+        "#;
+        let prompt = r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/prompt"'*) ;; *) exit 1 ;; esac
+        "#;
+        fixture(&format!("{request}\n{reply}\n{config}\n{prompt}\n{script}"), turn)
+    }
+
+    #[test]
+    fn streams_text_and_reports_the_session_and_model() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"hel"}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"lo"}}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("hel".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("lo".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("hello".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn approvals_wait_for_the_user_and_resume_the_same_turn() {
+        let (_, client, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run tests","kind":"execute","rawInput":{"command":"cargo test"},"status":"pending"}}}'
+            echo '{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"session","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}'
+            IFS= read -r line
+            case "$line" in *'"id":7'*'"optionId":"reject"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"session","toolCall":{"toolCallId":"t1"},"options":[]}}'
+            IFS= read -r line
+            case "$line" in *'"id":8'*'"optionId":"once"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Tool {
+            name: "Shell".into(),
+            input: "$ cargo test".into(),
+            command_bytes: Some(10),
+        });
+        for allow in [false, true] {
+            let event = events.recv_blocking().unwrap();
+            let AgentEvent::ApprovalRequested(request) = event else {
+                panic!("expected a live approval, got {event:?}");
+            };
+            assert!(request.needs.contains(&kiln_core::policy::Capability::Exec));
+            client.respond(&request, allow).unwrap();
+        }
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+        assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn stopping_a_turn_cancels_the_session() {
+        let (process, client, events) = session_fixture(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/cancel"'*'"sessionId":"session"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        client.stop(&process);
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Stopped);
+        assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn steering_uses_the_extension_without_ending_the_turn() {
+        let (_, client, events) = session_fixture(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"_session/steering"'*'"text":"use tabs"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":100,"result":{"outcome":"injected"}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        client.steer_with("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn usage_and_compaction_reach_the_thread() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"usage_update","used":1200,"size":200000}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/compaction":{"status":"started","reason":"auto"}}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/compaction":{"status":"completed","reason":"auto"}}}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Context(kiln_core::ContextUsage {
+            used: 1200, window: Some(200000), ..Default::default()
+        }));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Compacting);
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Compacted {
+            auto: true, before: None, after: None
+        });
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_failed_prompt_is_reported() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"provider needs a sign-in"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done {
+            error: Some("provider needs a sign-in".into())
+        });
+    }
+
+    #[test]
+    fn a_refused_resume_starts_a_new_session() {
+        let (_, _, events) = fixture(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/resume"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"unknown session"}}'
+            IFS= read -r line
+            case "$line" in *'"method":"session/new"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"fresh","configOptions":[]}}'
+            IFS= read -r line
+            case "$line" in *'"method":"session/set_config_option"'*) ;; *) exit 1 ;; esac
+            IFS= read -r line
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Notice(
+            "Could not resume the OpenCode session; a new one is starting.".into()
+        ));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("fresh".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn published_visualizations_replace_their_tool_call() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"tool_call","toolCallId":"v1","name":"kiln_visualization_publish_visualization","title":"Publish chart","rawInput":{"html":"<p>Chart</p>","title":"Builds"},"status":"in_progress"}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"tool_call_update","toolCallId":"v1","status":"completed"}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Visualization(visualization::Visualization {
+            title: "Builds".into(), html: "<p>Chart</p>".into(),
+        }));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_compaction_requested_by_kiln_is_marked_manual() {
+        let mut turn = turn();
+        turn.compact = true;
+        let (_, _, events) = fixture(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"method":"session/resume"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"session","configOptions":[{"id":"effort","currentValue":"default"}]}}'
+            IFS= read -r line
+            case "$line" in *'"method":"session/set_config_option"'*) ;; *) exit 1 ;; esac
+            IFS= read -r line
+            case "$line" in *'"method":"session/prompt"'*'"text":"/compact"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn,
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Compacting);
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Compacted {
+            auto: false, before: None, after: None
+        });
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn advertised_models_keep_their_names_and_the_configured_default() {
+        let options = json!([{ "id": "model", "currentValue": "a/b", "options": [
+            { "value": "a/b", "name": "A / B" },
+            { "group": "more", "name": "More", "options": [{ "value": "c/d", "name": "C / D" }] },
+        ]}]);
+        let choices = model_choices(options.as_array().unwrap());
+        assert_eq!(choices[0].id, kiln_core::OPENCODE_DEFAULT_MODEL);
+        assert!(choices.iter().any(|choice| choice.id == "a/b" && choice.name == "A / B"));
+        assert!(choices.iter().any(|choice| choice.id == "c/d" && choice.name == "C / D"));
+        assert!(model_choices(&[]).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in OpenCode CLI and makes live model requests"]
+    fn live_opencode_runs_and_resumes_a_turn() {
+        let dir = std::env::temp_dir().join(format!("kiln-opencode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = std::env::var("KILN_OPENCODE_MODEL").ok();
+        let mut resume = None;
+        for (prompt, expected) in [("Reply with the single word: ok", "ok"), ("Reply with the single word: two", "two")] {
+            let turn = Turn {
+                browser_socket: None,
+                dir: dir.clone(),
+                prompt: prompt.into(),
+                attachments: vec![],
+                resume: resume.clone(),
+                model: model.clone(),
+                effort: "low".into(),
+                permission_mode: PermissionMode::Manual,
+                policy: Policy::default(),
+                compact: false,
+            };
+            let (_process, client, events) = run(turn).unwrap();
+            let mut session = None;
+            let mut streamed = String::new();
+            let mut text = None;
+            while let Ok(event) = events.recv_blocking() {
+                match event {
+                    AgentEvent::Session(id) => session = Some(id),
+                    AgentEvent::ApprovalRequested(request) => client.respond(&request, true).unwrap(),
+                    AgentEvent::TextDelta(delta) => streamed.push_str(&delta),
+                    AgentEvent::Text(full) => {
+                        assert_eq!(std::mem::take(&mut streamed), full, "the deltas spell out the message");
+                        text = Some(full);
+                    }
+                    AgentEvent::Done { error } => assert_eq!(error, None),
+                    _ => {}
+                }
+            }
+            let session = session.expect("the turn reports its session");
+            if let Some(expected) = &resume {
+                assert_eq!(&session, expected, "a resumed turn keeps its session");
+            }
+            resume = Some(session);
+            assert!(text.as_deref().is_some_and(|text| text.to_lowercase().contains(expected)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

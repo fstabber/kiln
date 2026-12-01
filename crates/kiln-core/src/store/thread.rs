@@ -1,4 +1,4 @@
-use super::agent::{Agent, Effort};
+use super::agent::{Agent, Effort, ModelChoice};
 use super::message::{Attachment, Message, Prompt, Role};
 use crate::checkout::Checkout;
 use crate::policy::{Grant, PermissionMode, Policy};
@@ -36,6 +36,9 @@ pub struct Thread {
     /// Model the agent reported for its most recent turn.
     #[serde(default)]
     pub reported_model: Option<String>,
+    /// Models the provider advertised for this thread, when it does so at runtime.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ModelChoice>,
     pub status: Status,
     #[serde(default)]
     pub permission_mode: PermissionMode,
@@ -124,6 +127,7 @@ impl Thread {
             model: None,
             effort: None,
             reported_model: None,
+            choices: vec![],
             status: Status::Idle,
             permission_mode: PermissionMode::default(),
             policy: Policy::default(),
@@ -149,12 +153,21 @@ impl Thread {
         self.checkout = checkout;
         self.session_id = None;
         self.context = None;
+        self.choices.clear();
         self.handoff = !self.messages.is_empty();
     }
 
     /// Model the next turn runs with.
     pub fn model(&self) -> &str {
         self.model.as_deref().unwrap_or(self.agent.default_model())
+    }
+
+    /// Display name for the model the next turn runs with.
+    pub fn model_name(&self) -> &str {
+        self.choices
+            .iter()
+            .find(|choice| choice.id == self.model())
+            .map_or_else(|| self.agent.model_name(self.model()), |choice| choice.name.as_str())
     }
 
     /// Reasoning level the next turn runs with.

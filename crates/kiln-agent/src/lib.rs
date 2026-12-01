@@ -4,6 +4,7 @@ pub mod browser;
 pub mod changes;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod process;
 pub mod project;
 pub mod providers;
@@ -23,6 +24,8 @@ pub enum AgentEvent {
     Session(String),
     /// The model the provider says is running this turn.
     Model(String),
+    /// Models the provider advertised for this thread.
+    Models(Vec<kiln_core::ModelChoice>),
     /// The permission mode the provider reports at startup.
     PermissionMode(kiln_core::policy::PermissionMode),
     /// A finished message of the agent's reply.
@@ -141,6 +144,7 @@ fn prompt_text(text: &str, attachments: &[Attachment]) -> String {
 pub enum Client {
     Claude(claude::Client),
     Codex(codex::Client),
+    OpenCode(opencode::Client),
 }
 
 impl Client {
@@ -148,6 +152,7 @@ impl Client {
         match self {
             Client::Claude(client) => client.respond(request, allow),
             Client::Codex(client) => client.respond(request, allow),
+            Client::OpenCode(client) => client.respond(request, allow),
         }
     }
 
@@ -157,14 +162,16 @@ impl Client {
         match self {
             Client::Claude(client) => client.answer_questions(request, answers),
             Client::Codex(client) => client.answer_questions(request, answers),
+            Client::OpenCode(client) => client.answer_questions(request, answers),
         }
     }
 
-    /// Send guidance to the running turn. Both providers fold it into the turn.
+    /// Send guidance to the running turn. Every provider folds it into the turn.
     pub fn steer(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
         match self {
             Client::Claude(client) => client.steer_with(text, attachments),
             Client::Codex(client) => client.steer_with(text, attachments),
+            Client::OpenCode(client) => client.steer_with(text, attachments),
         }
     }
 
@@ -173,6 +180,7 @@ impl Client {
         match self {
             Client::Claude(client) => client.stop(process),
             Client::Codex(client) => client.stop(process),
+            Client::OpenCode(client) => client.stop(process),
         }
     }
 }
