@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.0.4](https://github.com/szpolny/kiln/compare/v0.0.3...v0.0.4) (2026-12-01)
+
+
+### Features
+
+* **app:** let approvals be granted for a whole thread and edit its policy ([58865e7](https://github.com/szpolny/kiln/commit/58865e7ad691dd97458cc8cda08b72f4709c513a))
+* **release:** derive the maturity stage from the version ([b13bc01](https://github.com/szpolny/kiln/commit/b13bc013fd6c93e19b318bf10e9b96e64b441d53))
+
+
+### Fixes
+
+* **app:** show folder and detect open-in apps on Windows ([e7c62fd](https://github.com/szpolny/kiln/commit/e7c62fd5bc2fcde713fe5d49190cfb59c9a85728))
+
 ## [0.0.3](https://github.com/szpolny/kiln/compare/v0.0.2...v0.0.3) (2026-11-30)
 
 
