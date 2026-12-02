@@ -377,6 +377,8 @@ mod tests {
         assert!(exited(&process));
     }
 
+    // Windows has no polite stop signal, so there is no handler to run.
+    #[cfg(unix)]
     #[test]
     fn a_result_printed_while_stopping_is_dropped() {
         let script = "trap 'echo bye; echo done; exit' TERM; echo ready; \

@@ -337,11 +337,24 @@ pub fn list_all(repo: &Path) -> io::Result<Vec<Listed>> {
             }
         }
         let Some(path) = path else { continue };
-        let path = path.canonicalize().unwrap_or(path);
+        let path = canonical(path);
         let changed = path.is_dir().then(|| changed_files(&path).ok()).flatten();
         trees.push(Listed { path, branch, changed });
     }
     Ok(trees)
+}
+
+/// The path as the file system spells it. A worktree whose folder is gone
+/// keeps Git's spelling, which on Windows differs from its parent's, so its
+/// parent is resolved instead.
+fn canonical(path: PathBuf) -> PathBuf {
+    if let Ok(found) = path.canonicalize() {
+        return found;
+    }
+    match (path.parent().and_then(|parent| parent.canonicalize().ok()), path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path,
+    }
 }
 
 /// Where Kiln keeps the worktrees of the project named `project`.
