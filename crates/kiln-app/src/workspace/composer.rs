@@ -678,6 +678,7 @@ impl Workspace {
                     d.child(div().px_2().text_xs().text_color(theme.warn).child(error.clone()))
                 })
                 .children(self.file_menu(id, window, cx))
+                .children(self.slash_menu(window, cx))
                 .child(
                     div().id("composer")
                         .on_click(cx.listener(|this, _, window, cx| {

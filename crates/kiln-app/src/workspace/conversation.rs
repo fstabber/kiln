@@ -401,7 +401,13 @@ fn model_switch(summary: &str) -> Option<(Agent, &str, Agent, &str)> {
 fn notice_icon(body: &str) -> assets::Icon {
     use assets::Icon;
     let text = body.to_lowercase();
-    if text.starts_with("error:") || text.starts_with("could not ") || text.contains("unavailable") {
+    if text.starts_with("goal paused") {
+        Icon::Pause
+    } else if text.starts_with("goal achieved") {
+        Icon::Check
+    } else if text.starts_with("goal") {
+        Icon::Target
+    } else if text.starts_with("error:") || text.starts_with("could not ") || text.contains("unavailable") {
         Icon::TriangleAlert
     } else if text.contains("usage") || text.contains("rate limit") || text.contains("quota") {
         Icon::Gauge
@@ -432,6 +438,7 @@ fn tool_icon(name: &str) -> assets::Icon {
 /// Agent text with Kiln's control lines removed.
 pub(super) fn shown_reply(text: &str, place: &Checkout, projectless: bool) -> String {
     let text = title::take_title(text).0;
+    let text = kiln_core::goal::take_goal(&text).0;
     let text = checkout::take_switch_request(&text).0;
     if projectless {
         return checkout::take_project_request(&text).0;

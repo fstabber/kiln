@@ -2,6 +2,7 @@
 mod preview;
 mod changes;
 mod events;
+mod goal;
 mod details;
 mod home;
 pub(crate) use details::app_icon;
@@ -37,6 +38,7 @@ use kiln_agent::{
     claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
     ApprovalRequest, Client,
 };
+use kiln_core::goal as goals;
 use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, DEFAULT_COMMIT_TYPE};
 use kiln_core::policy::{self, PermissionMode};
 use kiln_core::settings::WindowFrame;
@@ -220,6 +222,8 @@ pub struct Workspace {
     file_index: Option<FileIndex>,
     file_index_load: Task<()>,
     file_suggestions: Vec<String>,
+    /// The composer text whose command suggestions the user closed.
+    dismissed_slash: Option<String>,
     dismissed_file_query: Option<file_reference::Query>,
     attachment_jobs: HashSet<u64>,
     attachment_errors: HashMap<u64, String>,
@@ -490,6 +494,7 @@ impl Workspace {
             file_index: None,
             file_index_load: Task::ready(()),
             file_suggestions: vec![],
+            dismissed_slash: None,
             dismissed_file_query: None,
             attachment_jobs: HashSet::new(),
             attachment_errors: HashMap::new(),
@@ -836,6 +841,26 @@ impl Workspace {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let slash = self.slash_suggestions(window, cx);
+        if let Some((text, _)) = slash.first().copied().filter(|_| ev.keystroke.modifiers == Default::default()) {
+            match ev.keystroke.key.as_str() {
+                "tab" => {
+                    cx.stop_propagation();
+                    if !ev.is_held {
+                        self.choose_slash(text, window, cx);
+                    }
+                    return;
+                }
+                "escape" => {
+                    if !ev.is_held {
+                        self.dismissed_slash = Some(self.input.read(cx).text().to_string());
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if ev.keystroke.key == "tab"
             && ev.keystroke.modifiers == Default::default()
             && self.suggestions_visible(window, cx)
@@ -928,6 +953,18 @@ impl Workspace {
             return;
         }
         self.clear_composer(id, cx);
+        let prompt = match goals::parse_command(&prompt.body) {
+            Some(command) => match self.goal_command(id, command, cx) {
+                Some(prompt) => prompt,
+                None => return,
+            },
+            None => {
+                if let Some(goal) = self.store.thread_mut(id).and_then(|thread| thread.goal.as_mut()) {
+                    goal.auto_turns = 0;
+                }
+                prompt
+            }
+        };
         if self.store.thread(id).is_some_and(|thread| thread.status == Status::Running) {
             match self.follow_up_mode(alternate) {
                 FollowUp::Steer => self.steer(id, prompt, cx),
@@ -1080,6 +1117,10 @@ impl Workspace {
         // only to a session that has not seen them. Resent each turn they would
         // pile up in the context.
         let fresh = thread.session_id.is_none() || thread.handoff;
+        // The agent learns how goals work with a new session, and again when a
+        // goal is set that it has not been told of.
+        let goal_note = (fresh || thread.goal.as_ref().is_some_and(|goal| goal.is_active() && !goal.briefed))
+            .then(|| goals::note(thread.goal.as_ref()));
         let Prompt { body: prompt, mut attachments } = request;
         if thread.handoff {
             for message in thread.messages.iter().filter(|m| m.role == Role::User) {
@@ -1106,6 +1147,9 @@ impl Workspace {
         }
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;
+            if let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) {
+                goal.briefed = true;
+            }
         }
         self.save();
         cx.notify();
@@ -1156,6 +1200,10 @@ impl Workspace {
                 )
             } else {
                 prompt
+            };
+            let prompt = match goal_note {
+                Some(note) => format!("{note}\n\n{prompt}"),
+                None => prompt,
             };
             let prompt = match note {
                 Some(note) => format!("{note}\n\n{prompt}"),
@@ -1409,7 +1457,7 @@ impl Workspace {
                             this.switch_context(id, request, true, cx);
                         }
                         Some(ThreadMove::Project(request)) => this.create_thread_project(id, request, cx),
-                        None if done && !this.send_queued(id, cx) && this.selected != Some(id) => {
+                        None if done && !this.send_queued(id, cx) && !this.continue_goal(id, cx) && this.selected != Some(id) => {
                             // The result waits for the user in a thread out of view.
                             if let Some(thread) = this.store.thread_mut(id) {
                                 thread.unread = true;
@@ -1743,6 +1791,7 @@ impl Workspace {
                 if let Some(title) = title {
                     thread.title = title;
                 }
+                let (text, goal_reports) = goals::take_goal(&text);
                 let (text, switch) = checkout::take_switch_request(&text);
                 let (text, request) = if let Some(request) = switch {
                     (text, Some(ThreadMove::Switch(request)))
@@ -1767,6 +1816,7 @@ impl Workspace {
                     message.checkout_dir = root;
                     thread.messages.push(message);
                 }
+                Self::apply_goal_reports(thread, goal_reports);
                 // The whole message replaces what streamed of it.
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.stream = Stream::default();
@@ -2101,6 +2151,7 @@ impl Workspace {
                 .children(self.floating_details(thread, cx)))
             .child(self.question_card(id, cx))
             .child(self.approval_cards(id, cx))
+            .child(self.goal_panel(thread, cx))
             .child(self.queue_panel(thread, cx))
             .child(self.composer(thread, window, cx))
             .into_any_element()

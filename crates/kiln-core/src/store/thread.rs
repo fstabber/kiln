@@ -1,6 +1,7 @@
 use super::agent::{Agent, Effort, ModelChoice};
 use super::message::{Attachment, Message, Prompt, Role};
 use crate::checkout::Checkout;
+use crate::goal::Goal;
 use crate::policy::{Grant, PermissionMode, Policy};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -82,6 +83,9 @@ pub struct Thread {
     /// How full the provider session's context was after its last turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
+    /// The standing objective the agent keeps working toward across turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 /// Tokens in a provider session's context, as the provider last reported them.
@@ -146,6 +150,7 @@ impl Thread {
             unread: false,
             pin: None,
             context: None,
+            goal: None,
         }
     }
 

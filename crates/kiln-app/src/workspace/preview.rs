@@ -100,6 +100,21 @@ impl Workspace {
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,
             Action::Providers => self.preview_providers(cx),
+            Action::Goal { state } => {
+                use kiln_core::goal::{Goal, GoalState};
+                let id = self.selected.ok_or("goal needs a conversation scene")?;
+                let thread = self.store.thread_mut(id).unwrap();
+                let mut goal = Goal::new("Make the release build pass on all three platforms".into());
+                goal.state = match state.as_str() {
+                    "active" => GoalState::Active,
+                    "paused" => GoalState::Paused,
+                    "achieved" => GoalState::Achieved,
+                    other => return Err(format!("unknown goal state {other}")),
+                };
+                thread.messages.push(Message::notice(format!("Goal set: {}", goal.text)));
+                thread.goal = Some(goal);
+                self.transcript_built = None;
+            }
             Action::Interrupted | Action::Paused => {
                 let id = self.selected.ok_or("interrupted needs a conversation scene")?;
                 let thread = self.store.thread_mut(id).unwrap();

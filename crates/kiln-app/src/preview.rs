@@ -41,6 +41,8 @@ pub(crate) enum Action {
     Interrupted,
     /// A response paused by closing Kiln.
     Paused,
+    /// Give the shown thread a goal: `active`, `paused` or `achieved`.
+    Goal { state: String },
     /// Have the agent ask sample questions, waiting for answers.
     Question,
     /// Pick an option of the question in front, counting from zero.

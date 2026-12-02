@@ -76,6 +76,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `interrupted` | — | Show a failed turn with a partial reply, held follow-up, and recovery actions. |
 | `paused` | — | Show a response paused by closing Kiln, with a Resume button and held follow-up. |
 | `providers` | — | Open Providers settings with Claude Code found and Codex missing. |
+| `goal` | `state`: `active`, `paused` or `achieved` | Give the shown thread a goal. |
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |
 | `approval` | — | Have a stand-in agent ask to run a sample command on the shown thread. |
