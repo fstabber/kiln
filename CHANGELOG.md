@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/szpolny/kiln/compare/v0.1.0...v0.1.1) (2026-12-02)
+
+
+### Features
+
+* **app:** add /goal command and agent-set goals ([620f12a](https://github.com/szpolny/kiln/commit/620f12a75b8d0b6f4e06e26305b1d1fa98e51ba8))
+
+
+### Chores
+
+* **release:** ship features as patches and release goals as 0.1.1 ([a797514](https://github.com/szpolny/kiln/commit/a7975146146e6a6c53ed1d4beddc376d7501efc2))
+
 ## [0.1.0](https://github.com/szpolny/kiln/compare/v0.0.8...v0.1.0) (2026-12-02)
 
 
