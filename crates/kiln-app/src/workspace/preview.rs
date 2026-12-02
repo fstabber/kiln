@@ -49,8 +49,12 @@ impl Workspace {
             Action::Background => {
                 self.preview_request(BACKGROUND)?;
                 let id = self.selected.ok_or("background needs a conversation scene")?;
-                let task = |id: &str, description: &str| kiln_agent::BackgroundTask { id: id.into(), description: description.into() };
-                let tasks = vec![task("1", "npm run dev"), task("2", "cargo watch -x test")];
+                let task = |id: &str, description: &str| kiln_agent::BackgroundTask::new(id, description);
+                let mut dev = task("1", "npm run dev");
+                dev.output = "VITE v6.0 ready in 312 ms
+
+  Local:   http://localhost:5173/".into();
+                let tasks = vec![dev, task("2", "cargo watch -x test")];
                 self.apply(id, AgentEvent::Background { tasks, idle: true }, PermissionMode::Manual);
                 self.transcript_built = None;
             }

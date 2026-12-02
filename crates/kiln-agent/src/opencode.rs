@@ -8,10 +8,11 @@ mod protocol;
 
 use protocol::{
     cancel, config_option, config_value, description, initialize, is_visualization, model_choices,
-    permission, prompt_request, session_request, steering_request, update_event, EFFORT, MODEL,
+    follow_up_request, permission, prompt_request, session_request, steering_request, tick, update_event,
+    EFFORT, MODEL,
 };
 use crate::process::{self, Process};
-use crate::{visualization, AgentEvent, ApprovalRequest};
+use crate::{visualization, AgentEvent, ApprovalRequest, BackgroundTask};
 use kiln_core::policy::{Decision, PermissionMode};
 use kiln_core::{Attachment, ModelChoice, OPENCODE_DEFAULT_MODEL};
 use serde_json::{json, Value};
@@ -31,6 +32,12 @@ const SESSION: u64 = 2;
 const PROMPT: u64 = 3;
 /// Request ids at or above this belong to steering, whose refusal must not end the turn.
 const STEER: u64 = 100;
+/// Request id of the no-op sent to wake a quiet connection.
+const TICK: u64 = 6;
+/// How long OpenCode may stay silent before what it said on its own is taken as over.
+const QUIET: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 6000 });
+/// How often a connection that waits on background commands is looked at.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -55,11 +62,13 @@ struct Connection {
     input: Option<process::PipeWriter>,
     session: Option<String>,
     next_id: u64,
+    /// The prompt is answered and only background commands keep the turn open.
+    held: bool,
 }
 
 impl Default for Connection {
     fn default() -> Self {
-        Self { input: None, session: None, next_id: STEER }
+        Self { input: None, session: None, next_id: STEER, held: false }
     }
 }
 
@@ -86,10 +95,28 @@ impl Client {
             .session
             .clone()
             .ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+        if connection.held {
+            // The prompt was answered, so there is no turn to steer: a message starts one.
+            connection.held = false;
+            return connection.send(follow_up_request(&session, text, attachments));
+        }
         let id = connection.next_id;
         connection.next_id += 1;
         let request = steering_request(id, &session, text, attachments);
         connection.send(request)
+    }
+
+    /// OpenCode gives a client no way to stop one command; stopping the turn does.
+    pub(crate) fn stop_background(&self, _id: &str) -> io::Result<()> {
+        Err(io::Error::other("OpenCode cannot stop one command; stop the turn instead"))
+    }
+
+    fn held(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).held
+    }
+
+    fn set_held(&self, held: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).held = held;
     }
 
     pub fn stop(&self, process: &Process) {
@@ -132,6 +159,19 @@ fn run_command(
     let wire = client.clone();
     let (process, events) = process::spawn_protocol(cmd, move |input, output, events| {
         wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = Some(input);
+        // While only background commands keep the turn open OpenCode may stay
+        // silent, so ask it something now and then to look at the connection again.
+        let poll = wire.clone();
+        thread::spawn(move || loop {
+            thread::sleep(POLL);
+            let connection = poll.0.lock().unwrap_or_else(|e| e.into_inner());
+            if connection.input.is_none() {
+                break;
+            }
+            if connection.held {
+                let _ = connection.send(tick(TICK));
+            }
+        });
         let result = drive(&wire, BufReader::new(output), events, turn);
         // Closing stdin asks the ACP server to shut down.
         wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = None;
@@ -284,6 +324,12 @@ struct Driven {
     retried: bool,
     /// A compaction marker closed the compaction Kiln asked for.
     compacted: bool,
+    /// Commands the agent left running in the background.
+    jobs: Vec<BackgroundTask>,
+    /// Tool calls already counted among `jobs`.
+    counted: HashSet<String>,
+    /// When OpenCode last spoke on its own, to report a finished command.
+    waking: Option<Instant>,
 }
 
 fn drive(
@@ -301,11 +347,40 @@ fn drive(
             log::debug!("opencode printed a line that is not JSON: {line}");
             continue;
         };
+        // OpenCode wakes the model itself when a background command finishes, and
+        // does not say when it is done answering: a pause ends the answer, and
+        // the command it was about is one fewer to wait for.
+        if wire.held() {
+            if state.waking.is_some_and(|at| at.elapsed() >= QUIET) {
+                state.waking = None;
+                flush(&mut state, &emit)?;
+                if !state.jobs.is_empty() {
+                    state.jobs.remove(0);
+                }
+                if state.jobs.is_empty() {
+                    return Ok(());
+                }
+                emit(AgentEvent::Background { tasks: state.jobs.clone(), idle: true })?;
+            }
+        } else {
+            state.waking = None;
+        }
         if let Some(method) = message["method"].as_str() {
             let params = &message["params"];
             match method {
                 "session/update" => {
                     let update = &params["update"];
+                    if wire.held()
+                        && matches!(
+                            update["sessionUpdate"].as_str(),
+                            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
+                        )
+                    {
+                        if state.waking.is_none() {
+                            emit(AgentEvent::Background { tasks: state.jobs.clone(), idle: false })?;
+                        }
+                        state.waking = Some(Instant::now());
+                    }
                     if let Some(event) = update_event(update) {
                         emit(event)?;
                     }
@@ -338,6 +413,16 @@ fn drive(
                         let known = state.tools.get(&id).cloned();
                         let call = merge(known, update);
                         state.tools.insert(id.clone(), call.clone());
+                        if call["rawInput"]["background"] == true
+                            && call["status"] == "completed"
+                            && state.counted.insert(id.clone())
+                        {
+                            if let Some(job) = background_job(&call) {
+                                state.jobs.push(job);
+                                let idle = wire.held() && state.waking.is_none();
+                                emit(AgentEvent::Background { tasks: state.jobs.clone(), idle })?;
+                            }
+                        }
                         if is_visualization(&call) {
                             if let Some(input) = call.get("rawInput") {
                                 state.visualizations.insert(id.clone(), input.clone());
@@ -469,12 +554,22 @@ fn drive(
                 if turn.compact && !state.compacted {
                     emit(AgentEvent::Compacted { auto: false, before: None, after: None })?;
                 }
-                return match message["result"]["stopReason"].as_str() {
+                let stopped = message["result"]["stopReason"].as_str();
+                let result = match stopped {
                     Some("cancelled") => Ok(()),
                     Some("end_turn" | "max_tokens" | "max_turn_requests") => Ok(()),
                     Some(reason) => Err(io::Error::other(format!("OpenCode stopped: {reason}"))),
                     None => Ok(()),
                 };
+                // Commands left running wake the model when they finish, over this
+                // same connection, so the turn stays open for them.
+                if result.is_ok() && stopped != Some("cancelled") && !state.jobs.is_empty() && !turn.compact {
+                    wire.set_held(true);
+                    state.waking = None;
+                    emit(AgentEvent::Background { tasks: state.jobs.clone(), idle: true })?;
+                    continue;
+                }
+                return result;
             }
             _ => {}
         }
@@ -498,6 +593,20 @@ fn flush(
         emit(AgentEvent::Text(text))?;
     }
     Ok(())
+}
+
+/// A command OpenCode moved to the background, from its finished tool call.
+fn background_job(call: &Value) -> Option<BackgroundTask> {
+    let command = call["rawInput"]["command"].as_str().or_else(|| call["title"].as_str())?;
+    // "Command moved to the background (shell ID: sh_…)".
+    let named = call["content"].as_array().into_iter().flatten()
+        .filter_map(|part| part["content"]["text"].as_str())
+        .find_map(|text| text.split_once("shell ID: ").map(|(_, rest)| rest))
+        .map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>())
+        .filter(|id| !id.is_empty());
+    let mut task = BackgroundTask::new(named.unwrap_or_else(|| command.to_owned()), command);
+    task.stoppable = false;
+    Some(task)
 }
 
 /// A later update of a tool call, with what was known of it before.
@@ -583,6 +692,63 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("hel".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("lo".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("hello".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn the_turn_waits_for_a_command_moved_to_the_background() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawInput":{"command":"npm run dev","background":true},"content":[{"type":"content","content":{"type":"text","text":"Command moved to the background (shell ID: sh_abc123). Use it later."}}]}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+            sleep 0.4
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"agent_message_chunk","messageId":"m2","content":{"type":"text","text":"Server is up"}}}}'
+            while IFS= read -r line; do
+                case "$line" in *session/list*) echo '{"jsonrpc":"2.0","id":6,"error":{"message":"unsupported"}}' ;; esac
+            done
+        "#,
+            turn(),
+        );
+        let mut seen = vec![];
+        while let Ok(event) = events.recv_blocking() {
+            seen.push(event);
+        }
+        let job = BackgroundTask { stoppable: false, ..BackgroundTask::new("sh_abc123", "npm run dev") };
+        assert_eq!(seen, vec![
+            AgentEvent::Session("session".into()),
+            AgentEvent::Model("test/model".into()),
+            AgentEvent::Background { tasks: vec![job.clone()], idle: false },
+            AgentEvent::Background { tasks: vec![job.clone()], idle: true },
+            AgentEvent::Background { tasks: vec![job], idle: false },
+            AgentEvent::TextDelta("Server is up".into()),
+            AgentEvent::Text("Server is up".into()),
+            AgentEvent::Done { error: None },
+        ]);
+    }
+
+    #[test]
+    fn a_message_while_only_background_commands_run_starts_a_prompt() {
+        let (_, client, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawInput":{"command":"npm run dev","background":true},"content":[]}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"session/prompt"'*'keep going'*)
+                        echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+                        exit 0 ;;
+                esac
+            done
+        "#,
+            turn(),
+        );
+        assert!(matches!(events.recv_blocking().unwrap(), AgentEvent::Session(_)));
+        loop {
+            if matches!(events.recv_blocking().unwrap(), AgentEvent::Background { idle: true, .. }) {
+                break;
+            }
+        }
+        client.steer_with("keep going", &[]).unwrap();
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 

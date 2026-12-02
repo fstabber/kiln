@@ -345,7 +345,7 @@ fn background_tasks(tasks: &Value) -> Vec<BackgroundTask> {
     tasks.as_array().into_iter().flatten().filter_map(|task| {
         let id = text(task, &["task_id", "id"])?;
         let description = text(task, &["description", "command", "summary"]).unwrap_or_else(|| "Background command".into());
-        Some(BackgroundTask { id, description })
+        Some(BackgroundTask::new(id, description))
     }).collect()
 }
 
@@ -559,7 +559,7 @@ mod tests {
         "#,
             turn(PermissionMode::Manual),
         );
-        let task = BackgroundTask { id: "b1".into(), description: "npm run dev".into() };
+        let task = BackgroundTask::new("b1", "npm run dev");
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task.clone()], idle: false });
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task.clone()], idle: true });
         client.stop_background("b1").unwrap();

@@ -240,13 +240,30 @@ fn background_finished(item: &Value) -> String {
     text
 }
 
-/// The terminals of a `thread/backgroundTerminals/list` answer.
-fn background_tasks(terminals: &Value) -> Vec<BackgroundTask> {
+/// How much of a command's output is kept, from its end.
+const OUTPUT_TAIL: usize = 4000;
+
+/// Keep the end of `text` within [`OUTPUT_TAIL`] bytes.
+fn trim_output(text: &mut String) {
+    if text.len() > OUTPUT_TAIL {
+        let mut cut = text.len() - OUTPUT_TAIL;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text.drain(..cut);
+    }
+}
+
+/// The terminals of a `thread/backgroundTerminals/list` answer, with what
+/// their commands have printed, by item id.
+fn background_tasks(terminals: &Value, outputs: &HashMap<String, String>) -> Vec<BackgroundTask> {
     terminals.as_array().into_iter().flatten().filter_map(|terminal| {
-        Some(BackgroundTask {
-            id: terminal["processId"].as_str()?.to_owned(),
-            description: terminal["command"].as_str().unwrap_or("Background command").to_owned(),
-        })
+        let mut task = BackgroundTask::new(
+            terminal["processId"].as_str()?,
+            terminal["command"].as_str().unwrap_or("Background command"),
+        );
+        task.output = terminal["itemId"].as_str().and_then(|id| outputs.get(id)).cloned().unwrap_or_default();
+        Some(task)
     }).collect()
 }
 
@@ -270,6 +287,8 @@ fn drive(
     let mut items = HashMap::new();
     // The background commands last reported, so only a change is sent on.
     let mut shown: Vec<BackgroundTask> = Vec::new();
+    // What each command has printed, by item id.
+    let mut outputs: HashMap<String, String> = HashMap::new();
     for line in output.lines() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -325,7 +344,17 @@ fn drive(
                         items.insert(id.to_string(), params["item"].clone());
                     }
                 }
+                "item/commandExecution/outputDelta" => {
+                    if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                        let output = outputs.entry(id.to_owned()).or_default();
+                        output.push_str(delta);
+                        trim_output(output);
+                    }
+                }
                 "item/completed" => {
+                    if let Some(id) = params["item"]["id"].as_str() {
+                        outputs.remove(id);
+                    }
                     let ended = params["item"]["id"].as_str().and_then(|id| items.remove(id));
                     if wire.idle() {
                         // Codex does not tell the model a background command is done, so
@@ -380,7 +409,7 @@ fn drive(
         }
         if message["id"].as_u64() == Some(TERMINALS_ID) {
             // An error or empty list leaves nothing to wait for.
-            let tasks = background_tasks(&message["result"]["data"]);
+            let tasks = background_tasks(&message["result"]["data"], &outputs);
             let idle = wire.idle();
             if idle && tasks.is_empty() {
                 return Ok(());
@@ -554,7 +583,7 @@ mod tests {
         "#,
         );
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Started".into()));
-        let task = BackgroundTask { id: "1".into(), description: "sleep".into() };
+        let task = BackgroundTask::new("1", "sleep");
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task], idle: true });
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
@@ -643,6 +672,29 @@ mod tests {
         "#));
         assert!(matches!(events.recv_blocking().unwrap(), AgentEvent::Background { idle: true, .. }));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_background_command_reports_what_it_has_printed() {
+        let (_, _, events) = fixture(
+            r#"
+            echo '{"method":"item/started","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm run dev"}}}'
+            echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"session","itemId":"i","delta":"ready on "}}'
+            echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"session","itemId":"i","delta":"port 3000\n"}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"npm run dev","cwd":"."}]}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+        );
+        let tasks = loop {
+            if let AgentEvent::Background { tasks, idle: true } = events.recv_blocking().unwrap() {
+                break tasks;
+            }
+        };
+        assert_eq!(tasks[0].output, "ready on port 3000\n");
     }
 
     #[test]

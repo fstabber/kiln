@@ -76,6 +76,22 @@ pub(super) fn prompt_request(session: &str, turn: &Turn) -> Value {
     })
 }
 
+/// A prompt that follows the answered one, on the same session.
+pub(super) fn follow_up_request(session: &str, text: &str, attachments: &[Attachment]) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": PROMPT,
+        "method": "session/prompt",
+        "params": { "sessionId": session, "prompt": prompt_content(text, attachments) },
+    })
+}
+
+/// A request that has no effect, sent to make OpenCode answer so a quiet
+/// connection is looked at again.
+pub(super) fn tick(id: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "session/list", "params": {} })
+}
+
 pub(super) fn steering_request(id: u64, session: &str, text: &str, attachments: &[Attachment]) -> Value {
     json!({
         "jsonrpc": "2.0",

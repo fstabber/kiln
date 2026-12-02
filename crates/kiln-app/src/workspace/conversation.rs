@@ -370,16 +370,29 @@ impl Workspace {
         let tasks = self.turns.get(&id).map_or(&[][..], |turn| &turn.background[..]);
         let list = div().flex().flex_col().gap_1().mt_1p5().children(tasks.iter().enumerate().map(|(ix, task)| {
             let task_id = task.id.clone();
-            div().flex().items_center().gap_2()
-                .child(assets::icon(assets::Icon::Terminal, 12.))
-                .child(div().flex_1().min_w_0().truncate().font_family(MONO).child(task.description.clone()))
+            // The last few lines it printed, so a server or watcher can be seen working.
+            let tail = task.output.trim_end().lines().rev().take(4).collect::<Vec<_>>();
+            let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+            div().flex().flex_col().gap_0p5()
                 .child(
-                    div().id(("stop-background", ix)).flex().items_center().gap_1().px_1p5().py_0p5()
-                        .rounded_md().cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text))
-                        .child(assets::icon(assets::Icon::CircleStop, 12.))
-                        .child("Stop")
-                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(id, &task_id, cx))),
+                    div().flex().items_center().gap_2()
+                        .child(assets::icon(assets::Icon::Terminal, 12.))
+                        .child(div().flex_1().min_w_0().truncate().font_family(MONO).child(task.description.clone()))
+                        .when(task.stoppable, |row| {
+                            row.child(
+                                div().id(("stop-background", ix)).flex().items_center().gap_1().px_1p5().py_0p5()
+                                    .rounded_md().cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text))
+                                    .child(assets::icon(assets::Icon::CircleStop, 12.))
+                                    .child("Stop")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.stop_background(id, &task_id, cx))),
+                            )
+                        }),
                 )
+                .when(!tail.is_empty(), |column| {
+                    column.child(
+                        div().ml(px(20.)).font_family(MONO).text_color(theme.muted.opacity(0.8)).child(tail),
+                    )
+                })
         }));
         centered(div().text_xs().text_color(theme.muted).child(label).child(list)).px_6().py_1p5()
     }

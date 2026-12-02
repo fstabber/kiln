@@ -74,6 +74,16 @@ pub struct BackgroundTask {
     pub id: String,
     /// What it runs, or what the agent called it.
     pub description: String,
+    /// The end of what it has printed, when the provider reports it.
+    pub output: String,
+    /// The provider can stop it alone.
+    pub stoppable: bool,
+}
+
+impl BackgroundTask {
+    pub fn new(id: impl Into<String>, description: impl Into<String>) -> Self {
+        Self { id: id.into(), description: description.into(), output: String::new(), stoppable: true }
+    }
 }
 
 /// Names a live request within its turn.
@@ -194,7 +204,7 @@ impl Client {
         match self {
             Client::Claude(client) => client.stop_background(id),
             Client::Codex(client) => client.stop_background(id),
-            Client::OpenCode(_) => Err(io::Error::other("OpenCode has no background commands")),
+            Client::OpenCode(client) => client.stop_background(id),
         }
     }
 
