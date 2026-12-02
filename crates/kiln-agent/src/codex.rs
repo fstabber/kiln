@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 /// Request id of `turn/steer`; a refusal must not end the turn.
 const STEER_ID: u64 = 5;
+/// The request that asks which background terminals are still running.
+const TERMINALS_ID: u64 = 6;
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -170,6 +172,10 @@ fn command(turn: &Turn) -> Command {
     cmd
 }
 
+fn terminals_request(thread_id: &str) -> Value {
+    json!({ "id": TERMINALS_ID, "method": "thread/backgroundTerminals/list", "params": { "threadId": thread_id } })
+}
+
 fn drive(
     wire: &Client,
     output: impl BufRead,
@@ -184,6 +190,9 @@ fn drive(
     let request = thread_request(&turn);
     let mut thread_id = String::new();
     let mut items = HashMap::new();
+    // Set once the turn has completed: commands left running in the background
+    // report back through this same server, so the turn stays open for them.
+    let mut finished = false;
     for line in output.lines() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -243,6 +252,9 @@ fn drive(
                     if let Some(id) = params["item"]["id"].as_str() {
                         items.remove(id);
                     }
+                    if finished {
+                        wire.send(terminals_request(&thread_id))?;
+                    }
                 }
                 // A compaction answers without its turn id, so it comes from here.
                 "turn/started" if turn.compact => {
@@ -251,8 +263,19 @@ fn drive(
                             Some((thread_id.clone(), id.to_string()));
                     }
                 }
-                "turn/completed" => return turn_result(&params["turn"]),
+                "turn/completed" => {
+                    let result = turn_result(&params["turn"]);
+                    if result.is_err() || turn.compact {
+                        return result;
+                    }
+                    finished = true;
+                    wire.send(terminals_request(&thread_id))?;
+                    continue;
+                }
                 _ => {}
+            }
+            if method == "turn/started" {
+                finished = false;
             }
             match notification(method, params) {
                 Some(AgentEvent::Compacted { before, after, .. }) if turn.compact => {
@@ -266,6 +289,14 @@ fn drive(
         if let (Some(STEER_ID), Some(error)) = (message["id"].as_u64(), message.get("error")) {
             let why = error["message"].as_str().unwrap_or("the turn did not accept it");
             emit(AgentEvent::Notice(format!("Could not steer: {why}")))?;
+            continue;
+        }
+        if message["id"].as_u64() == Some(TERMINALS_ID) {
+            // An error or empty list leaves nothing to wait for.
+            let running = message["result"]["data"].as_array().is_some_and(|list| !list.is_empty());
+            if finished && !running {
+                return Ok(());
+            }
             continue;
         }
         if let Some(error) = message.get("error") {
@@ -395,6 +426,8 @@ mod tests {
                 echo '{{"method":"error","params":{{"threadId":"session","willRetry":true}}}}'
                 echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"session","delta":"Partial"}}}}'
                 echo '{{"method":"turn/completed","params":{{"threadId":"session","turn":{completion}}}}}'
+                IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+                echo '{{"id":6,"result":{{"data":[]}}}}'
                 if IFS= read -r line; then exit 1; fi
             "#));
             assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Reconnecting);
@@ -404,6 +437,25 @@ mod tests {
             });
             assert!(events.recv_blocking().is_err());
         }
+    }
+
+    #[test]
+    fn turn_stays_open_while_a_background_terminal_runs() {
+        let (_, _, events) = fixture(
+            r#"
+            echo '{"method":"item/agentMessage/delta","params":{"threadId":"session","delta":"Started"}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"sleep","cwd":"."}]}}'
+            echo '{"method":"item/completed","params":{"threadId":"session","item":{"id":"i","type":"commandExecution"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Started".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+        assert!(events.recv_blocking().is_err());
     }
 
     #[test]
@@ -431,6 +483,8 @@ mod tests {
             echo '{"method":"serverRequest/resolved","params":{"threadId":"session","requestId":"8"}}'
             echo '{"method":"item/completed","params":{"threadId":"session","item":{"type":"agentMessage","text":"done"}}}'
             echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
             if IFS= read -r line; then exit 1; fi
         "#,
         );
@@ -467,6 +521,8 @@ mod tests {
             IFS= read -r line
             test "$line" = '{"id":10,"result":{"answers":{}}}' || exit 1
             echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
         "#,
         );
         let AgentEvent::ApprovalRequested(request) = events.recv_blocking().unwrap() else {
@@ -517,6 +573,8 @@ mod tests {
             case "$line" in *'"text":"use tabs"'*) ;; *) exit 1 ;; esac
             echo '{"id":5,"error":{"message":"turn is not steerable"}}'
             echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
         "#,
         );
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("working".into()));

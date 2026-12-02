@@ -518,6 +518,24 @@ mod tests {
     }
 
     #[test]
+    fn turn_stays_open_while_background_commands_run() {
+        let (_, _, events) = fixture(
+            r#"
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"id":"b1"}]}'
+            echo '{"type":"result","is_error":false}'
+            echo '{"type":"assistant","message":{"content":[{"type":"text","text":"finished"}]}}'
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+            echo '{"type":"result","is_error":false}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+            turn(PermissionMode::Manual),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("finished".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+        assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
     fn steering_sends_another_user_message_into_the_same_turn() {
         let (_, client, events) = fixture(
             r#"
@@ -552,7 +570,8 @@ mod tests {
             case "$line" in *'"behavior":"deny"'*) ;; *) exit 1 ;; esac
             echo '{{"type":"result","is_error":false,"permission_denials":[{{"tool_name":"WebSearch","tool_use_id":"t3","tool_input":{{"query":"q"}}}}]}}'
         "#,
-            inside = inside.display()
+            // Forward slashes keep the path valid inside the JSON a shell echoes.
+            inside = inside.display().to_string().replace('\\', "/")
         );
         let (_, _, events) = fixture(&script, turn);
         let rest: Vec<_> = std::iter::from_fn(|| events.recv_blocking().ok()).collect();
