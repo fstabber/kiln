@@ -123,13 +123,18 @@ stage. Only a `Release-As:` footer does.
 | Release candidate | `1.0.0-rc.K` | Pre-release |
 | Stable | `1.0.0` and later | Normal release |
 
-During alpha, release-please uses `"bump-minor-pre-major": true` in
-`release-please-config.json`: `fix` and `perf` bump the patch version,
-`feat` bumps the minor version, and `feat!` bumps the minor version before
-1.0 and the major version after it.
+Before 1.0, release-please uses `"bump-minor-pre-major": true` and
+`"bump-patch-for-minor-pre-major": true` in `release-please-config.json`:
+`fix`, `perf`, and `feat` bump the patch version, and `feat!` bumps the minor
+version. After 1.0, `fix` and `perf` bump the patch version, `feat` the minor
+version, and `feat!` the major version.
 
-To promote Kiln, add a footer to a commit on `main`, such as
-`Release-As: 0.1.0`, `Release-As: 1.0.0-rc.1` or `Release-As: 1.0.0`.
+Milestone versions, such as `0.2.0` or `0.3.0-beta.1`, are never reached by
+accumulating features. Choose one with a `Release-As:` footer when the
+milestone is ready.
+
+To promote Kiln or reach a milestone, add a footer to a commit on `main`, such
+as `Release-As: 0.2.0`, `Release-As: 1.0.0-rc.1` or `Release-As: 1.0.0`.
 Update the maturity notices in `README.md` and this document in the same
 change. Let release-please update the version files and changelog.
 
