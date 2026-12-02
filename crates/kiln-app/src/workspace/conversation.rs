@@ -359,7 +359,7 @@ impl Workspace {
             div().child(super::sidebar::compacting_label(id, theme))
         } else {
             let turn = self.turns.get(&id);
-            let thinking = turn.is_none_or(|turn| turn.stream.shown == 0);
+            let thinking = turn.is_none_or(|turn| turn.stream.shown == 0 && !turn.produced);
             div().child(super::sidebar::activity_label(id, theme, turn.map(|turn| turn.started), thinking))
         };
         centered(div().text_xs().text_color(theme.muted).child(label)).px_6().py_1p5()

@@ -197,7 +197,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             _browser: None,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
-            stream: Stream::default(), compacting: false,
+            stream: Stream::default(), compacting: false, produced: false,
             recovery: Default::default(), checkpoint: 0,
         });
         if let Some(thread) = self.store.thread_mut(id) {

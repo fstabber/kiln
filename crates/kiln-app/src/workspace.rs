@@ -84,6 +84,9 @@ pub(crate) struct RunningTurn {
     stream: Stream,
     /// The agent is compacting its context.
     compacting: bool,
+    /// The agent has written a message or called a tool this turn, so a quiet
+    /// moment is it running something rather than thinking.
+    produced: bool,
     recovery: crate::connection::Recovery,
     checkpoint: usize,
 }
@@ -1331,7 +1334,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
-            stream: Stream::default(), compacting: compact,
+            stream: Stream::default(), compacting: compact, produced: false,
             recovery: Default::default(), checkpoint: 0,
         });
 
@@ -1820,6 +1823,7 @@ impl Workspace {
                 // The whole message replaces what streamed of it.
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.stream = Stream::default();
+                    turn.produced = true;
                 }
                 self.remeasure_activity(id);
             }
@@ -1847,6 +1851,9 @@ impl Workspace {
                 let mut message = Message::tool_call(name, input);
                 message.command_bytes = command_bytes;
                 thread.messages.push(message);
+                if let Some(turn) = self.turns.get_mut(&id) {
+                    turn.produced = true;
+                }
             }
             AgentEvent::Notice(text) => thread.messages.push(Message::notice(text)),
             AgentEvent::Reconnecting => {
