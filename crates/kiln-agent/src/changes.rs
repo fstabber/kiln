@@ -15,8 +15,45 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
     crate::process::command("git")
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .args(args)
         .output()
+}
+
+/// Whether the folder is in a working tree, including nested folders and linked
+/// worktrees. Missing Git, inaccessible folders and damaged repositories remain
+/// errors rather than being presented as ordinary folders without Git.
+pub fn is_work_tree(root: &Path) -> io::Result<bool> {
+    let output = git(root, &["rev-parse", "--is-inside-work-tree"])?;
+    if output.status.success() {
+        return Ok(output.stdout.trim_ascii() == b"true");
+    }
+    if String::from_utf8_lossy(&output.stderr).starts_with("fatal: not a git repository") {
+        return Ok(false);
+    }
+    checked(output).map(|_| false)
+}
+
+/// Initialize Git in an existing folder without changing its files. If another
+/// process initialized the folder first, leave that repository alone.
+pub fn initialize(root: &Path) -> io::Result<()> {
+    if is_work_tree(root)? {
+        return Ok(());
+    }
+    if git(root, &["rev-parse", "--git-dir"])?.status.success() {
+        return Err(io::Error::other("This folder contains Git metadata but is not a working tree."));
+    }
+    checked(crate::process::command("git")
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .args(["-c", "core.hooksPath=/dev/null", "init", "--quiet", "--template="])
+        .output()?)?;
+    Ok(())
 }
 
 fn checked(output: Output) -> io::Result<Vec<u8>> {
@@ -356,6 +393,57 @@ pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initialization_preserves_files_and_existing_repositories() {
+        let dir = std::env::temp_dir().join(format!("kiln-init-existing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "keep this\n").unwrap();
+        initialize(&dir).unwrap();
+        assert!(is_work_tree(&dir).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("notes.txt")).unwrap(), "keep this\n");
+        assert_eq!(compare(&dir, &Comparison::WorkingTree).unwrap()[0].path, "notes.txt");
+
+        let config = std::fs::read(dir.join(".git/config")).unwrap();
+        initialize(&dir).unwrap();
+        assert_eq!(std::fs::read(dir.join(".git/config")).unwrap(), config);
+        let nested = dir.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        initialize(&nested).unwrap();
+        assert!(!nested.join(".git").exists());
+        assert!(initialize(&dir.join("notes.txt")).is_err());
+        assert!(initialize(&dir.join("missing")).is_err());
+
+        checked(git(&dir, &["init", "--bare", "bare"]).unwrap()).unwrap();
+        assert!(initialize(&dir.join("bare")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detects_working_trees_and_rechecks_after_initialization() {
+        let dir = std::env::temp_dir().join(format!("kiln-detect-git-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_work_tree(&dir).unwrap());
+        assert!(is_work_tree(&dir.join("missing")).is_err());
+
+        let run = |args: &[&str]| checked(git(&dir, args).unwrap()).unwrap();
+        run(&["init", "-b", "main"]);
+        assert!(is_work_tree(&dir).unwrap());
+        let nested = dir.join("nested/deeper");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(is_work_tree(&nested).unwrap());
+
+        run(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base"]);
+        run(&["worktree", "add", "-b", "linked", "linked"]);
+        assert!(dir.join("linked/.git").is_file());
+        assert!(is_work_tree(&dir.join("linked")).unwrap());
+        assert!(!is_work_tree(&dir.join(".git")).unwrap());
+
+        run(&["init", "--bare", "bare"]);
+        assert!(!is_work_tree(&dir.join("bare")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn branch_comparisons_include_dirty_files_and_upstream_ones_do_not() {
         let dir = std::env::temp_dir().join(format!("kiln-compare-{}", std::process::id()));

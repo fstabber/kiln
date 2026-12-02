@@ -7,6 +7,9 @@ use kiln_agent::changes::{BranchStatus, Comparison, FileChange};
 
 pub(super) struct Changes {
     pub root: Option<PathBuf>,
+    repository: Option<bool>,
+    initializing: bool,
+    init_task: Task<()>,
     comparison: Comparison,
     pub status: BranchStatus,
     fetching: bool,
@@ -28,6 +31,9 @@ impl Changes {
     pub fn new() -> Self {
         Self {
             root: None,
+            repository: None,
+            initializing: false,
+            init_task: Task::ready(()),
             comparison: Comparison::WorkingTree,
             status: BranchStatus::default(),
             fetching: false,
@@ -47,6 +53,29 @@ impl Changes {
 }
 
 impl Changes {
+    fn set_root(&mut self, root: Option<PathBuf>) {
+        if self.root != root {
+            self.init_task = Task::ready(());
+            self.initializing = false;
+            self.load = Task::ready(());
+            self.fetch_task = Task::ready(());
+            self.fetching = false;
+            self.loading = false;
+            self.repository = None;
+            self.comparison = Comparison::WorkingTree;
+            self.status = BranchStatus::default();
+            self.fetched = None;
+            self.files.clear();
+            self.file_list.reset(0);
+            self.rows.clear();
+            self.counts.clear();
+            self.selected = 0;
+            self.lines.reset(0);
+        }
+        self.root = root;
+        self.error = None;
+    }
+
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -60,26 +89,20 @@ impl Changes {
 impl Workspace {
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let root = self.selected.and_then(|id| self.checkout_dir(id));
-        if self.changes.root != root {
-            self.changes.comparison = Comparison::WorkingTree;
-            self.changes.status = BranchStatus::default();
-            self.changes.fetched = None;
-            self.changes.files.clear();
-            self.changes.file_list.reset(0);
-            self.changes.rows.clear();
-            self.changes.counts.clear();
-            self.changes.selected = 0;
-            self.changes.lines.reset(0);
-        }
-        self.changes.root = root.clone();
-        self.changes.error = None;
+        self.changes.set_root(root.clone());
         let Some(root) = root else { return };
+        if self.changes.initializing { return; }
         self.changes.loading = true;
         let comparison = self.changes.comparison.clone();
         let read = cx
             .background_executor()
             .spawn(async move {
-                let result = kiln_agent::changes::compare(&root, &comparison).map(|files| {
+                let repository = kiln_agent::changes::is_work_tree(&root);
+                let result = match &repository {
+                    Ok(true) => kiln_agent::changes::compare(&root, &comparison),
+                    Ok(false) => Ok(vec![]),
+                    Err(error) => Err(std::io::Error::other(error.to_string())),
+                }.map(|files| {
                     let rows: Vec<_> = files.iter().map(diff_lines).collect();
                     let counts: Vec<_> = rows.iter().map(|rows| {
                         rows.iter().fold((0, 0), |(a, r), l| {
@@ -88,13 +111,20 @@ impl Workspace {
                     }).collect();
                     (files, rows, counts)
                 });
-                (result, kiln_agent::changes::branch_status(&root))
+                let status = if matches!(repository, Ok(true)) {
+                    kiln_agent::changes::branch_status(&root).unwrap_or_default()
+                } else {
+                    BranchStatus::default()
+                };
+                (repository.ok(), result, status, root, comparison)
             });
         self.changes.load = cx.spawn(async move |this, cx| {
-            let (result, status) = read.await;
+            let (repository, result, status, root, comparison) = read.await;
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.changes;
-                state.status = status.unwrap_or_default();
+                if state.root.as_ref() != Some(&root) || state.comparison != comparison { return; }
+                state.repository = repository;
+                state.status = status;
                 let selected = state.files.get(state.selected).map(|f| f.path.clone());
                 match result {
                     Ok((files, rows, counts)) => {
@@ -132,6 +162,34 @@ impl Workspace {
                 cx.notify();
             });
         });
+    }
+
+    fn initialize_git(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.changes;
+        if state.repository != Some(false) || state.initializing || state.loading { return; }
+        let Some(root) = state.root.clone() else { return; };
+        state.initializing = true;
+        state.error = None;
+        let init_root = root.clone();
+        let task = cx.background_executor().spawn(async move {
+            kiln_agent::changes::initialize(&init_root).map(|()| project::branch(&init_root))
+        });
+        state.init_task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.changes.root.as_ref() != Some(&root) { return; }
+                this.changes.initializing = false;
+                match result {
+                    Ok(branch) => {
+                        if let Some(branch) = branch { this.branches.insert(root, branch); }
+                        this.refresh_changes(cx);
+                    }
+                    Err(error) => this.changes.error = Some(format!("Could not initialize Git: {error}")),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     /// The source of the shown changes, as the picker and thread details name it.
@@ -402,6 +460,49 @@ impl Workspace {
     pub(super) fn changes_panel(&self, diff_path: Option<&str>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let state = &self.changes;
+        if state.repository != Some(true) {
+            let no_git = state.repository == Some(false);
+            let busy = state.initializing || state.loading;
+            let (title, description) = if state.root.is_none() {
+                ("No project selected", "Choose a project to see its changes.")
+            } else if state.initializing {
+                ("Initializing Git…", "Setting up version control in this folder.")
+            } else if state.loading {
+                ("Checking for Git…", "Looking for a repository in this folder.")
+            } else if no_git {
+                ("This folder isn’t a Git repository", "Initialize Git to start tracking changes.")
+            } else {
+                ("Changes unavailable", "The folder’s Git status could not be read. Try refreshing.")
+            };
+            return div().flex().flex_col().w_full().flex_1().min_h_0().bg(theme.window)
+                .child(div().flex().flex_col().flex_1().items_center().justify_center().px_6().py_8()
+                    .child(div().flex().flex_col().items_center().w_full().max_w(px(320.)).text_center()
+                        .child(assets::icon(if busy { Icon::LoaderCircle } else { Icon::GitCompareArrows }, 24.).text_color(theme.muted).mb_3())
+                        .child(div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text).child(title))
+                        .child(div().mt_1().text_size(px(12.)).line_height(px(18.)).text_color(theme.muted).child(description))
+                        .when_some(state.error.clone(), |d, error| d.child(
+                            div().mt_4().p_3().rounded_md().bg(theme.danger.opacity(0.07))
+                                .border_1().border_color(theme.danger.opacity(0.2))
+                                .text_size(px(12.)).line_height(px(18.)).text_color(theme.danger).child(error)))
+                        .when(state.root.is_some(), |d| d.child(
+                            div().flex().flex_wrap().items_center().justify_center().gap_2().mt_4().text_size(px(12.))
+                                .when(no_git, |d| d.child(
+                                    div().id("initialize-git").flex().items_center().justify_center().gap_2().h(px(30.)).px_3().rounded_md()
+                                        .font_weight(FontWeight::MEDIUM).bg(theme.accent).text_color(theme.on_accent)
+                                        .when(busy, |d| d.opacity(0.55))
+                                        .child(assets::icon(if state.initializing { Icon::LoaderCircle } else { Icon::GitBranch }, 14.))
+                                        .child(if state.initializing { "Initializing…" } else { "Initialize Git" })
+                                        .when(!busy, |d| d.cursor_pointer().hover(|d| d.opacity(0.88))
+                                            .on_click(cx.listener(|this, _, _, cx| this.initialize_git(cx))))))
+                                .child(div().id("recheck-git").flex().items_center().justify_center().gap_2().h(px(30.)).px_3().rounded_md()
+                                    .border_1().border_color(theme.border).bg(theme.fill).text_color(theme.text)
+                                    .when(busy, |d| d.opacity(0.55))
+                                    .child(assets::icon(Icon::RefreshCw, 14.)).child("Refresh")
+                                    .when(!busy, |d| d.cursor_pointer().hover(|d| d.bg(theme.hover))
+                                        .on_click(cx.listener(|this, _, _, cx| { this.refresh_changes(cx); cx.notify(); }))))))))
+                .into_any_element();
+        }
         let entity = cx.entity();
         let diff = list(state.lines.clone(), move |index, _, cx| {
             entity.update(cx, |this, _| {
@@ -660,6 +761,7 @@ impl Workspace {
                         })),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -810,6 +912,44 @@ fn diff_counts((added, removed): (usize, usize), size: f32, theme: Theme) -> imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_checkouts_clears_previous_git_state() {
+        let mut state = Changes::new();
+        state.set_root(Some(PathBuf::from("repo")));
+        state.repository = Some(true);
+        state.comparison = Comparison::Branch(Some("main".into()));
+        state.files.push(FileChange { path: "old.rs".into(), lines: vec![] });
+        state.rows.push(vec![]);
+        state.counts.push((3, 1));
+        state.file_list.reset(1);
+        state.status.upstream = Some("origin/main".into());
+        state.fetching = true;
+        state.initializing = true;
+        state.loading = true;
+        state.error = Some("previous failure".into());
+
+        state.set_root(Some(PathBuf::from("plain-folder")));
+        assert_eq!(state.repository, None);
+        assert_eq!(state.comparison, Comparison::WorkingTree);
+        assert_eq!(state.file_count(), 0);
+        assert_eq!(state.file_list.item_count(), 0);
+        assert_eq!(state.totals(), (0, 0));
+        assert!(state.rows.is_empty());
+        assert!(state.status.upstream.is_none());
+        assert!(!state.fetching);
+        assert!(!state.initializing);
+        assert!(!state.loading);
+        assert!(state.error.is_none());
+
+        state.repository = Some(false);
+        state.set_root(Some(PathBuf::from("plain-folder")));
+        assert_eq!(state.repository, Some(false));
+        state.set_root(None);
+        assert!(state.root.is_none());
+        assert_eq!(state.repository, None);
+    }
+
     #[test]
     fn branches_pair_with_their_origin_copies_in_order() {
         let refs = ["refs/remotes/origin/feature", "refs/heads/main", "refs/remotes/upstream/main", "refs/remotes/origin/main", "refs/heads/feature"]
