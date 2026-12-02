@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0](https://github.com/szpolny/kiln/compare/v0.0.8...v0.1.0) (2026-12-02)
+
+
+### Chores
+
+* promote Kiln to alpha ([00970e4](https://github.com/szpolny/kiln/commit/00970e46a3bbd040f4d9a8cc3524976acab33dd3))
+
 ## [0.0.8](https://github.com/szpolny/kiln/compare/v0.0.7...v0.0.8) (2026-12-02)
 
 
