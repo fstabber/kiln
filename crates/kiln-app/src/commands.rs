@@ -260,7 +260,7 @@ impl Workspace {
     /// Stop what is running and leave. Dropping the workspace would do the same,
     /// but quitting does not wait for it.
     fn quit(&mut self, cx: &mut Context<Self>) {
-        self.stop_all();
+        self.pause_for_quit();
         self.save();
         cx.quit();
     }

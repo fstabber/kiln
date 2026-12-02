@@ -567,13 +567,15 @@ impl Workspace {
         col
     }
 
-    fn resume_button(&self, id: u64, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn resume_button(&self, id: u64, label: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         div().id("resume").flex().flex_shrink_0().items_center().justify_center().gap_1p5()
-            .h(px(28.)).px_3().rounded_full().text_xs().font_weight(FontWeight::MEDIUM)
+            .h(px(28.)).rounded_full().text_xs().font_weight(FontWeight::MEDIUM)
+            .when(label, |d| d.px_3())
+            .when(!label, |d| d.w(px(28.)))
             .bg(theme.accent).text_color(theme.on_accent).cursor_pointer().hover(|h| h.opacity(0.85))
             .child(assets::icon(assets::Icon::Play, 12.))
-            .child("Resume")
+            .when(label, |d| d.child("Resume"))
             .tooltip(tip("Resume", self.theme))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.resume(id, cx);
@@ -647,7 +649,7 @@ impl Workspace {
         } else if running {
             self.stop_button(thread.id, !stopping, cx).into_any_element()
         } else if stopped && !typed && !loading {
-            self.resume_button(thread.id, cx).into_any_element()
+            self.resume_button(thread.id, false, cx).into_any_element()
         } else {
             self.send_button(cx).into_any_element()
         };
@@ -698,7 +700,7 @@ impl Workspace {
                             .when(loading, |d| d.child("Adding attachments…"))
                             .when(!loading && running && !stopping, |d| d.child("Esc to stop")))
                         .children(self.compact_button(thread, cx))
-                        .when(stopped && (typed || loading), |d| d.child(self.resume_button(id, cx)))
+                        .when(stopped && (typed || loading), |d| d.child(self.resume_button(id, false, cx)))
                         .child(button),
                 ),
         )

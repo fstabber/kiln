@@ -230,7 +230,7 @@ pub struct Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        self.stop_all();
+        self.pause_for_quit();
         // Keep a draft typed in the last second.
         self.save();
     }
@@ -328,6 +328,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_app_quit(|this, cx| {
+            this.pause_for_quit();
             this.save();
             let saver = this.saver.take();
             cx.background_executor().spawn(async move {
@@ -878,11 +879,27 @@ impl Workspace {
         }
     }
 
-    /// Ask every running turn to stop.
-    pub(crate) fn stop_all(&self) {
-        for turn in self.turns.values() {
+    /// Preserve interrupted replies before stopping providers, so their exit
+    /// events cannot replace the quit reason or start queued follow-ups.
+    pub(crate) fn pause_for_quit(&mut self) {
+        for (id, turn) in std::mem::take(&mut self.turns) {
+            let projectless = self.store.project_of(id).is_none();
+            let checkout_dir = self.checkout_dir(id);
+            if let Some(thread) = self.store.thread_mut(id) {
+                thread.record_work(turn.started.elapsed());
+                let partial = conversation::shown_reply(&turn.stream.text, &thread.checkout, projectless);
+                if !partial.is_empty() {
+                    let mut message = Message::agent(partial).at(now());
+                    message.checkout_dir = checkout_dir;
+                    thread.messages.push(message);
+                }
+                if turn.process.stop_requested() {
+                    thread.stop_turn();
+                }
+            }
             turn.stop();
         }
+        self.store.recover_interrupted_turns();
     }
 
     fn checkout_dir(&self, id: u64) -> Option<PathBuf> {
@@ -1204,6 +1221,8 @@ impl Workspace {
         let Some(thread) = self.store.thread_mut(id) else {
             return;
         };
+        // Preparation may finish while quit is flushing the paused snapshot.
+        if thread.status != Status::Running { return; }
         let permission_mode = thread.permission_mode;
         let title = thread.title.clone();
         let (dir, Prompt { body: prompt, attachments }) = match prepared {
@@ -1311,6 +1330,7 @@ impl Workspace {
                 let done = matches!(ev, AgentEvent::Done { .. } | AgentEvent::Stopped);
                 let delta = matches!(ev, AgentEvent::TextDelta(_));
                 let _ = this.update(cx, |this, cx| {
+                    if !this.turns.contains_key(&id) { return; }
                     let mut ev = ev;
                     let mut move_request = None;
                     let canceled = this.turns.get(&id).is_some_and(|turn| turn.process.stop_requested());

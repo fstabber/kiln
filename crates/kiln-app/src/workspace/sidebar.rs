@@ -437,6 +437,7 @@ impl Workspace {
                     id, theme, self.turns.get(&id).map(|turn| turn.started),
                 )),
                 Status::NeedsInput => status_icon(theme.warn, Icon::CircleAlert, "Failed"),
+                Status::Paused => status_icon(theme.muted, Icon::CircleStop, "Paused"),
                 Status::Stopped => status_icon(theme.muted, Icon::CircleStop, "Stopped"),
                 Status::Idle if thread.unread => status_icon(theme.accent, Icon::Check, "Done"),
                 Status::Idle => status(theme.muted).child(age),

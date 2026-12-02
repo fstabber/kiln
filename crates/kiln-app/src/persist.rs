@@ -390,7 +390,7 @@ mod tests {
 
         let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected a saved thread") };
         assert_eq!(back.first_thread_id(), Some(id));
-        assert_eq!(back.thread(id).unwrap().status, Status::NeedsInput);
+        assert_eq!(back.thread(id).unwrap().status, Status::Paused);
         assert_eq!(back.thread(id).unwrap().session_id.as_deref(), Some("old-session"));
         assert!(back.project_of(id).is_none());
 
@@ -456,8 +456,44 @@ mod tests {
         store.thread_mut(projectless).unwrap().status = Status::Running;
         save(&path, &store).unwrap();
         let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
-        assert_eq!(back.thread(id).unwrap().status, Status::NeedsInput);
-        assert_eq!(back.thread(projectless).unwrap().status, Status::NeedsInput);
+        assert_eq!(back.thread(id).unwrap().status, Status::Paused);
+        assert_eq!(back.thread(projectless).unwrap().status, Status::Paused);
+    }
+
+    #[test]
+    fn quitting_preserves_paused_stopped_and_failed_reasons_across_launches() {
+        use kiln_core::Message;
+        let path = temp("quit-reasons");
+        let mut store = Store::default();
+        let mut ids = Vec::new();
+        for (status, notice) in [
+            (Status::Running, "Partial reply"),
+            (Status::Stopped, "Stopped"),
+            (Status::NeedsInput, "Error: provider failed"),
+        ] {
+            let id = store.add_projectless_thread(Agent::Codex, 0);
+            let thread = store.thread_mut(id).unwrap();
+            thread.status = status;
+            thread.messages.push(Message::user("Build it"));
+            thread.messages.push(Message::notice(notice));
+            ids.push(id);
+        }
+        store.recover_interrupted_turns();
+        for _ in 0..2 {
+            save(&path, &store).unwrap();
+            let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
+            store = *back;
+        }
+        for (id, status, notice, count) in [
+            (ids[0], Status::Paused, "Response paused because Kiln closed. Resume to continue the last request.", 3),
+            (ids[1], Status::Stopped, "Stopped", 2),
+            (ids[2], Status::NeedsInput, "Error: provider failed", 2),
+        ] {
+            let thread = store.thread(id).unwrap();
+            assert_eq!(thread.status, status);
+            assert_eq!(thread.messages.last().unwrap().body, notice);
+            assert_eq!(thread.messages.len(), count);
+        }
     }
 
     #[test]
@@ -490,7 +526,7 @@ mod tests {
     fn interrupted_sessions_keep_requests_partial_replies_and_held_follow_ups() {
         use kiln_core::{Attachment, AttachmentContent, Message, Prompt};
         use kiln_core::store::CONTINUE_PROMPT;
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in Agent::ALL {
             for session in [None, Some("provider-session".to_owned())] {
                 let path = temp(&format!("interrupted-{}-{}", agent.label(), session.is_some()));
                 let mut store = Store::default();
@@ -509,6 +545,8 @@ mod tests {
                 save(&path, &store).unwrap();
                 let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
                 let thread = reopened.thread_mut(id).unwrap();
+                assert_eq!(thread.status, Status::Paused);
+                assert!(thread.messages.last().unwrap().body.contains("paused because Kiln closed"));
                 assert_eq!(thread.session_id, session);
                 assert_eq!(thread.retry_prompt(), Some(request.clone()));
                 assert_eq!(thread.resume_prompt(), Some(if session.is_some() {
@@ -518,6 +556,9 @@ mod tests {
                 assert_eq!(thread.next_queued(), None);
                 assert_eq!(thread.queue.len(), 1);
                 let count = thread.messages.len();
+                save(&path, &reopened).unwrap();
+                let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
+                assert_eq!(reopened.thread(id).unwrap().status, Status::Paused);
                 reopened.recover_interrupted_turns();
                 assert_eq!(reopened.thread(id).unwrap().messages.len(), count);
             }

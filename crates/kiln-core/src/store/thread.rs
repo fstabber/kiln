@@ -14,6 +14,8 @@ pub enum Status {
     NeedsInput,
     Idle,
     Stopped,
+    /// A response interrupted by closing Kiln.
+    Paused,
 }
 
 pub const NEW_THREAD_TITLE: &str = "New thread";
@@ -241,7 +243,7 @@ impl Thread {
     /// Ask the provider session to carry on, or send the latest request again
     /// if the turn stopped before there was a session to resume.
     pub fn resume_prompt(&self) -> Option<Prompt> {
-        if !matches!(self.status, Status::Stopped | Status::NeedsInput) {
+        if !matches!(self.status, Status::Stopped | Status::NeedsInput | Status::Paused) {
             return None;
         }
         let request = self.retry_prompt()?;

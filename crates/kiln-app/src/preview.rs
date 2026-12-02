@@ -39,6 +39,8 @@ pub(crate) enum Action {
     Providers,
     /// A failed turn with a preserved reply and held follow-up.
     Interrupted,
+    /// A response paused by closing Kiln.
+    Paused,
     /// Have the agent ask sample questions, waiting for answers.
     Question,
     /// Pick an option of the question in front, counting from zero.

@@ -208,8 +208,8 @@ impl Store {
     pub fn recover_interrupted_turns(&mut self) {
         for thread in self.threads_mut() {
             if thread.status == Status::Running {
-                thread.status = Status::NeedsInput;
-                thread.messages.push(Message::notice("Interrupted when Kiln closed. Resume to continue the last request."));
+                thread.status = Status::Paused;
+                thread.messages.push(Message::notice("Response paused because Kiln closed. Resume to continue the last request."));
             }
         }
     }
@@ -499,6 +499,31 @@ mod tests {
     }
 
     #[test]
+    fn quit_recovery_only_pauses_running_turns_and_is_idempotent() {
+        let mut store = Store::default();
+        let p = store.add_project(Path::new("/project"));
+        for status in [Status::Running, Status::Idle, Status::Stopped, Status::NeedsInput, Status::Paused] {
+            let id = store.add_thread(p, Agent::Claude, 0).unwrap();
+            let t = store.thread_mut(id).unwrap();
+            t.status = status;
+            t.messages.push(Message::user("Build it"));
+        }
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        store.thread_mut(id).unwrap().status = Status::Running;
+        store.recover_interrupted_turns();
+        for (t, before) in store.projects[p].threads.iter().zip([
+            Status::Running, Status::Idle, Status::Stopped, Status::NeedsInput, Status::Paused,
+        ]) {
+            assert_eq!(t.status, if before == Status::Running { Status::Paused } else { before });
+            assert_eq!(t.messages.len(), if before == Status::Running { 2 } else { 1 });
+        }
+        assert_eq!(store.thread(id).unwrap().status, Status::Paused);
+        let once = serde_json::to_value(&store).unwrap();
+        store.recover_interrupted_turns();
+        assert_eq!(serde_json::to_value(&store).unwrap(), once);
+    }
+
+    #[test]
     fn failed_turns_offer_recovery_but_active_and_successful_turns_do_not() {
         let mut thread = Thread::new(1, Agent::Codex, 0);
         thread.messages.push(Message::user("Build it"));
@@ -520,7 +545,7 @@ mod tests {
         assert!(t.enqueue(Prompt { body: "second".trim().into(), attachments: vec![] }));
         t.status = Status::Running;
         assert_eq!(t.next_queued(), None);
-        for status in [Status::NeedsInput, Status::Stopped] {
+        for status in [Status::NeedsInput, Status::Stopped, Status::Paused] {
             t.status = status;
             assert_eq!(t.next_queued(), None);
         }

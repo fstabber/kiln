@@ -100,7 +100,7 @@ impl Workspace {
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,
             Action::Providers => self.preview_providers(cx),
-            Action::Interrupted => {
+            Action::Interrupted | Action::Paused => {
                 let id = self.selected.ok_or("interrupted needs a conversation scene")?;
                 let thread = self.store.thread_mut(id).unwrap();
                 thread.status = Status::NeedsInput;
@@ -108,6 +108,11 @@ impl Workspace {
                 thread.messages.push(Message::agent("The first part of the change is ready. I was checking the remaining cases…"));
                 thread.messages.push(Message::notice("Connection lost. The turn ended before the request was finished."));
                 thread.enqueue(Prompt { body: "Check the keyboard shortcuts too.".into(), attachments: vec![] });
+                if matches!(action, Action::Paused) {
+                    thread.messages.pop();
+                    thread.status = Status::Running;
+                    self.store.recover_interrupted_turns();
+                }
                 self.transcript_built = None;
             }
         }

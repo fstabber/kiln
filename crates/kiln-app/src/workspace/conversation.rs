@@ -141,6 +141,8 @@ impl Workspace {
         let Some(m) = self.store.thread(id).and_then(|t| t.messages.get(ix)) else {
             return div().into_any_element();
         };
+        let paused_notice = self.store.thread(id).is_some_and(|t|
+            t.status == Status::Paused && ix + 1 == t.messages.len() && m.role == Role::Notice);
         let body = div().min_w_0().text_sm().line_height(relative(1.55));
         let root = m.checkout_dir.clone().or_else(|| self.checkout_dir(id));
         let scratch_dir = self.scratch_dir(id);
@@ -238,6 +240,7 @@ impl Workspace {
                             .child(div().min_w_0().child(summary_content))
                             .child(rule()),
                     )
+                    .when(paused_notice, |d| d.child(self.resume_button(id, true, cx).id("resume-paused")))
                     .when(!details.is_empty(), |d| {
                         d.child(
                             div()
