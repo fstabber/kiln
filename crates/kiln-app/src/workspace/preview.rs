@@ -100,6 +100,16 @@ impl Workspace {
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,
             Action::Providers => self.preview_providers(cx),
+            Action::Interrupted => {
+                let id = self.selected.ok_or("interrupted needs a conversation scene")?;
+                let thread = self.store.thread_mut(id).unwrap();
+                thread.status = Status::NeedsInput;
+                thread.session_id = Some("preview-session".into());
+                thread.messages.push(Message::agent("The first part of the change is ready. I was checking the remaining cases…"));
+                thread.messages.push(Message::notice("Connection lost. The turn ended before the request was finished."));
+                thread.enqueue(Prompt { body: "Check the keyboard shortcuts too.".into(), attachments: vec![] });
+                self.transcript_built = None;
+            }
         }
         cx.notify();
         Ok(())
@@ -168,6 +178,7 @@ impl Workspace {
             _browser: None,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: false,
+            recovery: Default::default(), checkpoint: 0,
         });
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;

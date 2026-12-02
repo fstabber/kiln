@@ -233,8 +233,15 @@ where
         if tx.is_closed() {
             reader.stop();
         }
-        // A process whose turn is over has nothing left to do; one that failed
-        // or was stopped is already ending.
+        // A failed protocol can leave the provider alive after stdin closes.
+        // Reap our child before offering recovery, without classifying failure
+        // as a user stop or leaving a second turn able to overlap it.
+        if result.is_err() && !reader.stop_requested() {
+            let mut state = reader.lock();
+            if matches!(state.child.try_wait(), Ok(None)) {
+                let _ = state.child.kill();
+            }
+        }
         let (status, killed) =
             if result.is_ok() { reader.wait_then_kill(EXIT_GRACE) } else { (reader.wait(), false) };
         log::debug!("{pid} exited with {status:?}, stop requested: {}, driver: {result:?}", reader.stop_requested());
@@ -288,6 +295,23 @@ mod tests {
 
     fn exited(process: &Process) -> bool {
         matches!(process.lock().child.try_wait(), Ok(Some(_)))
+    }
+
+    #[test]
+    fn protocol_failure_reaps_a_provider_that_keeps_waiting() {
+        // Use a driver that fails while the child remains alive.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo ready; exec sleep 60"]);
+        let (process, events) = spawn_protocol(cmd, |input, output, _| {
+            let mut line = String::new();
+            BufReader::new(output).read_line(&mut line)?;
+            drop(input);
+            Err(io::Error::other("connection lost"))
+        }).unwrap();
+        let event = events.recv_blocking().unwrap();
+        assert_eq!(event, AgentEvent::Done { error: Some("connection lost".into()) });
+        assert!(exited(&process));
+        assert!(!process.stop_requested());
     }
 
     #[test]

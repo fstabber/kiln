@@ -14,6 +14,12 @@ struct File {
     store: Store,
 }
 
+#[derive(Serialize)]
+struct SavedFile<'a> {
+    version: u32,
+    store: &'a Store,
+}
+
 #[derive(Debug)]
 pub enum Loaded {
     /// No state file yet.
@@ -38,10 +44,22 @@ pub fn save(path: &Path, store: &Store) -> io::Result<()> {
     }
     let file = options.open(&tmp)?;
     let mut writer = io::BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, &File { version: VERSION, store: store.clone() })
+    serde_json::to_writer_pretty(&mut writer, &SavedFile { version: VERSION, store })
         .map_err(io::Error::other)?;
     io::Write::flush(&mut writer)?;
     std::fs::rename(&tmp, path)
+}
+
+/// Checkpoint unfinished replies without adding them to the live transcript.
+pub(crate) fn save_checkpoint(path: &Path, store: &Store, partials: Vec<(u64, kiln_core::Message)>) -> io::Result<()> {
+    if partials.is_empty() { return save(path, store); }
+    let mut snapshot = store.clone();
+    for (id, message) in partials {
+        if let Some(thread) = snapshot.thread_mut(id) {
+            thread.messages.push(message);
+        }
+    }
+    save(path, &snapshot)
 }
 
 pub fn load(path: &Path) -> io::Result<Loaded> {
@@ -245,7 +263,7 @@ mod tests {
 
         let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected a saved thread") };
         assert_eq!(back.first_thread_id(), Some(id));
-        assert_eq!(back.thread(id).unwrap().status, Status::Idle);
+        assert_eq!(back.thread(id).unwrap().status, Status::NeedsInput);
         assert_eq!(back.thread(id).unwrap().session_id.as_deref(), Some("old-session"));
         assert!(back.project_of(id).is_none());
 
@@ -302,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn running_threads_restore_as_idle() {
+    fn running_threads_restore_with_manual_recovery() {
         let path = temp("running");
         let mut store = sample_store();
         let id = store.projects[0].threads[0].id;
@@ -311,8 +329,72 @@ mod tests {
         store.thread_mut(projectless).unwrap().status = Status::Running;
         save(&path, &store).unwrap();
         let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
-        assert_eq!(back.thread(id).unwrap().status, Status::Idle);
-        assert_eq!(back.thread(projectless).unwrap().status, Status::Idle);
+        assert_eq!(back.thread(id).unwrap().status, Status::NeedsInput);
+        assert_eq!(back.thread(projectless).unwrap().status, Status::NeedsInput);
+    }
+
+    #[test]
+    fn checkpoints_replace_partial_text_without_duplicating_the_live_transcript() {
+        use kiln_core::Message;
+        let path = temp("checkpoint");
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        let thread = store.thread_mut(id).unwrap();
+        thread.status = Status::Running;
+        thread.messages.push(Message::user("Go"));
+        for text in ["Part", "Partial reply"] {
+            save_checkpoint(&path, &store, vec![(id, Message::agent(text))]).unwrap();
+        }
+        assert_eq!(store.thread(id).unwrap().messages.len(), 1);
+        let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
+        let messages = &reopened.thread(id).unwrap().messages;
+        assert_eq!(messages.len(), 3); // Request, latest partial, interruption notice.
+        assert_eq!(messages[1].body, "Partial reply");
+        let thread = store.thread_mut(id).unwrap();
+        thread.status = Status::Idle;
+        thread.messages.push(Message::agent("Complete reply"));
+        save_checkpoint(&path, &store, vec![]).unwrap();
+        let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
+        assert_eq!(reopened.thread(id).unwrap().messages.len(), 2);
+        assert_eq!(reopened.thread(id).unwrap().messages[1].body, "Complete reply");
+    }
+
+    #[test]
+    fn interrupted_sessions_keep_requests_partial_replies_and_held_follow_ups() {
+        use kiln_core::{Attachment, AttachmentContent, Message, Prompt};
+        use kiln_core::store::CONTINUE_PROMPT;
+        for agent in [Agent::Claude, Agent::Codex] {
+            for session in [None, Some("provider-session".to_owned())] {
+                let path = temp(&format!("interrupted-{}-{}", agent.label(), session.is_some()));
+                let mut store = Store::default();
+                let id = store.add_projectless_thread(agent, 0);
+                let request = Prompt { body: "Inspect the attachment".into(), attachments: vec![Attachment {
+                    name: "input.txt".into(), content: AttachmentContent::Text("original bytes".into()),
+                }] };
+                let thread = store.thread_mut(id).unwrap();
+                thread.status = Status::Running;
+                thread.session_id = session.clone();
+                let mut message = Message::user(request.body.clone());
+                message.attachments = request.attachments.clone();
+                thread.messages.push(message);
+                thread.messages.push(Message::agent("Partial reply"));
+                thread.enqueue(Prompt { body: "Next request".into(), attachments: vec![] });
+                save(&path, &store).unwrap();
+                let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
+                let thread = reopened.thread_mut(id).unwrap();
+                assert_eq!(thread.session_id, session);
+                assert_eq!(thread.retry_prompt(), Some(request.clone()));
+                assert_eq!(thread.resume_prompt(), Some(if session.is_some() {
+                    Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![] }
+                } else { request }));
+                assert!(thread.messages.iter().any(|m| m.body == "Partial reply"));
+                assert_eq!(thread.next_queued(), None);
+                assert_eq!(thread.queue.len(), 1);
+                let count = thread.messages.len();
+                reopened.recover_interrupted_turns();
+                assert_eq!(reopened.thread(id).unwrap().messages.len(), count);
+            }
+        }
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub enum AgentEvent {
     /// The provider cleared a live request, for example on interruption.
     ApprovalResolved(ApprovalId),
     Notice(String),
+    /// The provider is retrying its connection; the existing turn still owns the work.
+    Reconnecting,
     /// The provider began compacting the conversation's context.
     Compacting,
     /// The provider replaced earlier turns with a summary. `auto` when it did

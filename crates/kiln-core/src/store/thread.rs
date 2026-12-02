@@ -241,16 +241,21 @@ impl Thread {
     /// Ask the provider session to carry on, or send the latest request again
     /// if the turn stopped before there was a session to resume.
     pub fn resume_prompt(&self) -> Option<Prompt> {
-        if self.status != Status::Stopped {
+        if !matches!(self.status, Status::Stopped | Status::NeedsInput) {
             return None;
         }
-        let request = self.messages.iter().rev()
-            .find(|m| m.role == Role::User && m.body != CONTINUE_PROMPT)?;
+        let request = self.retry_prompt()?;
         Some(if self.session_id.is_some() {
             Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![] }
         } else {
-            Prompt { body: request.body.clone(), attachments: request.attachments.clone() }
+            request
         })
+    }
+    /// Keep the original request and attachments available for an explicit retry.
+    pub fn retry_prompt(&self) -> Option<Prompt> {
+        let request = self.messages.iter().rev()
+            .find(|m| m.role == Role::User && m.body != CONTINUE_PROMPT)?;
+        Some(Prompt { body: request.body.clone(), attachments: request.attachments.clone() })
     }
 }
 

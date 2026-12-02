@@ -9,6 +9,7 @@ mod commands;
 mod file_reference;
 mod frame;
 mod keep_awake;
+mod connection;
 mod logs;
 mod media;
 mod persist;

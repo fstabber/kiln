@@ -12,6 +12,7 @@ pub(super) fn parse_line(line: &str) -> Vec<AgentEvent> {
     };
     let mut out = vec![];
     match v["type"].as_str() {
+        Some("system") if v["subtype"] == "api_retry" => out.push(AgentEvent::Reconnecting),
         Some("system") if v["subtype"] == "init" => {
             if let Some(id) = v["session_id"].as_str() {
                 out.push(AgentEvent::Session(id.to_string()));

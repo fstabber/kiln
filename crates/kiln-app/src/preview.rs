@@ -37,6 +37,8 @@ pub(crate) enum Action {
     Update { state: String },
     /// Open the Providers settings with Claude Code installed and Codex missing.
     Providers,
+    /// A failed turn with a preserved reply and held follow-up.
+    Interrupted,
     /// Have the agent ask sample questions, waiting for answers.
     Question,
     /// Pick an option of the question in front, counting from zero.

@@ -73,6 +73,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `scroll` | `pixels`: number | Scroll the transcript by logical pixels. |
 | `usage` | `tab`: `limits`, `activity` or `spend`; optional `hover` (chart column), `confirm` (boolean) | Open the Usage dialog on sample data. |
 | `update` | `state`: `available`, `downloading`, `ready` or `failed` | Open General settings with a sample update, also shown in the sidebar. |
+| `interrupted` | — | Show a failed turn with a partial reply, held follow-up, and recovery actions. |
 | `providers` | — | Open Providers settings with Claude Code found and Codex missing. |
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |

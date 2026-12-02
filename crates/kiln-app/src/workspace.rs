@@ -81,6 +81,8 @@ pub(crate) struct RunningTurn {
     stream: Stream,
     /// The agent is compacting its context.
     compacting: bool,
+    recovery: crate::connection::Recovery,
+    checkpoint: usize,
 }
 
 enum ThreadMove {
@@ -486,6 +488,27 @@ impl Workspace {
             prefix_save: Task::ready(()),
         };
         if !isolated {
+            cx.spawn(async move |this, cx| {
+                let mut monitor = crate::connection::Monitor::default();
+                // Register the wake observer before the first turn starts.
+                monitor.poll();
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    if this.update(cx, |this, cx| {
+                        let (offline, woke) = monitor.poll();
+                        let mut changed = false;
+                        let mut checkpoint = false;
+                        for turn in this.turns.values_mut() {
+                            let before = turn.recovery.label();
+                            turn.recovery.observe(offline, woke);
+                            changed |= before != turn.recovery.label();
+                            checkpoint |= turn.checkpoint != turn.stream.text.len();
+                        }
+                        if checkpoint { this.save(); }
+                        if changed { cx.notify(); }
+                    }).is_err() { break; }
+                }
+            }).detach();
             let detect = cx.background_executor().spawn(async { crate::open_in::detect() });
             cx.spawn(async move |this, cx| {
                 let apps = Arc::new(detect.await);
@@ -594,8 +617,21 @@ impl Workspace {
         *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
         crate::logs::set_enabled(self.store.settings.debug_logs());
         if let Some(path) = &self.state_path {
-            if let Err(e) = persist::save(path, &self.store) {
-                log::error!("could not save state: {e}");
+            // Save a snapshot of unfinished text without adding it to the live
+            // transcript, where a completed message will replace the stream.
+            let partials = self.turns.iter().filter_map(|(&id, turn)| {
+                let thread = self.store.thread(id)?;
+                let partial = conversation::shown_reply(&turn.stream.text, &thread.checkout, self.store.project_of(id).is_none());
+                if partial.is_empty() { return None; }
+                let mut message = Message::agent(partial).at(now());
+                message.checkout_dir = self.checkout_dir(id);
+                Some((id, message))
+            }).collect();
+            match persist::save_checkpoint(path, &self.store, partials) {
+                Ok(()) => {
+                    for turn in self.turns.values_mut() { turn.checkpoint = turn.stream.text.len(); }
+                }
+                Err(e) => log::error!("could not save state: {e}"),
             }
         }
     }
@@ -990,6 +1026,7 @@ impl Workspace {
     }
 
     fn resume(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.turns.contains_key(&id) { return; }
         let Some(thread) = self.store.thread_mut(id) else { return };
         let Some(prompt) = thread.resume_prompt() else { return };
         // A resent request is already in the thread; a nudge is a new message.
@@ -1005,6 +1042,7 @@ impl Workspace {
     /// Run one agent turn and fold its events into the thread. A turn in the
     /// shared project checkout first learns what else is working there.
     fn start_turn(&mut self, id: u64, request: Prompt, cx: &mut Context<Self>) {
+        if self.turns.contains_key(&id) { return; }
         let Some(thread) = self.store.thread(id) else {
             return;
         };
@@ -1048,6 +1086,7 @@ impl Workspace {
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;
         }
+        self.save();
         cx.notify();
         let prepare = cx.background_executor().spawn(async move {
             let scratch = std::fs::create_dir_all(&scratch_dir)
@@ -1222,6 +1261,7 @@ impl Workspace {
             _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: compact,
+            recovery: Default::default(), checkpoint: 0,
         });
 
         let scratch_dir = self.scratch_dir(id);
@@ -1280,6 +1320,11 @@ impl Workspace {
                         let turn = this.turns.remove(&id);
                         let projectless = this.store.project_of(id).is_none();
                         if let (Some(turn), Some(thread)) = (turn, this.store.thread_mut(id)) {
+                            if let AgentEvent::Done { error: Some(error) } = &mut ev {
+                                if let Some(reason) = turn.recovery.label() {
+                                    *error = format!("{reason} The turn ended: {error}");
+                                }
+                            }
                             thread.record_work(turn.started.elapsed());
                             // A reply cut short by a stop or a failure keeps what was written.
                             let partial = conversation::shown_reply(&turn.stream.text, &thread.checkout, projectless);
@@ -1298,7 +1343,9 @@ impl Workspace {
                     }
                     let shown = |this: &Self| this.turns.get(&id).map(|turn| turn.stream.shown);
                     let before = shown(this);
+                    let waiting = this.turns.get(&id).and_then(|turn| turn.recovery.label());
                     this.apply(id, ev, permission_mode);
+                    if !delta && !done { this.save(); }
                     if let Some(generic) = notification.filter(|_| move_request.is_none()) {
                         let thread = this.store.thread(id);
                         let reply = match (asked, done) {
@@ -1313,7 +1360,8 @@ impl Workspace {
                         crate::notifications::show(title, reply.unwrap_or_else(|| generic.to_string()));
                     }
                     // Text within an unfinished word changes nothing on screen.
-                    if delta && shown(this) == before {
+                    if delta && shown(this) == before
+                        && waiting == this.turns.get(&id).and_then(|turn| turn.recovery.label()) {
                         return;
                     }
                     if done {
@@ -1638,6 +1686,10 @@ impl Workspace {
         } else {
             None
         };
+        if matches!(ev, AgentEvent::Text(_) | AgentEvent::TextDelta(_) | AgentEvent::Tool { .. }
+            | AgentEvent::ApprovalRequested(_) | AgentEvent::Compacting | AgentEvent::Compacted { .. }) {
+            if let Some(turn) = self.turns.get_mut(&id) { turn.recovery.progress(); }
+        }
         let projectless = matches!(ev, AgentEvent::Text(_)) && self.store.project_of(id).is_none();
         let Some(thread) = self.store.thread_mut(id) else { return };
         match ev {
@@ -1716,6 +1768,9 @@ impl Workspace {
                 thread.messages.push(message);
             }
             AgentEvent::Notice(text) => thread.messages.push(Message::notice(text)),
+            AgentEvent::Reconnecting => {
+                if let Some(turn) = self.turns.get_mut(&id) { turn.recovery.reconnecting(); }
+            }
             AgentEvent::Compacting => {
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.compacting = true;

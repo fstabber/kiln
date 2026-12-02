@@ -427,6 +427,23 @@ mod tests {
     }
 
     #[test]
+    fn reconnects_within_the_original_turn_or_reports_terminal_failure() {
+        for failed in [false, true] {
+            let (_, _, events) = fixture(&format!(r#"
+                echo '{{"type":"system","subtype":"api_retry","attempt":1}}'
+                echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"Partial"}}}}}}'
+                echo '{{"type":"result","is_error":{failed},"result":"connection lost"}}'
+            "#), turn(PermissionMode::Manual));
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Reconnecting);
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Partial".into()));
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done {
+                error: failed.then(|| "connection lost".into()),
+            });
+            assert!(events.recv_blocking().is_err());
+        }
+    }
+
+    #[test]
     fn publishes_only_successful_visualization_calls() {
         let (_, _, events) = fixture(
             r#"

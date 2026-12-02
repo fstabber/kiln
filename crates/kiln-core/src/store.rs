@@ -208,7 +208,8 @@ impl Store {
     pub fn recover_interrupted_turns(&mut self) {
         for thread in self.threads_mut() {
             if thread.status == Status::Running {
-                thread.status = Status::Idle;
+                thread.status = Status::NeedsInput;
+                thread.messages.push(Message::notice("Interrupted when Kiln closed. Resume to continue the last request."));
             }
         }
     }
@@ -495,6 +496,20 @@ mod tests {
         assert_eq!(t.resume_prompt().map(|p| p.body).as_deref(), Some("go"));
         assert!(t.settle());
         assert_eq!(t.resume_prompt(), None);
+    }
+
+    #[test]
+    fn failed_turns_offer_recovery_but_active_and_successful_turns_do_not() {
+        let mut thread = Thread::new(1, Agent::Codex, 0);
+        thread.messages.push(Message::user("Build it"));
+        thread.status = Status::NeedsInput;
+        assert_eq!(thread.resume_prompt().unwrap().body, "Build it");
+        thread.session_id = Some("session".into());
+        assert_eq!(thread.resume_prompt().unwrap().body, CONTINUE_PROMPT);
+        for status in [Status::Running, Status::Idle] {
+            thread.status = status;
+            assert_eq!(thread.resume_prompt(), None);
+        }
     }
 
     #[test]

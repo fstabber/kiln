@@ -350,6 +350,8 @@ impl Workspace {
             div().flex().items_center().gap_2().text_color(theme.accent).child(assets::icon(assets::Icon::MessageCircleQuestionMark, 13.)).child("Waiting for your answer")
         } else if self.has_live_approval(id) {
             div().flex().items_center().gap_2().text_color(theme.warn).child(assets::icon(assets::Icon::ShieldCheck, 13.)).child("Waiting for approval")
+        } else if let Some(label) = self.turns.get(&id).and_then(|turn| turn.recovery.label()) {
+            div().text_color(theme.warn).child(label)
         } else if self.turns.get(&id).is_some_and(|turn| turn.compacting) {
             div().child(super::sidebar::compacting_label(id, theme))
         } else {

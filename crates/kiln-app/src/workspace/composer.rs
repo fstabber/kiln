@@ -530,10 +530,11 @@ impl Workspace {
         if thread.queue.is_empty() {
             return col;
         }
+        let count = thread.queue.len();
         let heading = if running {
-            "Queued — sent when this turn ends"
+            format!("{count} queued")
         } else {
-            "Queued — not sent because the last turn did not finish"
+            format!("{count} queued · on hold")
         };
         let mut panel = div().flex().flex_col().gap_1().w_full().p_2().rounded(px(12.))
             .bg(theme.card).border_1().border_color(theme.border)
@@ -567,8 +568,12 @@ impl Workspace {
     }
 
     fn resume_button(&self, id: u64, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        self.round_button("resume", true)
+        let theme = self.theme;
+        div().id("resume").flex().flex_shrink_0().items_center().justify_center().gap_1p5()
+            .h(px(28.)).px_3().rounded_full().text_xs().font_weight(FontWeight::MEDIUM)
+            .bg(theme.accent).text_color(theme.on_accent).cursor_pointer().hover(|h| h.opacity(0.85))
             .child(assets::icon(assets::Icon::Play, 12.))
+            .child("Resume")
             .tooltip(tip("Resume", self.theme))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.resume(id, cx);
@@ -619,7 +624,7 @@ impl Workspace {
         let theme = self.theme;
         let running = thread.status == Status::Running;
         let stopping = self.turns.get(&thread.id).is_some_and(|t| t.process.stop_requested());
-        let stopped = thread.status == Status::Stopped;
+        let stopped = thread.resume_prompt().is_some();
         let id = thread.id;
         let loading = self.attachment_jobs.contains(&id);
         let typed = self.composer_ready(thread, cx);
@@ -693,6 +698,7 @@ impl Workspace {
                             .when(loading, |d| d.child("Adding attachments…"))
                             .when(!loading && running && !stopping, |d| d.child("Esc to stop")))
                         .children(self.compact_button(thread, cx))
+                        .when(stopped && (typed || loading), |d| d.child(self.resume_button(id, cx)))
                         .child(button),
                 ),
         )

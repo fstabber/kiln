@@ -386,6 +386,27 @@ mod tests {
     }
 
     #[test]
+    fn reconnects_within_the_original_turn_or_reports_terminal_failure() {
+        for failed in [false, true] {
+            let completion = if failed {
+                r#"{"status":"failed","error":{"message":"connection lost"}}"#
+            } else { r#"{"status":"completed"}"# };
+            let (_, _, events) = fixture(&format!(r#"
+                echo '{{"method":"error","params":{{"threadId":"session","willRetry":true}}}}'
+                echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"session","delta":"Partial"}}}}'
+                echo '{{"method":"turn/completed","params":{{"threadId":"session","turn":{completion}}}}}'
+                if IFS= read -r line; then exit 1; fi
+            "#));
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Reconnecting);
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Partial".into()));
+            assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done {
+                error: failed.then(|| "connection lost".into()),
+            });
+            assert!(events.recv_blocking().is_err());
+        }
+    }
+
+    #[test]
     fn browser_tool_is_scoped_to_the_turn_socket() {
         let mut turn = turn();
         turn.browser_socket = Some("/tmp/thread-browser.sock".into());

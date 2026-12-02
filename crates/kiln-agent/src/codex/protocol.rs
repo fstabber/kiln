@@ -122,6 +122,7 @@ pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
     let item = &params["item"];
     let kind = item["type"].as_str();
     let (name, input) = match (method, kind) {
+        ("error", _) if params["willRetry"] == true => return Some(AgentEvent::Reconnecting),
         ("thread/tokenUsage/updated", _) => {
             let usage = &params["tokenUsage"];
             let last = &usage["last"];
