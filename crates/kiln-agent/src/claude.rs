@@ -409,7 +409,9 @@ mod tests {
         assert_eq!(args[at + 1..], [visualization::CLAUDE_TOOL]);
     }
 
-    /// Run `script` as Claude after it has read the prompt.
+    /// Run `script` as Claude after it has read the prompt. Like Claude, it
+    /// then drains stdin until Kiln closes it, so the closing question never
+    /// meets a finished process.
     fn fixture(script: &str, turn: Turn) -> (Process, crate::Client, async_channel::Receiver<AgentEvent>) {
         let mut cmd = Command::new("sh");
         // `has` fails unless the last line read holds every fragment, in any order.
@@ -419,7 +421,7 @@ mod tests {
             has '"type":"user"' '"role":"user"' '"content":"Continue."'
             echo '{"type":"system","subtype":"init","session_id":"session"}'
         "#;
-        cmd.args(["-c", &format!("{prompt}\n{script}")]);
+        cmd.args(["-c", &format!("{prompt}\n{script}\ncat >/dev/null")]);
         let (process, client, events) = run_command(cmd, turn).unwrap();
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
         (process, client, events)
