@@ -91,6 +91,11 @@ mod macos_path;
 /// How long a process asked to stop may take before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a process may linger after its turn is over before it is killed.
+/// Something it started can outlive it and hold its output open, and a process
+/// that never exits would leave the turn running forever.
+const EXIT_GRACE: Duration = Duration::from_secs(10);
+
 /// Handle to a turn's process. It owns the child it was spawned with, so it can
 /// never signal any other process.
 #[derive(Clone)]
@@ -157,6 +162,20 @@ impl Process {
         }
     }
 
+    /// Wait for the exit, killing the process when it is still running after
+    /// `limit`.
+    fn wait_then_kill(&self, limit: Duration) -> io::Result<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = self.lock().child.try_wait()? {
+                return Ok(status);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.lock().child.kill();
+        self.wait()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // The state stays valid even if a holder panicked.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -212,7 +231,9 @@ where
         if tx.is_closed() {
             reader.stop();
         }
-        let status = reader.wait();
+        // A process whose turn is over has nothing left to do; one that failed
+        // or was stopped is already ending.
+        let status = if result.is_ok() { reader.wait_then_kill(EXIT_GRACE) } else { reader.wait() };
         log::debug!("{pid} exited with {status:?}, stop requested: {}, driver: {result:?}", reader.stop_requested());
         let event = if reader.stop_requested() {
             AgentEvent::Stopped

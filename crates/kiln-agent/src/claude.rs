@@ -19,6 +19,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What Claude is told when the user turns a request down.
 const DENIED: &str = "The user denied this action.";
@@ -192,7 +193,7 @@ fn command(turn: &Turn) -> Command {
 
 fn drive(
     wire: &Client,
-    output: impl BufRead,
+    output: impl BufRead + Send + 'static,
     events: &async_channel::Sender<AgentEvent>,
     turn: &Turn,
 ) -> io::Result<()> {
@@ -267,7 +268,7 @@ fn drive(
                         emit(AgentEvent::Notice(format!("{by}: {tool}\n{summary}")))?;
                     }
                 }
-                if let Some(usage) = context_after_turn(wire, &mut lines) {
+                if let Some(usage) = context_after_turn(wire, lines) {
                     emit(AgentEvent::Context(usage))?;
                 }
                 return match message["is_error"] == true {
@@ -312,18 +313,32 @@ fn drive(
     Err(io::Error::other("claude exited without a result"))
 }
 
+/// How long the finished turn may take to answer the context question.
+const CONTEXT_WAIT: Duration = Duration::from_secs(10);
+
 /// Ask the finished turn how full its context is. Stdin closes with the
 /// question, so Claude answers and exits rather than waiting for more input.
-fn context_after_turn(wire: &Client, lines: &mut impl Iterator<Item = io::Result<String>>) -> Option<ContextUsage> {
+/// The answer is not worth a stuck turn: output that never ends, because
+/// something Claude started keeps its pipe open, or that never answers, is
+/// given up on after a while.
+fn context_after_turn<I>(wire: &Client, lines: I) -> Option<ContextUsage>
+where
+    I: Iterator<Item = io::Result<String>> + Send + 'static,
+{
     let sent = wire.send(context_request());
     wire.close();
     sent.ok()?;
-    lines.map_while(Result::ok).find_map(|line| {
-        let message = serde_json::from_str::<Value>(&line).ok()?;
-        let response = &message["response"];
-        (message["type"] == "control_response" && response["request_id"] == CONTEXT_REQUEST)
-            .then(|| context_usage(response))
-    }).flatten()
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let usage = lines.map_while(Result::ok).find_map(|line| {
+            let message = serde_json::from_str::<Value>(&line).ok()?;
+            let response = &message["response"];
+            (message["type"] == "control_response" && response["request_id"] == CONTEXT_REQUEST)
+                .then(|| context_usage(response))
+        });
+        let _ = tx.send(usage.flatten());
+    });
+    rx.recv_timeout(CONTEXT_WAIT).ok().flatten()
 }
 
 #[cfg(test)]
