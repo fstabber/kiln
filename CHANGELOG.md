@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.0.7](https://github.com/szpolny/kiln/compare/v0.0.6...v0.0.7) (2026-12-02)
+
+
+### Features
+
+* **app:** show thread title and message start in notifications ([a31cc5d](https://github.com/szpolny/kiln/commit/a31cc5d429b720843d827f03a938f9d321d37264))
+
+
+### Fixes
+
+* **agent:** keep Claude turns open while background commands run ([4d20ec0](https://github.com/szpolny/kiln/commit/4d20ec02f31c3ac259cf42b96c0b1052068ba4c4))
+* **agent:** stop Claude turns from hanging after the result ([671c238](https://github.com/szpolny/kiln/commit/671c238f43edd44a1d7e8fc0dbb3fe8dda517078))
+* **app:** keep the last usable window frame when Kiln closes on Windows ([618e385](https://github.com/szpolny/kiln/commit/618e385c6603d63346e240731e028a681fcf9360))
+
+
+### Performance
+
+* **app:** send scratch and preview instructions only when a provider session starts ([8989054](https://github.com/szpolny/kiln/commit/898905427fbbdc183d2c7d090812485019921efd))
+
 ## [0.0.6](https://github.com/szpolny/kiln/compare/v0.0.5...v0.0.6) (2026-12-01)
 
 
