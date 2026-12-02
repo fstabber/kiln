@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.0.8](https://github.com/szpolny/kiln/compare/v0.0.7...v0.0.8) (2026-12-02)
+
+
+### Features
+
+* **agent:** recover turns after sleep or connection loss ([a7e7a89](https://github.com/szpolny/kiln/commit/a7e7a895b91abbcccc5b79898b0a02118194f661))
+* **app:** initialize Git from the Changes panel ([331c033](https://github.com/szpolny/kiln/commit/331c03319eba1c445c5da543b0c2853b4b5da3ef))
+
+
+### Fixes
+
+* **agent:** drain stdin in the Claude test fixture ([21f10ef](https://github.com/szpolny/kiln/commit/21f10ef9b838300e8c18daaec11d3e4d40dc749a))
+* **app:** pause interrupted responses and offer resume after quit ([05a6883](https://github.com/szpolny/kiln/commit/05a6883068ec82a3b7a4521474351f7b78c9f844))
+
+
+### Performance
+
+* **app:** keep UI responsive during agent activity ([f92f9c1](https://github.com/szpolny/kiln/commit/f92f9c1e32880527d0e1f3a32ea258e46e8c7ab1))
+
 ## [0.0.7](https://github.com/szpolny/kiln/compare/v0.0.6...v0.0.7) (2026-12-02)
 
 
