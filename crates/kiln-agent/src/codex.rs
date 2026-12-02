@@ -172,6 +172,24 @@ fn command(turn: &Turn) -> Command {
     cmd
 }
 
+/// What the model is told when a command it left running has finished.
+fn background_finished(item: &Value) -> String {
+    const TAIL: usize = 4000;
+    let command = item["command"].as_str().unwrap_or("a command");
+    let status = match item["exitCode"].as_i64() {
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code".to_owned(),
+    };
+    let output = item["aggregatedOutput"].as_str().unwrap_or("").trim_end();
+    let start = output.len().saturating_sub(TAIL);
+    let start = (start..=output.len()).find(|&at| output.is_char_boundary(at)).unwrap_or(output.len());
+    let mut text = format!("The command you started in the background has finished ({status}): {command}");
+    if !output.is_empty() {
+        text.push_str(&format!("\nLast output:\n{}", &output[start..]));
+    }
+    text
+}
+
 fn terminals_request(thread_id: &str) -> Value {
     json!({ "id": TERMINALS_ID, "method": "thread/backgroundTerminals/list", "params": { "threadId": thread_id } })
 }
@@ -249,10 +267,20 @@ fn drive(
                     }
                 }
                 "item/completed" => {
-                    if let Some(id) = params["item"]["id"].as_str() {
-                        items.remove(id);
-                    }
+                    let ended = params["item"]["id"].as_str().and_then(|id| items.remove(id));
                     if finished {
+                        // Codex does not tell the model a background command is done, so
+                        // wake it with a turn of its own, as a user message would.
+                        if ended.is_some_and(|item| item["type"] == "commandExecution") {
+                            let item = &params["item"];
+                            emit(AgentEvent::Notice(format!("Background command finished: {}", item["command"].as_str().unwrap_or("command"))))?;
+                            wire.send(json!({ "id": 3, "method": "turn/start", "params": {
+                                "threadId": thread_id,
+                                "input": turn_input(&background_finished(item), &[]),
+                                "effort": turn.effort,
+                            }}))?;
+                            finished = false;
+                        }
                         wire.send(terminals_request(&thread_id))?;
                     }
                 }
@@ -456,6 +484,37 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Started".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn a_finished_background_command_wakes_the_model() {
+        let (_, _, events) = fixture(
+            r#"
+            echo '{"method":"item/started","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm test"}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"npm test","cwd":"."}]}}'
+            echo '{"method":"item/completed","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm test","exitCode":0,"aggregatedOutput":"all passed\n"}}}'
+            IFS= read -r line
+            case "$line" in *'"method":"turn/start"'*'finished (exit code 0): npm test'*'all passed'*) ;; *) exit 1 ;; esac
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":3,"result":{"turn":{"id":"wake"}}}'
+            echo '{"id":6,"result":{"data":[]}}'
+            echo '{"method":"turn/started","params":{"threadId":"session","turn":{"id":"wake"}}}'
+            echo '{"method":"item/agentMessage/delta","params":{"threadId":"session","delta":"Tests passed"}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
+            if IFS= read -r line; then exit 1; fi
+        "#,
+        );
+        let mut seen = vec![];
+        while let Ok(event) = events.recv_blocking() {
+            seen.push(event);
+        }
+        assert!(seen.contains(&AgentEvent::Notice("Background command finished: npm test".into())));
+        assert!(seen.contains(&AgentEvent::TextDelta("Tests passed".into())));
+        assert_eq!(seen.last(), Some(&AgentEvent::Done { error: None }));
     }
 
     #[test]
