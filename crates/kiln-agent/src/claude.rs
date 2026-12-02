@@ -206,6 +206,8 @@ fn drive(
     // Tool calls Claude asked about; it lists them again among its denials.
     let mut asked = HashSet::new();
     let mut visualizations = HashMap::new();
+    // Whether commands Claude started in the background are still running.
+    let mut background = false;
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
         let line = line?;
@@ -253,6 +255,9 @@ fn drive(
                     }
                 }
             }
+            Some("system") if message["subtype"] == "background_tasks_changed" => {
+                background = message["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
+            }
             Some("control_cancel_request") => {
                 emit(AgentEvent::ApprovalResolved(ApprovalId(message["request_id"].clone())))?;
             }
@@ -267,6 +272,11 @@ fn drive(
                         let summary = describe_input(&denial["tool_input"]);
                         emit(AgentEvent::Notice(format!("{by}: {tool}\n{summary}")))?;
                     }
+                }
+                // Commands Claude started in the background report back as a new turn of
+                // this same session, so the turn stays open until they are done.
+                if background && message["is_error"] != true {
+                    continue;
                 }
                 if let Some(usage) = context_after_turn(wire, lines) {
                     emit(AgentEvent::Context(usage))?;

@@ -163,17 +163,19 @@ impl Process {
     }
 
     /// Wait for the exit, killing the process when it is still running after
-    /// `limit`.
-    fn wait_then_kill(&self, limit: Duration) -> io::Result<std::process::ExitStatus> {
+    /// `limit`. The flag tells whether it had to be killed.
+    fn wait_then_kill(&self, limit: Duration) -> (io::Result<std::process::ExitStatus>, bool) {
         let deadline = std::time::Instant::now() + limit;
         while std::time::Instant::now() < deadline {
-            if let Some(status) = self.lock().child.try_wait()? {
-                return Ok(status);
+            match self.lock().child.try_wait() {
+                Ok(Some(status)) => return (Ok(status), false),
+                Ok(None) => {}
+                Err(error) => return (Err(error), false),
             }
             thread::sleep(Duration::from_millis(10));
         }
         let _ = self.lock().child.kill();
-        self.wait()
+        (self.wait(), true)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -233,8 +235,15 @@ where
         }
         // A process whose turn is over has nothing left to do; one that failed
         // or was stopped is already ending.
-        let status = if result.is_ok() { reader.wait_then_kill(EXIT_GRACE) } else { reader.wait() };
+        let (status, killed) =
+            if result.is_ok() { reader.wait_then_kill(EXIT_GRACE) } else { (reader.wait(), false) };
         log::debug!("{pid} exited with {status:?}, stop requested: {}, driver: {result:?}", reader.stop_requested());
+        if killed && !reader.stop_requested() {
+            let _ = tx.send_blocking(AgentEvent::Notice(
+                "The agent was still running after its reply, so Kiln ended it. Background commands it started were stopped."
+                    .into(),
+            ));
+        }
         let event = if reader.stop_requested() {
             AgentEvent::Stopped
         } else {
