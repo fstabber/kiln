@@ -1,6 +1,7 @@
 #[cfg(feature = "preview")]
 mod preview;
 mod changes;
+mod events;
 mod details;
 mod home;
 pub(crate) use details::app_icon;
@@ -141,7 +142,7 @@ pub struct Workspace {
     panel_focus: FocusHandle,
     pub(crate) store: Store,
     /// None disables saving (e.g. the existing file could not be read).
-    state_path: Option<std::path::PathBuf>,
+    saver: Option<persist::SaveWorker>,
     /// Kiln's own folder, which holds the worktrees it makes.
     data_dir: PathBuf,
     pub(crate) selected: Option<u64>,
@@ -326,6 +327,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_app_quit(|this, cx| {
+            this.save();
+            let saver = this.saver.take();
+            cx.background_executor().spawn(async move {
+                if let Some(saver) = saver { saver.flush()(); }
+            })
+        }).detach();
         if !isolated {
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
             // Branches may have been switched while the window was in the background.
@@ -420,7 +428,7 @@ impl Workspace {
             #[cfg(feature = "preview")]
             preview_view: crate::preview::View::Workspace,
             store,
-            state_path,
+            saver: state_path.map(persist::SaveWorker::new),
             data_dir,
             selected,
             turns: HashMap::new(),
@@ -497,7 +505,7 @@ impl Workspace {
                     if this.update(cx, |this, cx| {
                         let (offline, woke) = monitor.poll();
                         let mut changed = false;
-                        let mut checkpoint = false;
+                        let mut checkpoint = this.saver.as_ref().is_some_and(persist::SaveWorker::needs_retry);
                         for turn in this.turns.values_mut() {
                             let before = turn.recovery.label();
                             turn.recovery.observe(offline, woke);
@@ -616,7 +624,7 @@ impl Workspace {
         self.sync_rows();
         *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
         crate::logs::set_enabled(self.store.settings.debug_logs());
-        if let Some(path) = &self.state_path {
+        if let Some(saver) = &self.saver {
             // Save a snapshot of unfinished text without adding it to the live
             // transcript, where a completed message will replace the stream.
             let partials = self.turns.iter().filter_map(|(&id, turn)| {
@@ -627,12 +635,8 @@ impl Workspace {
                 message.checkout_dir = self.checkout_dir(id);
                 Some((id, message))
             }).collect();
-            match persist::save_checkpoint(path, &self.store, partials) {
-                Ok(()) => {
-                    for turn in self.turns.values_mut() { turn.checkpoint = turn.stream.text.len(); }
-                }
-                Err(e) => log::error!("could not save state: {e}"),
-            }
+            saver.submit(self.store.clone(), partials);
+            for turn in self.turns.values_mut() { turn.checkpoint = turn.stream.text.len(); }
         }
     }
 
@@ -1266,7 +1270,14 @@ impl Workspace {
 
         let scratch_dir = self.scratch_dir(id);
         cx.spawn(async move |this, cx| {
-            while let Ok(mut ev) = rx.recv().await {
+            let mut slice = Instant::now();
+            let mut events = events::Events::new(rx);
+            while let Some(mut ev) = events.next().await {
+                // Receiving an already-ready event does not yield to input.
+                if slice.elapsed() >= Duration::from_millis(3) {
+                    cx.background_executor().timer(Duration::from_millis(1)).await;
+                    slice = Instant::now();
+                }
                 if let AgentEvent::Visualization(visual) = ev {
                     let preview = visualization::snapshot(&visual.html, false).await;
                     let dark_preview = if preview.is_ok() {

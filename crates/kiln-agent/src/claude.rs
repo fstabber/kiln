@@ -15,9 +15,9 @@ use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::{Attachment, ContextUsage};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,7 +47,7 @@ pub struct Turn {
 
 /// The live connection for answering requests and stopping this turn.
 #[derive(Clone)]
-pub struct Client(Arc<Mutex<Option<ChildStdin>>>);
+pub struct Client(Arc<Mutex<Option<process::PipeWriter>>>);
 
 impl Client {
     pub fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
@@ -88,10 +88,9 @@ impl Client {
     }
 
     fn send(&self, message: Value) -> io::Result<()> {
-        let mut input = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let input = input.as_mut().ok_or_else(|| io::Error::other("Claude turn has ended"))?;
-        writeln!(input, "{message}")?;
-        input.flush()
+        let input = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let input = input.as_ref().ok_or_else(|| io::Error::other("Claude turn has ended"))?;
+        input.send(message)
     }
 
     fn close(&self) {

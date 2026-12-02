@@ -47,19 +47,103 @@ pub fn save(path: &Path, store: &Store) -> io::Result<()> {
     serde_json::to_writer_pretty(&mut writer, &SavedFile { version: VERSION, store })
         .map_err(io::Error::other)?;
     io::Write::flush(&mut writer)?;
+    drop(writer);
     std::fs::rename(&tmp, path)
 }
 
 /// Checkpoint unfinished replies without adding them to the live transcript.
-pub(crate) fn save_checkpoint(path: &Path, store: &Store, partials: Vec<(u64, kiln_core::Message)>) -> io::Result<()> {
-    if partials.is_empty() { return save(path, store); }
-    let mut snapshot = store.clone();
+pub(crate) fn save_checkpoint(path: &Path, mut store: Store, partials: Vec<(u64, kiln_core::Message)>) -> io::Result<()> {
     for (id, message) in partials {
-        if let Some(thread) = snapshot.thread_mut(id) {
+        if let Some(thread) = store.thread_mut(id) {
             thread.messages.push(message);
         }
     }
-    save(path, &snapshot)
+    save(path, &store)
+}
+
+/// One disk writer with at most one pending snapshot. New saves replace pending
+/// work, but never race an in-flight atomic replacement.
+pub(crate) struct SaveWorker {
+    shared: std::sync::Arc<(std::sync::Mutex<Pending>, std::sync::Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct Checkpoint {
+    store: Store,
+    partials: Vec<(u64, kiln_core::Message)>,
+}
+
+#[derive(Default)]
+struct Pending {
+    store: Option<Checkpoint>,
+    failed: bool,
+    revision: u64,
+    written: u64,
+    closing: bool,
+}
+
+impl SaveWorker {
+    pub fn new(path: PathBuf) -> Self {
+        let shared = std::sync::Arc::new((std::sync::Mutex::new(Pending::default()), std::sync::Condvar::new()));
+        let worker = shared.clone();
+        let thread = std::thread::spawn(move || {
+            let (lock, wake) = &*worker;
+            loop {
+                let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while pending.store.is_none() && !pending.closing {
+                    pending = wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+                }
+                let Some(store) = pending.store.take() else { break };
+                let revision = pending.revision;
+                drop(pending);
+                let result = save_checkpoint(&path, store.store, store.partials);
+                if let Err(error) = &result {
+                    log::error!("could not save state: {error}");
+                }
+                let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+                pending.failed = result.is_err();
+                pending.written = revision;
+                wake.notify_all();
+            }
+        });
+        Self { shared, thread: Some(thread) }
+    }
+
+    pub fn submit(&self, store: Store, partials: Vec<(u64, kiln_core::Message)>) {
+        let (lock, wake) = &*self.shared;
+        let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+        pending.revision += 1;
+        let obsolete = pending.store.replace(Checkpoint { store, partials });
+        wake.notify_all();
+        drop(pending);
+        drop(obsolete);
+    }
+
+    pub fn needs_retry(&self) -> bool {
+        self.shared.0.lock().unwrap_or_else(|e| e.into_inner()).failed
+    }
+
+    /// Capture the current revision; wait on a background executor at quit.
+    pub fn flush(&self) -> impl FnOnce() + Send + 'static {
+        let shared = self.shared.clone();
+        let revision = shared.0.lock().unwrap_or_else(|e| e.into_inner()).revision;
+        move || {
+            let (lock, wake) = &*shared;
+            let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while pending.written < revision {
+                pending = wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+}
+
+impl Drop for SaveWorker {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.shared;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
+        wake.notify_all();
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
 }
 
 pub fn load(path: &Path) -> io::Result<Loaded> {
@@ -120,6 +204,49 @@ mod tests {
         let d = std::env::temp_dir().join(format!("kiln-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d.join("state.json")
+    }
+
+    #[test]
+    fn background_checkpoint_failures_can_retry_without_mutating_the_live_store() {
+        let path = temp("background-retry");
+        let parent = path.parent().unwrap();
+        std::fs::write(parent, "not a directory").unwrap();
+        let worker = SaveWorker::new(path.clone());
+        let store = sample_store();
+        let id = store.first_thread_id().unwrap();
+        worker.submit(store.clone(), vec![(id, kiln_core::Message::agent("partial reply"))]);
+        worker.flush()();
+        assert!(worker.needs_retry());
+        std::fs::remove_file(parent).unwrap();
+        worker.submit(store.clone(), vec![(id, kiln_core::Message::agent("partial reply"))]);
+        worker.flush()();
+        assert!(!worker.needs_retry());
+        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected checkpoint") };
+        assert_eq!(saved.thread(id).unwrap().messages.last().unwrap().body, "partial reply");
+        assert!(store.thread(id).unwrap().messages.is_empty());
+        drop(worker);
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn background_saves_keep_the_latest_snapshot_and_flush_before_drop() {
+        let path = temp("background");
+        let worker = SaveWorker::new(path.clone());
+        let mut store = sample_store();
+        for revision in 0..100 {
+            store.settings.sidebar_width = Some(revision);
+            worker.submit(store.clone(), vec![]);
+        }
+        worker.flush()();
+        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected saved state") };
+        assert_eq!(saved.settings.sidebar_width, Some(99));
+        store.settings.sidebar_width = Some(321);
+        worker.submit(store, vec![]);
+        drop(worker);
+        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected final state") };
+        assert_eq!(saved.settings.sidebar_width, Some(321));
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -343,7 +470,7 @@ mod tests {
         thread.status = Status::Running;
         thread.messages.push(Message::user("Go"));
         for text in ["Part", "Partial reply"] {
-            save_checkpoint(&path, &store, vec![(id, Message::agent(text))]).unwrap();
+            save_checkpoint(&path, store.clone(), vec![(id, Message::agent(text))]).unwrap();
         }
         assert_eq!(store.thread(id).unwrap().messages.len(), 1);
         let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
@@ -353,7 +480,7 @@ mod tests {
         let thread = store.thread_mut(id).unwrap();
         thread.status = Status::Idle;
         thread.messages.push(Message::agent("Complete reply"));
-        save_checkpoint(&path, &store, vec![]).unwrap();
+        save_checkpoint(&path, store.clone(), vec![]).unwrap();
         let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
         assert_eq!(reopened.thread(id).unwrap().messages.len(), 2);
         assert_eq!(reopened.thread(id).unwrap().messages[1].body, "Complete reply");

@@ -16,9 +16,9 @@ use kiln_core::policy::{Decision, PermissionMode};
 use kiln_core::{Attachment, ModelChoice, OPENCODE_DEFAULT_MODEL};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -52,7 +52,7 @@ pub struct Turn {
 pub struct Client(Arc<Mutex<Connection>>);
 
 struct Connection {
-    input: Option<ChildStdin>,
+    input: Option<process::PipeWriter>,
     session: Option<String>,
     next_id: u64,
 }
@@ -110,12 +110,11 @@ impl Client {
 
 impl Connection {
     fn send(&self, message: Value) -> io::Result<()> {
-        let mut input = self
+        let input = self
             .input
             .as_ref()
             .ok_or_else(|| io::Error::other("OpenCode turn has ended"))?;
-        writeln!(input, "{message}")?;
-        input.flush()
+        input.send(message)
     }
 }
 

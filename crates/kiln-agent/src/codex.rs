@@ -13,9 +13,9 @@ use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::Attachment;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// Request id of `turn/steer`; a refusal must not end the turn.
@@ -41,7 +41,7 @@ pub struct Client(Arc<Mutex<Connection>>);
 
 #[derive(Default)]
 struct Connection {
-    input: Option<ChildStdin>,
+    input: Option<process::PipeWriter>,
     turn: Option<(String, String)>,
 }
 
@@ -96,7 +96,7 @@ impl Connection {
             .input
             .as_mut()
             .ok_or_else(|| io::Error::other("Codex turn has ended"))?;
-        writeln!(input, "{message}")
+        input.send(message)
     }
 }
 

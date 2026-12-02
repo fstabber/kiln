@@ -148,6 +148,14 @@ impl Process {
         }
     }
 
+    /// End a failed connection without classifying it as a user cancellation.
+    fn terminate_failed(&self) {
+        let mut state = self.lock();
+        if matches!(state.child.try_wait(), Ok(None)) {
+            let _ = state.child.kill();
+        }
+    }
+
     pub fn stop_requested(&self) -> bool {
         self.lock().stop_requested
     }
@@ -184,6 +192,41 @@ impl Process {
     }
 }
 
+/// Ordered, bounded writes. The UI only enqueues; serialization and pipe I/O
+/// belong to the writer thread. Delivery failures stop the turn and are visible.
+pub(crate) struct PipeWriter(std::sync::mpsc::SyncSender<serde_json::Value>);
+
+impl PipeWriter {
+    fn new(mut input: ChildStdin, process: Process, events: async_channel::Sender<AgentEvent>) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<serde_json::Value>(16);
+        thread::spawn(move || {
+            use std::io::Write;
+            while let Ok(message) = rx.recv() {
+                let result = (|| {
+                    serde_json::to_writer(&mut input, &message).map_err(io::Error::other)?;
+                    input.write_all(b"\n")?;
+                    input.flush()
+                })();
+                if let Err(error) = result {
+                    if !process.stop_requested() {
+                        process.terminate_failed();
+                        let _ = events.send_blocking(AgentEvent::Notice(format!("Could not send to provider: {error}")));
+                    }
+                    break;
+                }
+            }
+        });
+        Self(tx)
+    }
+
+    pub(crate) fn send(&self, message: serde_json::Value) -> io::Result<()> {
+        self.0.try_send(message).map_err(|error| match error {
+            std::sync::mpsc::TrySendError::Full(_) => io::Error::new(io::ErrorKind::WouldBlock, "Provider input queue is full; try again"),
+            std::sync::mpsc::TrySendError::Disconnected(_) => io::Error::new(io::ErrorKind::BrokenPipe, "Provider input has closed"),
+        })
+    }
+}
+
 /// Spawn a bidirectional provider. The driver closes its input and returns
 /// when the turn is over. Publish the terminal event after the child exits.
 ///
@@ -194,7 +237,7 @@ pub(crate) fn spawn_protocol<F>(
     driver: F,
 ) -> io::Result<(Process, async_channel::Receiver<AgentEvent>)>
 where
-    F: FnOnce(ChildStdin, ChildStdout, &async_channel::Sender<AgentEvent>) -> io::Result<()>
+    F: FnOnce(PipeWriter, ChildStdout, &async_channel::Sender<AgentEvent>) -> io::Result<()>
         + Send + 'static,
 {
     spawn_with_grace(cmd, driver, STOP_GRACE)
@@ -206,7 +249,7 @@ fn spawn_with_grace<F>(
     grace: Duration,
 ) -> io::Result<(Process, async_channel::Receiver<AgentEvent>)>
 where
-    F: FnOnce(ChildStdin, ChildStdout, &async_channel::Sender<AgentEvent>) -> io::Result<()>
+    F: FnOnce(PipeWriter, ChildStdout, &async_channel::Sender<AgentEvent>) -> io::Result<()>
         + Send + 'static,
 {
     // The child's stderr is only read when it would be logged.
@@ -226,8 +269,9 @@ where
     }
     let process = Process::new(child, grace);
     let reader = process.clone();
-    let (tx, rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::bounded(1024);
     thread::spawn(move || {
+        let input = PipeWriter::new(input, reader.clone(), tx.clone());
         let result = driver(input, output, &tx);
         // Nobody is listening for the rest of the turn.
         if tx.is_closed() {
@@ -237,10 +281,7 @@ where
         // Reap our child before offering recovery, without classifying failure
         // as a user stop or leaving a second turn able to overlap it.
         if result.is_err() && !reader.stop_requested() {
-            let mut state = reader.lock();
-            if matches!(state.child.try_wait(), Ok(None)) {
-                let _ = state.child.kill();
-            }
+            reader.terminate_failed();
         }
         let (status, killed) =
             if result.is_ok() { reader.wait_then_kill(EXIT_GRACE) } else { (reader.wait(), false) };
@@ -269,7 +310,7 @@ mod tests {
 
     /// Every line is a text event, until `done`.
     fn lines(
-        input: ChildStdin,
+        input: PipeWriter,
         output: ChildStdout,
         events: &async_channel::Sender<AgentEvent>,
     ) -> io::Result<()> {
@@ -371,6 +412,53 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "still running");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_failed_driver_ends_the_child_and_reports_the_error() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exec sleep 60"]);
+        let start = Instant::now();
+        let (process, rx) = spawn_with_grace(cmd, |_, _, _| {
+            Err(io::Error::other("provider protocol failed"))
+        }, Duration::from_millis(100)).unwrap();
+        assert_eq!(rest(&rx), vec![AgentEvent::Done { error: Some("provider protocol failed".into()) }]);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(exited(&process));
+    }
+
+    #[test]
+    fn a_stalled_pipe_does_not_block_sends_or_stop() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap '' TERM; echo ready; exec sleep 60"]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (process, rx) = spawn_with_grace(cmd, move |input, output, events| {
+            sender.send(input).unwrap();
+            for line in BufReader::new(output).lines() {
+                events.send_blocking(AgentEvent::Text(line?)).map_err(io::Error::other)?;
+            }
+            Ok(())
+        }, Duration::from_millis(100)).unwrap();
+        let writer = receiver.recv().unwrap();
+        assert_eq!(rx.recv_blocking(), Ok(AgentEvent::Text("ready".into())));
+        let payload = serde_json::Value::String("x".repeat(4 * 1024 * 1024));
+        let start = Instant::now();
+        writer.send(payload).unwrap();
+        let mut full = false;
+        for _ in 0..32 {
+            if let Err(error) = writer.send(serde_json::json!({"message":"queued"})) {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                full = true;
+                break;
+            }
+        }
+        assert!(full, "a stalled provider must have a bounded input queue");
+        process.stop_with(|| writer.send(serde_json::json!({"interrupt":true})));
+        assert!(start.elapsed() < Duration::from_millis(500), "sending blocked the caller");
+        drop(writer);
+        assert_eq!(rest(&rx).last(), Some(&AgentEvent::Stopped));
+        assert!(start.elapsed() < Duration::from_secs(3), "Stop failed to kill the stalled provider");
+        assert!(exited(&process));
     }
 
     #[test]

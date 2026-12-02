@@ -21,6 +21,7 @@ pub(super) struct Changes {
     loading: bool,
     load: Task<()>,
     lines: ListState,
+    file_list: ListState,
 }
 
 impl Changes {
@@ -40,6 +41,7 @@ impl Changes {
             loading: false,
             load: Task::ready(()),
             lines: ListState::new(0, ListAlignment::Top, px(100.)),
+            file_list: ListState::new(0, ListAlignment::Top, px(100.)),
         }
     }
 }
@@ -63,6 +65,7 @@ impl Workspace {
             self.changes.status = BranchStatus::default();
             self.changes.fetched = None;
             self.changes.files.clear();
+            self.changes.file_list.reset(0);
             self.changes.rows.clear();
             self.changes.counts.clear();
             self.changes.selected = 0;
@@ -75,7 +78,18 @@ impl Workspace {
         let comparison = self.changes.comparison.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { (kiln_agent::changes::compare(&root, &comparison), kiln_agent::changes::branch_status(&root)) });
+            .spawn(async move {
+                let result = kiln_agent::changes::compare(&root, &comparison).map(|files| {
+                    let rows: Vec<_> = files.iter().map(diff_lines).collect();
+                    let counts: Vec<_> = rows.iter().map(|rows| {
+                        rows.iter().fold((0, 0), |(a, r), l| {
+                            (a + usize::from(l.kind == '+'), r + usize::from(l.kind == '-'))
+                        })
+                    }).collect();
+                    (files, rows, counts)
+                });
+                (result, kiln_agent::changes::branch_status(&root))
+            });
         self.changes.load = cx.spawn(async move |this, cx| {
             let (result, status) = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -83,24 +97,13 @@ impl Workspace {
                 state.status = status.unwrap_or_default();
                 let selected = state.files.get(state.selected).map(|f| f.path.clone());
                 match result {
-                    Ok(files) => {
+                    Ok((files, rows, counts)) => {
                         state.selected = selected
                             .as_ref()
                             .and_then(|p| files.iter().position(|f| &f.path == p))
                             .unwrap_or(0);
-                        state.rows = files.iter().map(diff_lines).collect();
-                        state.counts = state
-                            .rows
-                            .iter()
-                            .map(|rows| {
-                                rows.iter().fold((0, 0), |(a, r), l| {
-                                    (
-                                        a + usize::from(l.kind == '+'),
-                                        r + usize::from(l.kind == '-'),
-                                    )
-                                })
-                            })
-                            .collect();
+                        state.rows = rows;
+                        state.counts = counts;
                         state.files = files;
                     }
                     Err(error) => {
@@ -110,6 +113,7 @@ impl Workspace {
                         state.error = Some(error.to_string());
                     }
                 }
+                state.file_list.reset(state.files.len());
                 state.loading = false;
                 state
                     .lines
@@ -340,6 +344,60 @@ impl Workspace {
         }
     }
 
+    fn changed_file_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let state = &self.changes;
+        let theme = self.theme;
+        let Some(file) = state.files.get(index) else { return div().into_any_element() };
+        let path = std::path::Path::new(&file.path);
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let folder = path
+            .parent()
+            .unwrap_or(std::path::Path::new(""))
+            .to_string_lossy()
+            .into_owned();
+        div()
+            .id(("changed-file", index))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(28.))
+            .rounded_md()
+            .cursor_pointer()
+            .text_xs()
+            .hover(|d| d.bg(theme.hover))
+            .child(
+                assets::icon(file_reference::file_icon(path).0, 13.)
+                    .text_color(theme.muted),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.text)
+                            .child(name),
+                    )
+                    .child(
+                        div().truncate().text_color(theme.muted).child(folder),
+                    ),
+            )
+            .child(diff_counts(state.counts[index], 10., theme))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.open_diff(index, cx)),
+            )
+            .into_any_element()
+    }
+
     /// The changes overview, or with `diff` the diff of that file.
     pub(super) fn changes_panel(&self, diff_path: Option<&str>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -404,20 +462,7 @@ impl Workspace {
         })
         .flex_1()
         .min_h_0();
-        let counts = |(added, removed): (usize, usize), size: f32| {
-            div()
-                .flex()
-                .flex_shrink_0()
-                .gap_1p5()
-                .font_family(MONO)
-                .text_size(px(size))
-                .when(added > 0, |d| {
-                    d.child(div().text_color(theme.ok).child(format!("+{added}")))
-                })
-                .when(removed > 0, |d| {
-                    d.child(div().text_color(theme.danger).child(format!("−{removed}")))
-                })
-        };
+        let counts = |count, size| diff_counts(count, size, theme);
         let total = state
             .counts
             .iter()
@@ -551,57 +596,13 @@ impl Workspace {
                         .id("changed-files")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .p_1p5()
-                        .children(state.files.iter().enumerate().map(|(index, file)| {
-                            let path = std::path::Path::new(&file.path);
-                            let name = path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            let folder = path
-                                .parent()
-                                .unwrap_or(std::path::Path::new(""))
-                                .to_string_lossy()
-                                .into_owned();
-                            div()
-                                .id(("changed-file", index))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .h(px(28.))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_xs()
-                                .hover(|d| d.bg(theme.hover))
-                                .child(
-                                    assets::icon(file_reference::file_icon(path).0, 13.)
-                                        .text_color(theme.muted),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_baseline()
-                                        .gap_2()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_color(theme.text)
-                                                .child(name),
-                                        )
-                                        .child(
-                                            div().truncate().text_color(theme.muted).child(folder),
-                                        ),
-                                )
-                                .child(counts(state.counts[index], 10.))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_diff(index, cx)),
-                                )
-                        })),
+                        .child({
+                            let entity = cx.entity();
+                            list(state.file_list.clone(), move |index, _, cx| {
+                                entity.update(cx, |this, cx| this.changed_file_row(index, cx))
+                            }).size_full()
+                        }),
                 )
             })
             .when(diff_path.is_some() && !state.files.is_empty(), |d| {
@@ -789,6 +790,21 @@ fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
             Some(row)
         })
         .collect()
+}
+
+fn diff_counts((added, removed): (usize, usize), size: f32, theme: Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap_1p5()
+        .font_family(MONO)
+        .text_size(px(size))
+        .when(added > 0, |d| {
+            d.child(div().text_color(theme.ok).child(format!("+{added}")))
+        })
+        .when(removed > 0, |d| {
+            d.child(div().text_color(theme.danger).child(format!("−{removed}")))
+        })
 }
 
 #[cfg(test)]
