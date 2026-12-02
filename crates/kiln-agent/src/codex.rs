@@ -7,7 +7,7 @@ use protocol::{
 };
 use crate::{
     process::{self, Process},
-    visualization, AgentEvent, ApprovalRequest,
+    visualization, AgentEvent, ApprovalRequest, BackgroundTask,
 };
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::Attachment;
@@ -17,11 +17,18 @@ use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 /// Request id of `turn/steer`; a refusal must not end the turn.
 const STEER_ID: u64 = 5;
 /// The request that asks which background terminals are still running.
 const TERMINALS_ID: u64 = 6;
+/// The request that stops one background terminal.
+const STOP_ID: u64 = 7;
+/// How often a turn that waits on background commands asks if they are done,
+/// in case Codex never says so.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -45,6 +52,10 @@ pub struct Client(Arc<Mutex<Connection>>);
 struct Connection {
     input: Option<process::PipeWriter>,
     turn: Option<(String, String)>,
+    /// The thread, once its turn has completed and only background commands
+    /// keep the server running.
+    idle: Option<String>,
+    effort: String,
 }
 
 impl Client {
@@ -56,9 +67,36 @@ impl Client {
         self.send(answers_response(request, answers))
     }
 
+    fn idle(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).idle.is_some()
+    }
+
+    fn set_idle(&self, thread: Option<String>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).idle = thread;
+    }
+
+    /// Stop one background terminal; the list that follows shows it gone.
+    pub(crate) fn stop_background(&self, id: &str) -> io::Result<()> {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let thread = connection.turn.as_ref().map(|(thread, _)| thread.clone())
+            .ok_or_else(|| io::Error::other("Codex turn has not started"))?;
+        connection.send(json!({ "id": STOP_ID, "method": "thread/backgroundTerminals/terminate",
+            "params": { "threadId": thread, "processId": id } }))
+    }
+
     /// Add guidance to the turn in progress.
     pub(crate) fn steer_with(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
         let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(thread) = connection.idle.take() {
+            // The turn is over and only background commands keep the server up, so a
+            // message starts a turn of its own on the same thread.
+            let effort = connection.effort.clone();
+            return connection.send(json!({ "id": 3, "method": "turn/start", "params": {
+                "threadId": thread,
+                "input": turn_input(text, attachments),
+                "effort": effort,
+            }}));
+        }
         let (thread, turn) = connection
             .turn
             .clone()
@@ -116,6 +154,18 @@ fn run_command(
     let wire = client.clone();
     let (process, events) = process::spawn_protocol(cmd, move |input, output, events| {
         wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = Some(input);
+        wire.0.lock().unwrap_or_else(|e| e.into_inner()).effort.clone_from(&turn.effort);
+        let poll = wire.clone();
+        thread::spawn(move || loop {
+            thread::sleep(POLL);
+            let mut connection = poll.0.lock().unwrap_or_else(|e| e.into_inner());
+            if connection.input.is_none() {
+                break;
+            }
+            if let Some(thread) = connection.idle.clone() {
+                let _ = connection.send(terminals_request(&thread));
+            }
+        });
         let result = drive(&wire, BufReader::new(output), events, turn);
         // EOF on stdin asks the server to shut down.
         wire.0
@@ -190,6 +240,16 @@ fn background_finished(item: &Value) -> String {
     text
 }
 
+/// The terminals of a `thread/backgroundTerminals/list` answer.
+fn background_tasks(terminals: &Value) -> Vec<BackgroundTask> {
+    terminals.as_array().into_iter().flatten().filter_map(|terminal| {
+        Some(BackgroundTask {
+            id: terminal["processId"].as_str()?.to_owned(),
+            description: terminal["command"].as_str().unwrap_or("Background command").to_owned(),
+        })
+    }).collect()
+}
+
 fn terminals_request(thread_id: &str) -> Value {
     json!({ "id": TERMINALS_ID, "method": "thread/backgroundTerminals/list", "params": { "threadId": thread_id } })
 }
@@ -208,9 +268,8 @@ fn drive(
     let request = thread_request(&turn);
     let mut thread_id = String::new();
     let mut items = HashMap::new();
-    // Set once the turn has completed: commands left running in the background
-    // report back through this same server, so the turn stays open for them.
-    let mut finished = false;
+    // The background commands last reported, so only a change is sent on.
+    let mut shown: Vec<BackgroundTask> = Vec::new();
     for line in output.lines() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -268,7 +327,7 @@ fn drive(
                 }
                 "item/completed" => {
                     let ended = params["item"]["id"].as_str().and_then(|id| items.remove(id));
-                    if finished {
+                    if wire.idle() {
                         // Codex does not tell the model a background command is done, so
                         // wake it with a turn of its own, as a user message would.
                         if ended.is_some_and(|item| item["type"] == "commandExecution") {
@@ -279,7 +338,7 @@ fn drive(
                                 "input": turn_input(&background_finished(item), &[]),
                                 "effort": turn.effort,
                             }}))?;
-                            finished = false;
+                            wire.set_idle(None);
                         }
                         wire.send(terminals_request(&thread_id))?;
                     }
@@ -296,14 +355,14 @@ fn drive(
                     if result.is_err() || turn.compact {
                         return result;
                     }
-                    finished = true;
+                    wire.set_idle(Some(thread_id.clone()));
                     wire.send(terminals_request(&thread_id))?;
                     continue;
                 }
                 _ => {}
             }
             if method == "turn/started" {
-                finished = false;
+                wire.set_idle(None);
             }
             match notification(method, params) {
                 Some(AgentEvent::Compacted { before, after, .. }) if turn.compact => {
@@ -321,10 +380,23 @@ fn drive(
         }
         if message["id"].as_u64() == Some(TERMINALS_ID) {
             // An error or empty list leaves nothing to wait for.
-            let running = message["result"]["data"].as_array().is_some_and(|list| !list.is_empty());
-            if finished && !running {
+            let tasks = background_tasks(&message["result"]["data"]);
+            let idle = wire.idle();
+            if idle && tasks.is_empty() {
                 return Ok(());
             }
+            if tasks != shown {
+                emit(AgentEvent::Background { tasks: tasks.clone(), idle })?;
+                shown = tasks;
+            }
+            continue;
+        }
+        if message["id"].as_u64() == Some(STOP_ID) {
+            if let Some(error) = message.get("error") {
+                let why = error["message"].as_str().unwrap_or("Codex did not stop it");
+                emit(AgentEvent::Notice(format!("Could not stop the background command: {why}")))?;
+            }
+            wire.send(terminals_request(&thread_id))?;
             continue;
         }
         if let Some(error) = message.get("error") {
@@ -482,6 +554,8 @@ mod tests {
         "#,
         );
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Started".into()));
+        let task = BackgroundTask { id: "1".into(), description: "sleep".into() };
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task], idle: true });
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
     }
@@ -515,6 +589,60 @@ mod tests {
         assert!(seen.contains(&AgentEvent::Notice("Background command finished: npm test".into())));
         assert!(seen.contains(&AgentEvent::TextDelta("Tests passed".into())));
         assert_eq!(seen.last(), Some(&AgentEvent::Done { error: None }));
+    }
+
+    const RUNNING: &str = r#"
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"npm run dev","cwd":"."}]}}'
+    "#;
+
+    #[test]
+    fn a_background_command_can_be_stopped_alone() {
+        let (_, client, events) = fixture(&format!(r#"{RUNNING}
+            IFS= read -r line
+            case "$line" in *backgroundTerminals/terminate*'"processId":"1"'*) ;; *) exit 1 ;; esac
+            echo '{{"id":7,"result":{{"terminated":true}}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{{"id":6,"result":{{"data":[]}}}}'
+            if IFS= read -r line; then exit 1; fi
+        "#));
+        let AgentEvent::Background { tasks, idle: true } = events.recv_blocking().unwrap() else {
+            panic!("expected the running command");
+        };
+        assert_eq!(tasks[0].description, "npm run dev");
+        client.stop_background(&tasks[0].id).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_message_while_only_background_commands_run_starts_a_turn() {
+        let (_, client, events) = fixture(&format!(r#"{RUNNING}
+            IFS= read -r line
+            case "$line" in *'"method":"turn/start"'*'keep going'*) ;; *) exit 1 ;; esac
+            echo '{{"id":3,"result":{{"turn":{{"id":"next"}}}}}}'
+            echo '{{"method":"turn/started","params":{{"threadId":"session","turn":{{"id":"next"}}}}}}'
+            echo '{{"method":"item/agentMessage/delta","params":{{"threadId":"session","delta":"Sure"}}}}'
+            echo '{{"method":"turn/completed","params":{{"threadId":"session","turn":{{"status":"completed"}}}}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{{"id":6,"result":{{"data":[]}}}}'
+            if IFS= read -r line; then exit 1; fi
+        "#));
+        assert!(matches!(events.recv_blocking().unwrap(), AgentEvent::Background { idle: true, .. }));
+        client.steer_with("keep going", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::TextDelta("Sure".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_silent_background_command_is_noticed_by_asking_again() {
+        let (_, _, events) = fixture(&format!(r#"{RUNNING}
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{{"id":6,"result":{{"data":[]}}}}'
+            if IFS= read -r line; then exit 1; fi
+        "#));
+        assert!(matches!(events.recv_blocking().unwrap(), AgentEvent::Background { idle: true, .. }));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 
     #[test]

@@ -89,6 +89,10 @@ pub(crate) struct RunningTurn {
     produced: bool,
     recovery: crate::connection::Recovery,
     checkpoint: usize,
+    /// Commands the agent left running in the background.
+    background: Vec<kiln_agent::BackgroundTask>,
+    /// The agent has finished its reply and only waits for those commands.
+    idle: bool,
 }
 
 enum ThreadMove {
@@ -899,6 +903,19 @@ impl Workspace {
         }
     }
 
+    /// Stop one command the agent left running, without ending the turn.
+    fn stop_background(&mut self, id: u64, task: &str, cx: &mut Context<Self>) {
+        let Some(turn) = self.turns.get(&id).filter(|turn| !turn.process.stop_requested()) else { return };
+        if let Err(error) = turn.client.stop_background(task) {
+            if let Some(thread) = self.store.thread_mut(id) {
+                thread.messages.push(Message::notice(format!("Could not stop the command: {error}")));
+            }
+            self.transcript_thread = None;
+            self.save();
+        }
+        cx.notify();
+    }
+
     /// Stop the thread's turn. It stays running until the process has exited.
     pub(crate) fn stop(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(turn) = self.turns.get(&id) {
@@ -1335,7 +1352,7 @@ impl Workspace {
             _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: compact, produced: false,
-            recovery: Default::default(), checkpoint: 0,
+            recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
         });
 
         let scratch_dir = self.scratch_dir(id);
@@ -1770,7 +1787,10 @@ impl Workspace {
         };
         if matches!(ev, AgentEvent::Text(_) | AgentEvent::TextDelta(_) | AgentEvent::Tool { .. }
             | AgentEvent::ApprovalRequested(_) | AgentEvent::Compacting | AgentEvent::Compacted { .. }) {
-            if let Some(turn) = self.turns.get_mut(&id) { turn.recovery.progress(); }
+            if let Some(turn) = self.turns.get_mut(&id) {
+                turn.recovery.progress();
+                turn.idle = false;
+            }
         }
         let projectless = matches!(ev, AgentEvent::Text(_)) && self.store.project_of(id).is_none();
         let Some(thread) = self.store.thread_mut(id) else { return };
@@ -1881,6 +1901,13 @@ impl Workspace {
                 }
             }
             AgentEvent::Context(usage) => thread.context = Some(usage),
+            AgentEvent::Background { tasks, idle } => {
+                if let Some(turn) = self.turns.get_mut(&id) {
+                    turn.background = tasks;
+                    turn.idle = idle;
+                }
+                self.remeasure_activity(id);
+            }
             AgentEvent::ApprovalRequested(request) => {
                 if let Some(turn) = self.turns.get_mut(&id).filter(|turn| !turn.process.stop_requested()) {
                     if policy::granted(&thread.policy, &thread.grants, &request.tool, &request.needs) {

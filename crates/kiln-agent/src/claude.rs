@@ -10,7 +10,7 @@ use protocol::{
     ASK_TOOL, CONTEXT_REQUEST,
 };
 use crate::process::{self, Process};
-use crate::{visualization, AgentEvent, ApprovalId, ApprovalRequest, Reply};
+use crate::{visualization, AgentEvent, ApprovalId, ApprovalRequest, BackgroundTask, Reply};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::{Attachment, ContextUsage};
 use serde_json::{json, Value};
@@ -68,6 +68,12 @@ impl Client {
     /// mid-turn into the same turn and answers with one result.
     pub(crate) fn steer_with(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
         self.send(user_message(text, attachments))
+    }
+
+    /// Stop one background command; Claude reports it gone through the task list.
+    pub(crate) fn stop_background(&self, id: &str) -> io::Result<()> {
+        self.send(json!({ "type": "control_request", "request_id": format!("kiln-stop-{id}"),
+            "request": { "subtype": "stop_task", "task_id": id } }))
     }
 
     pub fn stop(&self, process: &Process) {
@@ -205,8 +211,10 @@ fn drive(
     // Tool calls Claude asked about; it lists them again among its denials.
     let mut asked = HashSet::new();
     let mut visualizations = HashMap::new();
-    // Whether commands Claude started in the background are still running.
-    let mut background = false;
+    // The commands Claude started in the background that are still running,
+    // and whether it has finished its reply and only waits for them.
+    let mut tasks: Vec<BackgroundTask> = Vec::new();
+    let mut held = false;
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
         let line = line?;
@@ -255,7 +263,8 @@ fn drive(
                 }
             }
             Some("system") if message["subtype"] == "background_tasks_changed" => {
-                background = message["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
+                tasks = background_tasks(&message["tasks"]);
+                emit(AgentEvent::Background { tasks: tasks.clone(), idle: held })?;
             }
             Some("control_cancel_request") => {
                 emit(AgentEvent::ApprovalResolved(ApprovalId(message["request_id"].clone())))?;
@@ -274,7 +283,9 @@ fn drive(
                 }
                 // Commands Claude started in the background report back as a new turn of
                 // this same session, so the turn stays open until they are done.
-                if background && message["is_error"] != true {
+                if !tasks.is_empty() && message["is_error"] != true {
+                    held = true;
+                    emit(AgentEvent::Background { tasks: tasks.clone(), idle: true })?;
                     continue;
                 }
                 if let Some(usage) = context_after_turn(wire, lines) {
@@ -286,6 +297,10 @@ fn drive(
                 };
             }
             _ => {
+                if held && matches!(message["type"].as_str(), Some("assistant" | "stream_event")) {
+                    held = false;
+                    emit(AgentEvent::Background { tasks: tasks.clone(), idle: false })?;
+                }
                 if message["parent_tool_use_id"].is_null() {
                     for block in message["message"]["content"].as_array().into_iter().flatten() {
                         match (message["type"].as_str(), block["type"].as_str()) {
@@ -320,6 +335,18 @@ fn drive(
         }
     }
     Err(io::Error::other("claude exited without a result"))
+}
+
+/// The tasks of a `background_tasks_changed` message.
+fn background_tasks(tasks: &Value) -> Vec<BackgroundTask> {
+    let text = |task: &Value, keys: &[&str]| {
+        keys.iter().find_map(|key| task[*key].as_str().filter(|text| !text.trim().is_empty())).map(str::to_owned)
+    };
+    tasks.as_array().into_iter().flatten().filter_map(|task| {
+        let id = text(task, &["task_id", "id"])?;
+        let description = text(task, &["description", "command", "summary"]).unwrap_or_else(|| "Background command".into());
+        Some(BackgroundTask { id, description })
+    }).collect()
 }
 
 /// How long the finished turn may take to answer the context question.
@@ -519,10 +546,12 @@ mod tests {
 
     #[test]
     fn turn_stays_open_while_background_commands_run() {
-        let (_, _, events) = fixture(
+        let (_, client, events) = fixture(
             r#"
-            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"id":"b1"}]}'
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","description":"npm run dev"}]}'
             echo '{"type":"result","is_error":false}'
+            IFS= read -r line
+            case "$line" in *'"subtype":"stop_task"'*'"task_id":"b1"'*) ;; *) exit 1 ;; esac
             echo '{"type":"assistant","message":{"content":[{"type":"text","text":"finished"}]}}'
             echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
             echo '{"type":"result","is_error":false}'
@@ -530,7 +559,13 @@ mod tests {
         "#,
             turn(PermissionMode::Manual),
         );
+        let task = BackgroundTask { id: "b1".into(), description: "npm run dev".into() };
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task.clone()], idle: false });
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task.clone()], idle: true });
+        client.stop_background("b1").unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![task], idle: false });
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("finished".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Background { tasks: vec![], idle: false });
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
     }

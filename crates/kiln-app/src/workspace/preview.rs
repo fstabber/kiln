@@ -46,6 +46,14 @@ impl Workspace {
             Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
             Action::Question => self.preview_request(QUESTIONS)?,
             Action::Approval => self.preview_request(COMMAND)?,
+            Action::Background => {
+                self.preview_request(BACKGROUND)?;
+                let id = self.selected.ok_or("background needs a conversation scene")?;
+                let task = |id: &str, description: &str| kiln_agent::BackgroundTask { id: id.into(), description: description.into() };
+                let tasks = vec![task("1", "npm run dev"), task("2", "cargo watch -x test")];
+                self.apply(id, AgentEvent::Background { tasks, idle: true }, PermissionMode::Manual);
+                self.transcript_built = None;
+            }
             Action::Always => {
                 let id = self.selected.ok_or("always needs a conversation scene")?;
                 let turn = self.turns.get(&id).ok_or("always needs an approval request")?;
@@ -183,6 +191,9 @@ const QUESTIONS: &str = r#"{"type":"control_request","request_id":"preview","req
 /// A sample command for approval, as Claude asks for it.
 const COMMAND: &str = r#"{"type":"control_request","request_id":"preview-command","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"preview-command","input":{"command":"cargo test -p kiln-core","description":"Run the core tests"}}}"#;
 
+/// Sample commands left running, as Claude reports them.
+const BACKGROUND: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"1","description":"npm run dev"}]}"#;
+
 impl Workspace {
     /// Start a stand-in turn on the shown thread that sends `request`.
     fn preview_request(&mut self, request: &str) -> Result<(), String> {
@@ -198,7 +209,7 @@ impl Workspace {
             _browser: None,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: false, produced: false,
-            recovery: Default::default(), checkpoint: 0,
+            recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
         });
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;

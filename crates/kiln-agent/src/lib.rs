@@ -58,10 +58,22 @@ pub enum AgentEvent {
     Compacted { auto: bool, before: Option<u64>, after: Option<u64> },
     /// How full the session's context is now.
     Context(kiln_core::ContextUsage),
+    /// The commands the agent has running in the background, now. `idle` is
+    /// set while nothing else is happening and the turn only waits for them.
+    Background { tasks: Vec<BackgroundTask>, idle: bool },
     /// The turn finished. `error` carries a message when it failed.
     Done { error: Option<String> },
     /// The turn was stopped on request and its process has exited.
     Stopped,
+}
+
+/// A command the agent left running in the background.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundTask {
+    /// How the provider names it, for stopping it.
+    pub id: String,
+    /// What it runs, or what the agent called it.
+    pub description: String,
 }
 
 /// Names a live request within its turn.
@@ -174,6 +186,15 @@ impl Client {
             Client::Claude(client) => client.steer_with(text, attachments),
             Client::Codex(client) => client.steer_with(text, attachments),
             Client::OpenCode(client) => client.steer_with(text, attachments),
+        }
+    }
+
+    /// Stop one background command without ending the turn.
+    pub fn stop_background(&self, id: &str) -> io::Result<()> {
+        match self {
+            Client::Claude(client) => client.stop_background(id),
+            Client::Codex(client) => client.stop_background(id),
+            Client::OpenCode(_) => Err(io::Error::other("OpenCode has no background commands")),
         }
     }
 

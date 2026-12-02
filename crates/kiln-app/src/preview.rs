@@ -49,6 +49,8 @@ pub(crate) enum Action {
     Pick { choice: usize },
     /// Have the agent ask to run a sample command, waiting for approval.
     Approval,
+    /// Leave sample commands running in the background of the shown thread.
+    Background,
     /// Always allow the approval request in front for the rest of the thread.
     Always,
     /// Open the shown thread's Permissions menu.

@@ -80,6 +80,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |
 | `approval` | — | Have a stand-in agent ask to run a sample command on the shown thread. |
+| `background` | — | Leave two sample commands running in the background of the shown thread, with the turn waiting on them. |
 | `always` | — | Always allow the approval request in front for the rest of the thread. |
 | `permissions` | — | Open the shown thread's Permissions menu. |
 | `models` | optional `search` | Open the model picker on sample OpenCode models, optionally filtered. |

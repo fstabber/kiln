@@ -78,7 +78,7 @@ impl Workspace {
             Some(&Entry::GroupedTool(ix)) => self.message(id, ix, true, window, cx),
             Some(&Entry::ToolGroup { start, count }) => self.tool_group_row(id, start, count, cx),
             Some(&Entry::Work { start, .. }) => self.work_row(id, start, cx),
-            Some(&Entry::Activity) => self.turn_activity(id).into_any_element(),
+            Some(&Entry::Activity) => self.turn_activity(id, cx).into_any_element(),
             Some(&Entry::LiveReply) => self.live_reply(id, window, cx).into_any_element(),
             None => div().into_any_element(),
         }
@@ -345,7 +345,7 @@ impl Workspace {
             })
     }
 
-    fn turn_activity(&self, id: u64) -> impl IntoElement {
+    fn turn_activity(&self, id: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let label = if self.is_stopping(id) {
             div().flex().items_center().gap_2().child(assets::icon(assets::Icon::CircleStop, 13.)).child("Stopping…")
@@ -357,12 +357,31 @@ impl Workspace {
             div().text_color(theme.warn).child(label)
         } else if self.turns.get(&id).is_some_and(|turn| turn.compacting) {
             div().child(super::sidebar::compacting_label(id, theme))
+        } else if let Some(turn) = self.turns.get(&id).filter(|turn| turn.idle && !turn.background.is_empty()) {
+            let count = turn.background.len();
+            let noun = if count == 1 { "command" } else { "commands" };
+            div().flex().items_center().gap_2().child(assets::icon(assets::Icon::Clock, 13.))
+                .child(format!("Waiting for {count} background {noun}"))
         } else {
             let turn = self.turns.get(&id);
             let thinking = turn.is_none_or(|turn| turn.stream.shown == 0 && !turn.produced);
             div().child(super::sidebar::activity_label(id, theme, turn.map(|turn| turn.started), thinking))
         };
-        centered(div().text_xs().text_color(theme.muted).child(label)).px_6().py_1p5()
+        let tasks = self.turns.get(&id).map_or(&[][..], |turn| &turn.background[..]);
+        let list = div().flex().flex_col().gap_1().mt_1p5().children(tasks.iter().enumerate().map(|(ix, task)| {
+            let task_id = task.id.clone();
+            div().flex().items_center().gap_2()
+                .child(assets::icon(assets::Icon::Terminal, 12.))
+                .child(div().flex_1().min_w_0().truncate().font_family(MONO).child(task.description.clone()))
+                .child(
+                    div().id(("stop-background", ix)).flex().items_center().gap_1().px_1p5().py_0p5()
+                        .rounded_md().cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text))
+                        .child(assets::icon(assets::Icon::CircleStop, 12.))
+                        .child("Stop")
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(id, &task_id, cx))),
+                )
+        }));
+        centered(div().text_xs().text_color(theme.muted).child(label).child(list)).px_6().py_1p5()
     }
 
     fn live_reply(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
