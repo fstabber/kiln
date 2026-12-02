@@ -5,7 +5,7 @@ A desktop control plane for coding agents, written in Rust with [GPUI](https://w
 Kiln runs agents as local processes and gives you one place to start, watch, approve, and review their work.
 
 > [!WARNING]
-> Kiln is pre-alpha. Expect missing features, rough edges, and breaking changes.
+> Kiln is alpha. Expect missing features, rough edges, and breaking changes.
 
 ![Kiln showing fictional coding threads for Outlap, Mulsanne, and Kiln](assets/screenshot.png)
 

@@ -1,6 +1,6 @@
 # Installing and updating Kiln
 
-Kiln is **pre-alpha**. Releases are numbered `0.0.N` and published as
+Kiln is **alpha**. Releases are numbered `0.N.P` from `0.1.0` and published as
 pre-releases on [GitHub Releases](https://github.com/szpolny/kiln/releases).
 Expect breaking changes between releases. See [versions and
 maturity](#versions-and-maturity) for how that changes.
@@ -123,19 +123,15 @@ stage. Only a `Release-As:` footer does.
 | Release candidate | `1.0.0-rc.K` | Pre-release |
 | Stable | `1.0.0` and later | Normal release |
 
-While Kiln is pre-alpha, release-please always bumps the patch version
-(`always-bump-patch` in `release-please-config.json`), whatever the commit
-type, so a `feat!:` cannot reach `0.1.0` by accident.
+During alpha, release-please uses `"bump-minor-pre-major": true` in
+`release-please-config.json`: `fix` and `perf` bump the patch version,
+`feat` bumps the minor version, and `feat!` bumps the minor version before
+1.0 and the major version after it.
 
 To promote Kiln, add a footer to a commit on `main`, such as
-`Release-As: 0.1.0`, `Release-As: 1.0.0-rc.1` or `Release-As: 1.0.0`. In the
-same pull request:
-
-1. Remove `"versioning": "always-bump-patch"` from `release-please-config.json`
-   and, from the alpha on, set `"bump-minor-pre-major": true`. After that `fix`
-   and `perf` bump the patch version, `feat` bumps the minor version, and
-   `feat!` bumps the minor version before 1.0 and the major version after it.
-2. Update the pre-alpha notice in `README.md`.
+`Release-As: 0.1.0`, `Release-As: 1.0.0-rc.1` or `Release-As: 1.0.0`.
+Update the maturity notices in `README.md` and this document in the same
+change. Let release-please update the version files and changelog.
 
 The release title, its pre-release flag, the stage shown in the app, and the
 notice in the release notes all follow from the version
