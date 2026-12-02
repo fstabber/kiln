@@ -52,7 +52,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => json!({ "tools": [{
                 "name": TOOL,
-                "description": "Publish a self-contained HTML chart, diagram, simulation, or other visual into the conversation. Kiln supplies light and dark themes, system typography, and CSS variables --kiln-bg, --kiln-text, --kiln-muted, --kiln-border, --kiln-fill, --kiln-accent, and --kiln-on-accent. Use these for colors (including SVG and canvas), keep the body background and typography inherited, and avoid cards, large headings, and duplicate titles. The inline viewport is 640 by 360 CSS pixels; keep the main visual within it and let the layout expand in the interactive viewer. Embed any assets and use inline CSS and JavaScript so it works offline.",
+                "description": "Show a self-contained HTML chart, diagram, or other visual in the conversation. Inline CSS and JS only; it must work offline. Color with --kiln-bg, --kiln-text, --kiln-muted, --kiln-border, --kiln-fill, --kiln-accent, --kiln-on-accent (also in SVG and canvas); inherit body background and typography; no cards, large headings, or repeated titles. The inline viewport is 640x360 CSS px; fit the main visual there and let the layout expand in the viewer.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

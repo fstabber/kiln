@@ -1017,6 +1017,10 @@ impl Workspace {
         let agent = thread.agent;
         // Changes already there cannot be this thread's before its first reply.
         let first = thread.session_id.is_none() && !thread.messages.iter().any(|m| m.role == Role::Agent);
+        // A provider session keeps what it was told, so standing instructions go
+        // only to a session that has not seen them. Resent each turn they would
+        // pile up in the context.
+        let fresh = thread.session_id.is_none() || thread.handoff;
         let Prompt { body: prompt, mut attachments } = request;
         if thread.handoff {
             for message in thread.messages.iter().filter(|m| m.role == Role::User) {
@@ -1085,25 +1089,32 @@ impl Workspace {
                     checkout::PROJECT_REQUEST,
                 )),
             };
-            let prompt = format!(
-                "<kiln-context>\nTo switch this thread to a registered project or existing worktree, end your reply with:\n{} {{\"project\": \"/absolute/project/path\", \"worktree\": null}}\nSet worktree to an absolute path to use an existing Git worktree of that project. Kiln stops this turn and continues with a recap in the target directory. Use this only when the task requires a context change.\nRegistered projects:\n{registered_projects}\n</kiln-context>\n\n{prompt}",
-                checkout::SWITCH_REQUEST,
-            );
+            let prompt = if fresh {
+                format!(
+                    "<kiln-context>\nTo move this thread to a registered project or an existing worktree of it, end your reply with:\n{} {{\"project\": \"/absolute/project/path\", \"worktree\": null}}\nworktree is an absolute path or null. Kiln continues there with a recap. Use this only when the task needs another directory.\nRegistered projects:\n{registered_projects}\n</kiln-context>\n\n{prompt}",
+                    checkout::SWITCH_REQUEST,
+                )
+            } else {
+                prompt
+            };
             let prompt = match note {
                 Some(note) => format!("{note}\n\n{prompt}"),
                 None => prompt,
             };
-            let prompt = if let Some(scratch_dir) = &scratch {
-                let path = scratch_dir.display();
-                format!(
-                    "This thread's scratch directory for temporary files, scripts, and previews is {path}. \
-                     To display a local preview in the conversation, use Markdown image syntax \
-                     with its absolute path, for example ![Preview](<{path}/preview.png>). \
-                     When the user asks for a preview, show an image, GIF, or video inline in the conversation. Use headless or offscreen capture and keep previews inline unless the user explicitly requests otherwise. Do not open an additional window to capture or display a preview unless the user specifically asks for one. Animated GIFs are also supported: use ![Demo](<{path}/demo.gif>) to show \
-                     an animation of the app or a workflow in the conversation. For a silent looping video preview on macOS, use ![Demo](<{path}/demo.mp4>) (MP4, MOV, M4V, or system-supported WebM; up to 60 seconds and 100 MB). Use a GIF if video is unsupported.\n\n{prompt}"
-                )
-            } else {
-                prompt
+            let prompt = match &scratch {
+                Some(scratch_dir) if fresh => {
+                    let path = scratch_dir.display();
+                    format!(
+                        "Scratch directory for this thread's temporary files, scripts, and previews: {path}. \
+                         To show a preview inline, use Markdown image syntax with its absolute path, \
+                         for example ![Preview](<{path}/preview.png>). Images, GIFs \
+                         (![Demo](<{path}/demo.gif>)), and on macOS silent MP4, MOV, M4V, or WebM \
+                         video (up to 60 seconds and 100 MB) work; use a GIF if video is unsupported. \
+                         Capture headless or offscreen and keep previews inline; open no extra window \
+                         unless the user asks.\n\n{prompt}"
+                    )
+                }
+                _ => prompt,
             };
             let prompt = match &scratch {
                 Some(scratch) if matches!(agent, Agent::Codex | Agent::OpenCode) => media::save_documents(scratch, &prompt, &attachments)?,
