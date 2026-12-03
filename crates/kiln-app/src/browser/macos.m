@@ -845,6 +845,36 @@ static NSArray<KilnBrowser *> *threadBrowsers(uint64_t thread) {
     return list;
 }
 
+// GPUI only handles keys while its own view is first responder. A click on the web view or the
+// address field takes that away, and GPUI never asks for it back, so give it back on any click
+// outside a browser and whenever a browser that holds focus is hidden.
+static NSHashTable<NSView *> *hosts(void) {
+    static NSHashTable *views;
+    if (!views) views = [NSHashTable weakObjectsHashTable];
+    return views;
+}
+
+static void focusHost(NSView *host) {
+    if (host.window && host.window.firstResponder != host) [host.window makeFirstResponder:host];
+}
+
+static void watchHost(NSView *host) {
+    if ([hosts() containsObject:host]) return;
+    [hosts() addObject:host];
+    static id monitor;
+    if (monitor) return;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+    monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
+        for (NSView *view in hosts()) {
+            if (view.window != event.window) continue;
+            NSPoint point = view.superview ? [view.superview convertPoint:event.locationInWindow fromView:nil]
+                                           : event.locationInWindow;
+            if ([view hitTest:point] == view) focusHost(view);
+        }
+        return event;
+    }];
+}
+
 // GPUI reserves this rectangle; AppKit hosts WebKit inside the same window.
 void kiln_browser_attach(uint64_t tab, void *view, double x, double y, double width, double height,
                          const KilnBrowserTheme *theme) {
@@ -854,6 +884,7 @@ void kiln_browser_attach(uint64_t tab, void *view, double x, double y, double wi
     shownTabs()[@(browser.thread)] = @(tab);
     KilnBrowserTheme current = browser.theme;
     if (memcmp(&current, theme, sizeof current)) [browser applyTheme:*theme];
+    watchHost(parent);
     if (browser.root.superview != parent) [parent addSubview:browser.root];
     NSRect frame = NSMakeRect(x, parent.isFlipped ? y : parent.bounds.size.height - y - height, width, height);
     if (!NSEqualRects(browser.root.frame, frame)) browser.root.frame = frame;
@@ -865,6 +896,15 @@ void kiln_browser_hide(void *view) {
     for (KilnBrowser *browser in browsers().allValues) {
         if (browser.root.superview == parent) browser.root.hidden = YES;
     }
+    // GPUI hides every browser each frame and shows the visible one again while painting,
+    // so only after the frame can a hidden browser be told from a shown one.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSResponder *focus = parent.window.firstResponder;
+        if (![focus isKindOfClass:NSView.class]) return;
+        for (KilnBrowser *browser in browsers().allValues)
+            if (browser.root.superview == parent && browser.root.hidden && [(NSView *)focus isDescendantOf:browser.root])
+                focusHost(parent);
+    });
 }
 
 void kiln_browser_close(uint64_t tab) {
