@@ -3,20 +3,25 @@
 
 use kiln_core::Store;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const VERSION: u32 = 1;
+const VERSION: u64 = 2;
+const BACKUP_LIMIT: usize = 5;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+struct Header {
+    version: u64,
+}
+
+#[derive(Deserialize)]
 struct File {
-    version: u32,
     store: Store,
 }
 
 #[derive(Serialize)]
 struct SavedFile<'a> {
-    version: u32,
+    version: u64,
     store: &'a Store,
 }
 
@@ -26,7 +31,9 @@ pub enum Loaded {
     Missing,
     Ok(Box<Store>),
     /// File was unreadable; it was moved aside to the given name.
-    Corrupt(std::path::PathBuf),
+    Corrupt(PathBuf),
+    /// The file was left in place and must not be written by this version.
+    Unsupported(u64),
 }
 
 /// Write atomically: a crash mid-write never leaves a half file.
@@ -46,7 +53,7 @@ pub fn save(path: &Path, store: &Store) -> io::Result<()> {
     let mut writer = io::BufWriter::new(file);
     serde_json::to_writer_pretty(&mut writer, &SavedFile { version: VERSION, store })
         .map_err(io::Error::other)?;
-    io::Write::flush(&mut writer)?;
+    writer.flush()?;
     drop(writer);
     std::fs::rename(&tmp, path)
 }
@@ -152,19 +159,97 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Missing),
         Err(e) => return Err(e),
     };
-    match serde_json::from_slice::<File>(&bytes) {
-        Ok(f) if f.version == VERSION => {
-            let mut store = f.store;
-            store.normalize();
-            store.recover_interrupted_turns();
-            Ok(Loaded::Ok(Box::new(store)))
-        }
-        _ => {
-            let aside = path.with_extension("json.corrupt");
-            std::fs::rename(path, &aside)?;
-            Ok(Loaded::Corrupt(aside))
+    // Read the version independently of the store, whose shape can change.
+    let version = match serde_json::from_slice::<Header>(&bytes) {
+        Ok(header) => header.version,
+        Err(_) => return preserve_unreadable(path, &bytes),
+    };
+    if !matches!(version, 1 | VERSION) {
+        return Ok(Loaded::Unsupported(version));
+    }
+    let mut store = match serde_json::from_slice::<File>(&bytes) {
+        Ok(file) => file.store,
+        Err(_) => return preserve_unreadable(path, &bytes),
+    };
+    if version == 1 {
+        let backup = backup_state(path, &bytes)?;
+        migrate_v1_to_v2(&mut store);
+        save(path, &store).map_err(|error| {
+            io::Error::other(format!(
+                "Could not migrate state to version {VERSION}. {error}\n\nThe original was backed up at\n{}",
+                backup.display()
+            ))
+        })?;
+    } else {
+        store.normalize();
+    }
+    store.recover_interrupted_turns();
+    Ok(Loaded::Ok(Box::new(store)))
+}
+
+fn migrate_v1_to_v2(store: &mut Store) {
+    store.normalize();
+    // Early v1 builds used the workspace selection to remember the open thread.
+    if store.last_opened_thread.is_none() {
+        store.last_opened_thread = store.workspace.selected.filter(|&id| store.thread(id).is_some());
+    }
+}
+
+fn preserve_unreadable(path: &Path, bytes: &[u8]) -> io::Result<Loaded> {
+    let backup = backup_state(path, bytes)?;
+    std::fs::remove_file(path).map_err(|error| {
+        io::Error::other(format!(
+            "Could not move the unreadable file aside. {error}\n\nThe original was backed up at\n{}",
+            backup.display()
+        ))
+    })?;
+    Ok(Loaded::Corrupt(backup))
+}
+
+fn backup_state(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}.backup-");
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
+    // Publish only complete copies and never replace a previous backup.
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("{prefix}{timestamp}-"))
+        .suffix(".tmp")
+        .rand_bytes(12)
+        .tempfile_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    let backup = file.path().with_extension("bak");
+    file.persist_noclobber(&backup)?;
+    if let Err(error) = prune_backups(dir, &prefix, &backup) {
+        log::warn!("could not prune state backups: {error}");
+    }
+    Ok(backup)
+}
+
+fn prune_backups(dir: &Path, prefix: &str, latest: &Path) -> io::Result<()> {
+    let mut older = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        if Some(name.as_os_str()) != latest.file_name()
+            && name.as_encoded_bytes().starts_with(prefix.as_bytes())
+            && path.extension().is_some_and(|ext| ext == "bak")
+            && entry.file_type()?.is_file()
+        {
+            older.push(path);
         }
     }
+    older.sort_unstable();
+    let excess = (older.len() + 1).saturating_sub(BACKUP_LIMIT);
+    for path in older.into_iter().take(excess) {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `KILN_STATE_DIR` overrides the location so dev and test runs never touch real data.
@@ -304,7 +389,7 @@ mod tests {
         assert!(matches!(&panel.tabs[0], SavedTab::Diff(p) if p == "src/main.rs"));
         assert!(matches!(&panel.tabs[1], SavedTab::Browser { url, .. } if url == "http://localhost:3000/page"));
         assert!(back.settings.thread_details);
-        let mut old = serde_json::to_value(File { version: VERSION, store }).unwrap();
+        let mut old = serde_json::to_value(SavedFile { version: VERSION, store: &store }).unwrap();
         old["store"].as_object_mut().unwrap().remove("workspace");
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
         let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected legacy state") };
@@ -566,12 +651,83 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_corrupt_files_are_handled() {
-        let path = temp("bad");
+    fn migrates_version_one_history_and_backs_up_the_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = sample_store();
+        let id = store.projects[0].threads[1].id;
+        store.workspace.selected = Some(id);
+        let thread = store.thread_mut(id).unwrap();
+        thread.session_id = Some("old-session".into());
+        thread.messages.push(kiln_core::Message::user("Keep this conversation"));
+        let original = serde_json::to_vec_pretty(&SavedFile { version: 1, store: &store }).unwrap();
+        std::fs::write(&path, &original).unwrap();
+
+        for _ in 0..2 {
+            let Loaded::Ok(migrated) = load(&path).unwrap() else { panic!("expected migrated state") };
+            assert_eq!(migrated.startup_thread_id(), Some(id));
+            let thread = migrated.thread(id).unwrap();
+            assert_eq!(thread.session_id.as_deref(), Some("old-session"));
+            assert_eq!(thread.messages[0].body, "Keep this conversation");
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(serde_json::from_slice::<Header>(&bytes).unwrap().version, VERSION);
+        }
+        let backups = backups_in(dir.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), original);
+    }
+
+    #[test]
+    fn refuses_newer_state_with_an_unknown_shape_without_touching_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let version = VERSION + 1;
+        let bytes = format!(r#"{{"version":{version},"history":[1,2,3]}}"#);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(load(&path).unwrap(), Loaded::Unsupported(v) if v == version));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn leaves_version_one_in_place_when_migration_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let store = sample_store();
+        let bytes = serde_json::to_vec(&SavedFile { version: 1, store: &store }).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        assert!(load(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&backups_in(dir.path())[0]).unwrap(), bytes);
+    }
+
+    #[test]
+    fn truncated_state_is_preserved_and_repeated_corruption_rotates_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
         assert!(matches!(load(&path).unwrap(), Loaded::Missing));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{ not json").unwrap();
-        let Loaded::Corrupt(aside) = load(&path).unwrap() else { panic!() };
-        assert!(aside.exists() && !path.exists());
+        let legacy = path.with_extension("json.corrupt");
+        std::fs::write(&legacy, "older copy").unwrap();
+        let mut copies = Vec::new();
+        for index in 0..(BACKUP_LIMIT + 2) {
+            let bytes = format!(r#"{{"version":{VERSION},"store":{{"projects":[{index}"#);
+            std::fs::write(&path, &bytes).unwrap();
+            let Loaded::Corrupt(backup) = load(&path).unwrap() else { panic!("expected corrupt state") };
+            assert!(!path.exists());
+            assert!(copies.iter().all(|(previous, _)| *previous != backup));
+            copies.push((backup, bytes));
+            for (file, expected) in &copies[copies.len().saturating_sub(BACKUP_LIMIT)..] {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), *expected);
+            }
+        }
+        assert_eq!(backups_in(dir.path()).len(), BACKUP_LIMIT);
+        assert_eq!(std::fs::read_to_string(legacy).unwrap(), "older copy");
+    }
+
+    fn backups_in(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "bak"))
+            .collect()
     }
 }

@@ -308,25 +308,42 @@ pub struct Startup {
     store: Store,
     state_path: Option<PathBuf>,
     data_dir: PathBuf,
+    warning: Option<(&'static str, String)>,
 }
 
 impl Startup {
     pub fn load() -> Self {
-        let path = persist::state_path();
+        Self::load_from(persist::state_path())
+    }
+
+    fn load_from(path: PathBuf) -> Self {
         let data_dir = path.parent().map(PathBuf::from).unwrap_or_default();
-        let (store, state_path) = match persist::load(&path) {
-            Ok(Loaded::Ok(store)) => (*store, Some(path)),
-            Ok(Loaded::Corrupt(aside)) => {
-                log::warn!("unreadable state moved to {}", aside.display());
-                (Store::default(), Some(path))
+        let (store, state_path, warning) = match persist::load(&path) {
+            Ok(Loaded::Ok(store)) => (*store, Some(path), None),
+            Ok(Loaded::Missing) => (Store::default(), Some(path), None),
+            Ok(Loaded::Corrupt(backup)) => {
+                let detail = format!(
+                    "Kiln started with an empty workspace. The original state file was preserved here.\n{}\n\nTo recover your history, quit Kiln and replace the following file with a known-good backup.\n{}",
+                    backup.display(), path.display()
+                );
+                (Store::default(), Some(path), Some(("Kiln could not read your history", detail)))
             }
-            Ok(_) => (Store::default(), Some(path)),
-            Err(e) => {
-                log::error!("cannot read {}: {e}; saving disabled", path.display());
-                (Store::default(), None)
+            Ok(Loaded::Unsupported(version)) => {
+                let detail = format!(
+                    "This Kiln release cannot open state file version {version}.\n{}\n\nSaving is disabled for this session. Quit Kiln and open the file with a release that supports it.",
+                    path.display()
+                );
+                (Store::default(), None, Some(("Unsupported Kiln state file", detail)))
+            }
+            Err(error) => {
+                let detail = format!(
+                    "Kiln could not load {}. {error}\n\nSaving is disabled for this session. Check that the file and its folder are accessible, then reopen Kiln.",
+                    path.display()
+                );
+                (Store::default(), None, Some(("Kiln could not load your history", detail)))
             }
         };
-        Self { store, state_path, data_dir }
+        Self { store, state_path, data_dir, warning }
     }
 
     pub fn window_frame(&self) -> Option<WindowFrame> {
@@ -336,6 +353,12 @@ impl Startup {
 
 impl Workspace {
     pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if let Some((title, detail)) = startup.warning {
+            log::warn!("{title}: {detail}");
+            window.defer(cx, move |window, cx| {
+                drop(window.prompt(gpui::PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
+            });
+        }
         Self::from_store(startup.store, startup.state_path, startup.data_dir, false, window, cx)
     }
 
@@ -2307,5 +2330,39 @@ impl Render for Workspace {
             .children(self.render_file_drop(cx))
             .children(self.window_controls(window))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_state_disables_saving_and_explains_how_to_open_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, r#"{"version":999,"new_history":[]}"#).unwrap();
+        let startup = Startup::load_from(path.clone());
+        assert!(startup.state_path.is_none());
+        let (_, detail) = startup.warning.unwrap();
+        assert!(detail.contains("version 999"));
+        assert!(detail.contains(path.to_str().unwrap()));
+        assert!(detail.contains("a release that supports it"));
+    }
+
+    #[test]
+    fn incompatible_state_shape_reports_the_preserved_file_and_recovery_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let bytes = br#"{"version":1,"store":{"projects":42}}"#;
+        std::fs::write(&path, bytes).unwrap();
+        let startup = Startup::load_from(path.clone());
+        assert_eq!(startup.state_path.as_deref(), Some(path.as_path()));
+        let (_, detail) = startup.warning.unwrap();
+        let backup = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        assert!(detail.contains(backup.to_str().unwrap()));
+        assert!(detail.contains("quit Kiln"));
+        assert!(detail.contains("known-good backup"));
     }
 }
