@@ -108,6 +108,15 @@ impl Workspace {
                 let id = self.selected.ok_or("settle needs a shown thread")?;
                 self.set_settled(id, true, cx);
             }
+            Action::Pin => {
+                let id = self.selected.ok_or("pin needs a shown thread")?;
+                self.pin(id, None, cx);
+            }
+            Action::Delete => {
+                let id = self.selected.ok_or("delete needs a shown thread")?;
+                self.preview_delete(id, cx);
+            }
+            Action::ConfirmDelete => self.preview_confirm_delete(cx)?,
             Action::Hold => {}
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,

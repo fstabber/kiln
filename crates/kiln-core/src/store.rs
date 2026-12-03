@@ -21,6 +21,15 @@ pub struct Project {
     pub threads: Vec<Thread>,
 }
 
+/// A thread taken out of the store, with where it was.
+#[derive(Debug, Clone)]
+pub struct Removed {
+    /// Folder of its project, or `None` for a thread without one.
+    project: Option<PathBuf>,
+    index: usize,
+    pub thread: Thread,
+}
+
 /// The workspace arrangement restored on launch.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceLayout {
@@ -225,15 +234,35 @@ impl Store {
 
     /// Delete an idle thread. Running threads are refused.
     pub fn delete_thread(&mut self, id: u64) -> bool {
-        let Some((p, t)) = self.locate_thread(id) else { return false };
+        self.take_thread(id).is_some()
+    }
+
+    /// Remove an idle thread, keeping where it was so [`Store::put_back`] can
+    /// restore it. Running threads are refused.
+    pub fn take_thread(&mut self, id: u64) -> Option<Removed> {
+        let (p, t) = self.locate_thread(id)?;
         let threads = match p {
             Some(p) => &mut self.projects[p].threads,
             None => &mut self.projectless_threads,
         };
         if threads[t].status == Status::Running {
-            return false;
+            return None;
         }
-        threads.remove(t);
+        let thread = threads.remove(t);
+        Some(Removed { project: p.map(|p| self.projects[p].dir.clone()), index: t, thread })
+    }
+
+    /// Return a removed thread to its place. Refused when its project has
+    /// been removed since.
+    pub fn put_back(&mut self, removed: Removed) -> bool {
+        let threads = match &removed.project {
+            Some(dir) => match self.projects.iter_mut().find(|p| &p.dir == dir) {
+                Some(project) => &mut project.threads,
+                None => return false,
+            },
+            None => &mut self.projectless_threads,
+        };
+        threads.insert(removed.index.min(threads.len()), removed.thread);
         true
     }
 
@@ -972,6 +1001,29 @@ mod tests {
         assert_eq!(s.thread_ids(true), [a]);
         assert_eq!(s.pinned_ids(), [b, c]);
         assert!(!s.pin(404, None));
+    }
+
+    #[test]
+    fn a_removed_thread_goes_back_to_its_place() {
+        let mut s = Store::sample();
+        let ids: Vec<u64> = s.projects[0].threads.iter().map(|t| t.id).collect();
+        let loose = s.add_projectless_thread(Agent::Claude, 0);
+        let removed = s.take_thread(ids[0]).unwrap();
+        assert!(s.thread(ids[0]).is_none());
+        assert!(s.put_back(removed));
+        assert_eq!(s.projects[0].threads.iter().map(|t| t.id).collect::<Vec<_>>(), ids);
+
+        let removed = s.take_thread(loose).unwrap();
+        assert!(s.put_back(removed));
+        assert!(s.thread(loose).is_some());
+
+        // Its project went away meanwhile.
+        let removed = s.take_thread(ids[1]).unwrap();
+        assert!(s.remove_project(0));
+        assert!(!s.put_back(removed));
+
+        s.thread_mut(loose).unwrap().status = Status::Running;
+        assert!(s.take_thread(loose).is_none());
     }
 
     #[test]

@@ -27,6 +27,7 @@ actions!(
         TogglePanel,
         NewBrowserTab,
         ThreadDetails,
+        UndoThreadAction,
     ]
 );
 
@@ -116,6 +117,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("t"), NewBrowserTab, None),
         KeyBinding::new(key("i"), ThreadDetails, None),
         KeyBinding::new(key("shift-enter"), SteerOldestQueued, Some("Thread")),
+        KeyBinding::new(key("z"), UndoThreadAction, None),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
@@ -465,6 +467,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_palette(-1, cx)))
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
         .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
+        .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| this.undo_shortcut(window, cx)))
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {

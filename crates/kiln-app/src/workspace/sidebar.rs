@@ -157,6 +157,7 @@ impl Workspace {
                 d.child(div().flex_shrink_0().mx_2p5().child(self.settled_disclosure(cx)))
             })
             .child(div().flex().flex_col().gap_0p5().mx_2p5().mb_2p5().children(update).child(add).child(usage).child(settings))
+            .children(self.undo_notice(cx))
             .children(self.thread_menu(window, cx))
     }
 
@@ -205,9 +206,9 @@ impl Workspace {
         }
         if thread.status != Status::Running {
             menu = menu.child(item("thread-delete", "Delete thread")
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
-                    this.delete_thread(id, cx);
+                    this.delete_thread(id, window, cx);
                 })));
         }
         Some(div().child(self.backdrop(window, cx)).child(
@@ -219,15 +220,22 @@ impl Workspace {
         ))
     }
 
+    /// Pin a thread, or move a pinned one. Only pinning offers Undo.
     pub(crate) fn pin(&mut self, id: u64, at: Option<u64>, cx: &mut Context<Self>) {
+        let before = self.store.pinned_ids();
         if self.store.pin(id, at) {
+            if !before.contains(&id) {
+                self.offer_pin_undo(id, before, cx);
+            }
             self.save();
             cx.notify();
         }
     }
 
     pub(crate) fn unpin(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.store.thread(id).is_some_and(|t| t.pin.is_some()) && self.store.unpin(id) {
+        let before = self.store.pinned_ids();
+        if before.contains(&id) && self.store.unpin(id) {
+            self.offer_pin_undo(id, before, cx);
             self.leave_hidden_thread(cx);
             self.save();
             cx.notify();
@@ -503,9 +511,9 @@ impl Workspace {
         if can_delete {
             actions = actions.child(
                 self.icon_button(("delete", id), Icon::Trash2, "Delete thread", 20.)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.delete_thread(id, cx);
+                        this.delete_thread(id, window, cx);
                     })),
             );
         }

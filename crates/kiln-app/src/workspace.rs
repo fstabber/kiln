@@ -16,6 +16,7 @@ mod project_icon;
 mod project_menu;
 mod questions;
 mod queue;
+mod undo;
 pub(crate) mod sidebar;
 mod window_controls;
 
@@ -251,6 +252,11 @@ pub struct Workspace {
     reply_images: HashMap<usize, Vec<(String, media::Picture)>>,
     /// The pending write of a typed branch prefix.
     pub(crate) prefix_save: Task<()>,
+    /// The last thread action, while it can be undone.
+    undo: Option<undo::Undo>,
+    undo_serial: u64,
+    /// The thread whose deletion waits on the user's answer.
+    confirm_delete: Option<undo::ConfirmDelete>,
 }
 
 impl Drop for Workspace {
@@ -544,6 +550,9 @@ impl Workspace {
             attachment_errors: HashMap::new(),
             reply_images: HashMap::new(),
             prefix_save: Task::ready(()),
+            undo: None,
+            undo_serial: 0,
+            confirm_delete: None,
         };
         if !isolated {
             cx.spawn(async move |this, cx| {
@@ -825,6 +834,7 @@ impl Workspace {
         let Some(thread) = self.store.thread_mut(id) else {
             return;
         };
+        let before = (thread.settled, thread.status);
         if settled {
             if !thread.settle() {
                 return;
@@ -832,6 +842,7 @@ impl Workspace {
         } else {
             thread.settled = false;
         }
+        self.offer_settle_undo(id, before, cx);
         self.leave_hidden_thread(cx);
         self.save();
         cx.notify();
@@ -845,30 +856,23 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn delete_thread(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.discard(id) {
-            return;
-        }
-        if self.selected == Some(id) {
-            self.select(self.store.first_thread_id(), cx);
-        } else {
-            self.save();
-            cx.notify();
-        }
-    }
-
     /// Remove an idle thread and what was expanded in it, without saving.
     fn discard(&mut self, id: u64) -> bool {
         if !self.store.delete_thread(id) {
             return false;
         }
+        self.forget(id);
+        true
+    }
+
+    /// Let go of what a deleted thread held outside the store.
+    fn forget(&mut self, id: u64) {
         crate::browser::close_thread(id);
         self.panels.remove(&id);
         self.open_work.retain(|&(thread, _)| thread != id);
         self.open_tools.retain(|&(thread, _)| thread != id);
         self.open_tool_groups.retain(|&(thread, _)| thread != id);
         self.attachment_errors.remove(&id);
-        true
     }
 
     pub(crate) fn remove_project(&mut self, p: usize, cx: &mut Context<Self>) {
@@ -979,6 +983,7 @@ impl Workspace {
     /// Preserve interrupted replies before stopping providers, so their exit
     /// events cannot replace the quit reason or start queued follow-ups.
     pub(crate) fn pause_for_quit(&mut self) {
+        self.finish_undo();
         for (id, turn) in std::mem::take(&mut self.turns) {
             let projectless = self.store.project_of(id).is_none();
             let checkout_dir = self.checkout_dir(id);
@@ -2324,6 +2329,7 @@ impl Render for Workspace {
                 None => self.home(cx).into_any_element(),
             })
             .children(self.selected.and_then(|id| self.inspector(id, window, cx)))
+            .children(self.delete_dialog(cx))
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))

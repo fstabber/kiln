@@ -62,6 +62,12 @@ pub(crate) enum Action {
     },
     /// Settle the shown thread.
     Settle,
+    /// Pin the shown thread.
+    Pin,
+    /// Ask to delete the shown thread, or delete it when it has no messages.
+    Delete,
+    /// Answer the delete question with Delete.
+    ConfirmDelete,
     Hold,
 }
 
