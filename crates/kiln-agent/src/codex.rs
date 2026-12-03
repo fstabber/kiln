@@ -672,7 +672,7 @@ mod tests {
             echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
             IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
             echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"npm test","cwd":"."}]}}'
-            echo '{"method":"item/completed","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm test","exitCode":0,"aggregatedOutput":"all passed\n"}}}'
+            printf '%s\n' '{"method":"item/completed","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm test","exitCode":0,"aggregatedOutput":"all passed\n"}}}'
             IFS= read -r line
             case "$line" in *'"method":"turn/start"'*'finished (exit code 0): npm test'*'all passed'*) ;; *) exit 1 ;; esac
             IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
@@ -755,7 +755,7 @@ mod tests {
             r#"
             echo '{"method":"item/started","params":{"threadId":"session","item":{"id":"i","type":"commandExecution","command":"npm run dev"}}}'
             echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"session","itemId":"i","delta":"ready on "}}'
-            echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"session","itemId":"i","delta":"port 3000\n"}}'
+            printf '%s\n' '{"method":"item/commandExecution/outputDelta","params":{"threadId":"session","itemId":"i","delta":"port 3000\n"}}'
             echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
             IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
             echo '{"id":6,"result":{"data":[{"processId":"1","itemId":"i","command":"npm run dev","cwd":"."}]}}'
