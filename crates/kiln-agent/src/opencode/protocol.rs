@@ -76,6 +76,17 @@ pub(super) fn prompt_request(session: &str, turn: &Turn) -> Value {
     })
 }
 
+/// A `/goal` command sent while the goal's turns run. It has its own request
+/// id, so its answer is not taken for the end of the turn.
+pub(super) fn goal_request(id: u64, session: &str, text: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/prompt",
+        "params": { "sessionId": session, "prompt": [{ "type": "text", "text": text }] },
+    })
+}
+
 /// A prompt that follows the answered one, on the same session.
 pub(super) fn follow_up_request(session: &str, text: &str, attachments: &[Attachment]) -> Value {
     json!({

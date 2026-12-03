@@ -67,6 +67,17 @@ const DRAFT_SAVE: Duration = Duration::from_secs(1);
 /// How long a window drag pauses before its frame is written to disk.
 const WINDOW_SAVE: Duration = Duration::from_millis(500);
 
+/// What a provider process is started to do.
+#[derive(Clone, PartialEq)]
+enum Run {
+    /// Send the prompt.
+    Turn,
+    /// Compact the context.
+    Compact,
+    /// Change the thread's goal.
+    Goal(goals::Command),
+}
+
 /// A turn in progress.
 pub(crate) struct RunningTurn {
     #[cfg(target_os = "macos")]
@@ -973,18 +984,10 @@ impl Workspace {
             return;
         }
         self.clear_composer(id, cx);
-        let prompt = match goals::parse_command(&prompt.body) {
-            Some(command) => match self.goal_command(id, command, cx) {
-                Some(prompt) => prompt,
-                None => return,
-            },
-            None => {
-                if let Some(goal) = self.store.thread_mut(id).and_then(|thread| thread.goal.as_mut()) {
-                    goal.auto_turns = 0;
-                }
-                prompt
-            }
-        };
+        if let Some(command) = goals::parse_command(&prompt.body) {
+            self.goal_command(id, command, cx);
+            return;
+        }
         if self.store.thread(id).is_some_and(|thread| thread.status == Status::Running) {
             match self.follow_up_mode(alternate) {
                 FollowUp::Steer => self.steer(id, prompt, cx),
@@ -1137,10 +1140,6 @@ impl Workspace {
         // only to a session that has not seen them. Resent each turn they would
         // pile up in the context.
         let fresh = thread.session_id.is_none() || thread.handoff;
-        // The agent learns how goals work with a new session, and again when a
-        // goal is set that it has not been told of.
-        let goal_note = (fresh || thread.goal.as_ref().is_some_and(|goal| goal.is_active() && !goal.briefed))
-            .then(|| goals::note(thread.goal.as_ref()));
         let Prompt { body: prompt, mut attachments } = request;
         if thread.handoff {
             for message in thread.messages.iter().filter(|m| m.role == Role::User) {
@@ -1167,9 +1166,6 @@ impl Workspace {
         }
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;
-            if let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) {
-                goal.briefed = true;
-            }
         }
         self.save();
         cx.notify();
@@ -1221,10 +1217,6 @@ impl Workspace {
             } else {
                 prompt
             };
-            let prompt = match goal_note {
-                Some(note) => format!("{note}\n\n{prompt}"),
-                None => prompt,
-            };
             let prompt = match note {
                 Some(note) => format!("{note}\n\n{prompt}"),
                 None => prompt,
@@ -1252,7 +1244,7 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let prepared = prepare.await;
-            let _ = this.update(cx, |this, cx| this.launch(id, prepared, false, cx));
+            let _ = this.update(cx, |this, cx| this.launch(id, prepared, Run::Turn, cx));
         })
         .detach();
     }
@@ -1275,7 +1267,7 @@ impl Workspace {
         thread.status = Status::Running;
         thread.touch(now());
         self.transcript_thread = None;
-        self.launch(id, dir.map(|dir| (dir, Prompt::default())), true, cx);
+        self.launch(id, dir.map(|dir| (dir, Prompt::default())), Run::Compact, cx);
     }
 
     /// Start the agent process of a turn once its checkout has been checked.
@@ -1283,7 +1275,7 @@ impl Workspace {
         &mut self,
         id: u64,
         prepared: Result<(PathBuf, Prompt), String>,
-        compact: bool,
+        run: Run,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.store.thread_mut(id) else {
@@ -1305,6 +1297,7 @@ impl Workspace {
                 return;
             }
         };
+        let compact = run == Run::Compact;
         let agent = thread.agent;
         let policy = thread.policy.clone();
         let resume = thread.session_id.clone();
@@ -1326,11 +1319,13 @@ impl Workspace {
                 browser_socket,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact,
+                goal: match run { Run::Goal(command) => Some(command), _ => None },
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
                 browser_socket,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact,
+                goal: match run { Run::Goal(command) => Some(command), _ => None },
             }),
         };
         cx.notify();
@@ -1477,7 +1472,7 @@ impl Workspace {
                             this.switch_context(id, request, true, cx);
                         }
                         Some(ThreadMove::Project(request)) => this.create_thread_project(id, request, cx),
-                        None if done && !this.send_queued(id, cx) && !this.continue_goal(id, cx) && this.selected != Some(id) => {
+                        None if done && !this.send_queued(id, cx) && this.selected != Some(id) => {
                             // The result waits for the user in a thread out of view.
                             if let Some(thread) = this.store.thread_mut(id) {
                                 thread.unread = true;
@@ -1814,7 +1809,6 @@ impl Workspace {
                 if let Some(title) = title {
                     thread.title = title;
                 }
-                let (text, goal_reports) = goals::take_goal(&text);
                 let (text, switch) = checkout::take_switch_request(&text);
                 let (text, request) = if let Some(request) = switch {
                     (text, Some(ThreadMove::Switch(request)))
@@ -1839,7 +1833,6 @@ impl Workspace {
                     message.checkout_dir = root;
                     thread.messages.push(message);
                 }
-                Self::apply_goal_reports(thread, goal_reports);
                 // The whole message replaces what streamed of it.
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.stream = Stream::default();
@@ -1847,6 +1840,7 @@ impl Workspace {
                 }
                 self.remeasure_activity(id);
             }
+            AgentEvent::Goal(goal) => Self::apply_goal(thread, goal),
             AgentEvent::Image(image) => {
                 let mut message = Message::agent("").at(now());
                 message.attachments.push(image);
@@ -1930,6 +1924,7 @@ impl Workspace {
                 if let Some(e) = error {
                     thread.status = Status::NeedsInput;
                     thread.messages.push(Message::notice(format!("Error: {e}")));
+                    Self::pause_goal_after_stop(thread);
                 } else {
                     thread.status = Status::Idle;
                 }
@@ -1938,6 +1933,7 @@ impl Workspace {
                 log::debug!("thread {id}: turn stopped");
                 thread.touch(now());
                 thread.stop_turn();
+                Self::pause_goal_after_stop(thread);
             }
         }
     }

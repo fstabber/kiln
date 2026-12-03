@@ -49,6 +49,8 @@ pub enum AgentEvent {
     /// The provider cleared a live request, for example on interruption.
     ApprovalResolved(ApprovalId),
     Notice(String),
+    /// The provider's goal for the thread changed; `None` when it was cleared.
+    Goal(Option<kiln_core::goal::Goal>),
     /// The provider is retrying its connection; the existing turn still owns the work.
     Reconnecting,
     /// The provider began compacting the conversation's context.
@@ -205,6 +207,18 @@ impl Client {
             Client::Claude(client) => client.stop_background(id),
             Client::Codex(client) => client.stop_background(id),
             Client::OpenCode(client) => client.stop_background(id),
+        }
+    }
+
+    /// Pause, resume or clear the thread's goal in the running turn. Claude
+    /// holds its goal inside the turn and cannot take a change until it ends.
+    pub fn goal(&self, command: &kiln_core::goal::Command) -> io::Result<()> {
+        match self {
+            Client::Codex(client) => client.goal(command),
+            Client::OpenCode(client) => client.goal(command),
+            Client::Claude(_) => {
+                Err(io::Error::other("this agent cannot change its goal while it works; stop the turn first"))
+            }
         }
     }
 

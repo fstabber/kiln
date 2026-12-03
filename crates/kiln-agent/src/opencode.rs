@@ -4,15 +4,17 @@
 //! stdin and stdout, so approvals and questions can wait for the user inside a
 //! turn.
 
+mod goal;
 mod protocol;
 
 use protocol::{
     cancel, config_option, config_value, description, initialize, is_visualization, model_choices,
-    follow_up_request, permission, prompt_request, session_request, steering_request, tick, update_event,
+    follow_up_request, goal_request, permission, prompt_request, session_request, steering_request, tick, update_event,
     EFFORT, MODEL,
 };
 use crate::process::{self, Process};
 use crate::{visualization, AgentEvent, ApprovalRequest, BackgroundTask};
+use kiln_core::goal::{Command as GoalCommand, Goal};
 use kiln_core::policy::{Decision, PermissionMode};
 use kiln_core::{Attachment, ModelChoice, OPENCODE_DEFAULT_MODEL};
 use serde_json::{json, Value};
@@ -30,6 +32,8 @@ const INIT: u64 = 1;
 const SESSION: u64 = 2;
 /// Request id of the turn's prompt.
 const PROMPT: u64 = 3;
+/// Request id of a `/goal` command sent while the goal runs.
+const GOAL_CMD: u64 = 7;
 /// Request ids at or above this belong to steering, whose refusal must not end the turn.
 const STEER: u64 = 100;
 /// Request id of the no-op sent to wake a quiet connection.
@@ -38,6 +42,8 @@ const TICK: u64 = 6;
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 6000 });
 /// How often a connection that waits on background commands is looked at.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
+/// How often the server is asked how a goal is going.
+const GOAL_POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -52,6 +58,9 @@ pub struct Turn {
     pub policy: kiln_core::policy::Policy,
     /// Compact the resumed session's context instead of sending the prompt.
     pub compact: bool,
+    /// The prompt is this `/goal` command. OpenCode runs a goal's turns on its
+    /// server, so the turn follows the goal there until it is over.
+    pub goal: Option<GoalCommand>,
 }
 
 /// The live connection for answering requests and stopping this turn.
@@ -64,11 +73,15 @@ struct Connection {
     next_id: u64,
     /// The prompt is answered and only background commands keep the turn open.
     held: bool,
+    /// The turn follows a goal on OpenCode's server.
+    following: bool,
+    /// How following the goal ended, once it has.
+    goal_end: Option<Result<(), String>>,
 }
 
 impl Default for Connection {
     fn default() -> Self {
-        Self { input: None, session: None, next_id: STEER, held: false }
+        Self { input: None, session: None, next_id: STEER, held: false, following: false, goal_end: None }
     }
 }
 
@@ -95,6 +108,9 @@ impl Client {
             .session
             .clone()
             .ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+        if connection.following {
+            return Err(io::Error::other("a goal is running; the message waits for it"));
+        }
         if connection.held {
             // The prompt was answered, so there is no turn to steer: a message starts one.
             connection.held = false;
@@ -109,6 +125,79 @@ impl Client {
     /// OpenCode gives a client no way to stop one command; stopping the turn does.
     pub(crate) fn stop_background(&self, _id: &str) -> io::Result<()> {
         Err(io::Error::other("OpenCode cannot stop one command; stop the turn instead"))
+    }
+
+    /// Pause, resume or clear the goal while its turns run, as typing the
+    /// command would. The change shows up when the goal is read next.
+    pub(crate) fn goal(&self, command: &GoalCommand) -> io::Result<()> {
+        let text = match command {
+            GoalCommand::Pause => "pause",
+            GoalCommand::Resume => "resume",
+            GoalCommand::Clear => "clear",
+            GoalCommand::Set(_) | GoalCommand::Show => {
+                return Err(io::Error::other("only pause, resume and clear change a running goal"));
+            }
+        };
+        let connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let session = connection.session.clone().ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+        connection.send(goal_request(GOAL_CMD, &session, &format!("/goal {text}")))
+    }
+
+    /// Follow the goal's turns on the server until it is over.
+    fn follow_goal(&self, events: async_channel::Sender<AgentEvent>, dir: PathBuf, session: String, seen: HashSet<String>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).following = true;
+        let wire = self.clone();
+        thread::spawn(move || {
+            let mut seen = seen;
+            let mut last: Option<Goal> = None;
+            let (mut failures, mut settling) = (0, 0);
+            let end = loop {
+                if wire.0.lock().unwrap_or_else(|e| e.into_inner()).input.is_none() {
+                    return;
+                }
+                match (goal::read_goal(&dir, &session), goal::messages(&dir, &session)) {
+                    (Ok(goal), Ok(messages)) => {
+                        failures = 0;
+                        let found = goal::new_events(&messages, &mut seen);
+                        for event in found.events {
+                            if events.send_blocking(event).is_err() {
+                                return;
+                            }
+                        }
+                        if goal != last {
+                            let event = AgentEvent::Goal(goal.clone());
+                            if (goal.is_some() || last.is_some()) && events.send_blocking(event).is_err() {
+                                return;
+                            }
+                            last.clone_from(&goal);
+                        }
+                        if goal.as_ref().is_some_and(Goal::is_active) {
+                            settling = 0;
+                        } else {
+                            settling += 1;
+                            if found.idle || settling >= goal::MAX_SETTLING {
+                                break Ok(());
+                            }
+                        }
+                    }
+                    (goal, messages) => {
+                        failures += 1;
+                        if failures >= goal::MAX_FAILURES {
+                            break Err(goal.err().or(messages.err()).unwrap_or_default());
+                        }
+                    }
+                }
+                thread::sleep(GOAL_POLL);
+            };
+            let mut connection = wire.0.lock().unwrap_or_else(|e| e.into_inner());
+            connection.goal_end = Some(end);
+            // Wake the driver, which is waiting for OpenCode to say something.
+            let _ = connection.send(tick(TICK));
+        });
+    }
+
+    fn take_goal_end(&self) -> Option<Result<(), String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).goal_end.take()
     }
 
     fn held(&self) -> bool {
@@ -330,6 +419,8 @@ struct Driven {
     counted: HashSet<String>,
     /// When OpenCode last spoke on its own, to report a finished command.
     waking: Option<Instant>,
+    /// The messages the session held before a goal began, which the goal does not report.
+    seen: HashSet<String>,
 }
 
 fn drive(
@@ -347,6 +438,9 @@ fn drive(
             log::debug!("opencode printed a line that is not JSON: {line}");
             continue;
         };
+        if let Some(end) = wire.take_goal_end() {
+            return end.map_err(io::Error::other);
+        }
         // OpenCode wakes the model itself when a background command finishes, and
         // does not say when it is done answering: a pause ends the answer, and
         // the command it was about is one fewer to wait for.
@@ -499,6 +593,7 @@ fn drive(
                     ))?;
                     wire.send(session_request(&turn, false))?;
                 }
+                GOAL_CMD => emit(AgentEvent::Notice(format!("Could not change the goal: {why}")))?,
                 SESSION | PROMPT => return Err(io::Error::other(why)),
                 id if id >= STEER => emit(AgentEvent::Notice(format!("Could not steer: {why}")))?,
                 // A refused config option leaves the session's own choice.
@@ -534,6 +629,10 @@ fn drive(
                 if state.options.is_empty() || config_value(&state.options, "effort").is_some() {
                     wire.send(config_option(EFFORT, &state.session, "effort", effort(&turn.effort)))?;
                 }
+                // A goal reports only its own turns, not what the session held before.
+                if resumed && matches!(turn.goal, Some(GoalCommand::Set(_) | GoalCommand::Resume)) {
+                    state.seen = goal::messages(&turn.dir, &state.session).map(|all| goal::ids(&all)).unwrap_or_default();
+                }
                 // The prompt goes out before the session is announced, so a
                 // steer or stop the app sends on hearing it cannot overtake it.
                 wire.send(prompt_request(&state.session, &turn))?;
@@ -561,6 +660,22 @@ fn drive(
                     Some(reason) => Err(io::Error::other(format!("OpenCode stopped: {reason}"))),
                     None => Ok(()),
                 };
+                // A goal's turns run on the server after the prompt is answered.
+                if let (Some(command), true) = (&turn.goal, result.is_ok() && stopped != Some("cancelled")) {
+                    match command {
+                        GoalCommand::Set(_) | GoalCommand::Resume => {
+                            wire.follow_goal(events.clone(), turn.dir.clone(), state.session.clone(), std::mem::take(&mut state.seen));
+                            continue;
+                        }
+                        GoalCommand::Clear => emit(AgentEvent::Goal(None))?,
+                        GoalCommand::Pause | GoalCommand::Show => {
+                            if let Ok(Some(goal)) = goal::read_goal(&turn.dir, &state.session) {
+                                emit(AgentEvent::Goal(Some(goal)))?;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 // Commands left running wake the model when they finish, over this
                 // same connection, so the turn stays open for them.
                 if result.is_ok() && stopped != Some("cancelled") && !state.jobs.is_empty() && !turn.compact {
@@ -640,6 +755,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
             compact: false,
+            goal: None,
         }
     }
 
@@ -986,6 +1102,7 @@ mod tests {
                 permission_mode: PermissionMode::Manual,
                 policy: Policy::default(),
                 compact: false,
+                goal: None,
             };
             let (_process, client, events) = run(turn).unwrap();
             let mut session = None;
@@ -1011,6 +1128,86 @@ mod tests {
             resume = Some(session);
             assert!(text.as_deref().is_some_and(|text| text.to_lowercase().contains(expected)));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in OpenCode CLI and makes live model requests"]
+    fn live_opencode_follows_a_goal_to_the_end() {
+        let dir = std::env::temp_dir().join(format!("kiln-opencode-goal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let objective = "reply with the single word pineapple, then you are done";
+        let turn = Turn {
+            browser_socket: None,
+            dir: dir.clone(),
+            prompt: format!("/goal {objective}"),
+            attachments: vec![],
+            resume: None,
+            model: std::env::var("KILN_OPENCODE_MODEL").ok(),
+            effort: "low".into(),
+            permission_mode: PermissionMode::Manual,
+            policy: Policy::default(),
+            compact: false,
+            goal: Some(GoalCommand::Set(objective.into())),
+        };
+        let (_process, _client, events) = run(turn).unwrap();
+        let mut goals = vec![];
+        let mut replies = vec![];
+        let mut done = None;
+        while let Ok(event) = events.recv_blocking() {
+            match event {
+                AgentEvent::Goal(goal) => goals.push(goal.map(|goal| goal.state)),
+                AgentEvent::Text(text) => replies.push(text),
+                AgentEvent::Done { error } => done = Some(error),
+                _ => {}
+            }
+        }
+        assert_eq!(done, Some(None));
+        assert!(replies.iter().any(|text| text.to_lowercase().contains("pineapple")), "{replies:?}");
+        assert_eq!(goals.last(), Some(&Some(kiln_core::goal::GoalState::Achieved)), "{goals:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in OpenCode CLI and makes live model requests"]
+    fn live_opencode_pauses_a_running_goal() {
+        let dir = std::env::temp_dir().join(format!("kiln-opencode-pause-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let objective = "create files f1.txt through f8.txt in the current directory, each containing its own number, creating exactly one file per tool call, then say FINISHED";
+        let turn = Turn {
+            browser_socket: None,
+            dir: dir.clone(),
+            prompt: format!("/goal {objective}"),
+            attachments: vec![],
+            resume: None,
+            model: std::env::var("KILN_OPENCODE_MODEL").ok(),
+            effort: "low".into(),
+            permission_mode: PermissionMode::FullAccess,
+            policy: Policy::default(),
+            compact: false,
+            goal: Some(GoalCommand::Set(objective.into())),
+        };
+        let (_process, client, events) = run(turn).unwrap();
+        let mut paused = false;
+        let mut states = vec![];
+        let mut done = None;
+        while let Ok(event) = events.recv_blocking() {
+            match event {
+                AgentEvent::ApprovalRequested(request) => client.respond(&request, true).unwrap(),
+                AgentEvent::Goal(goal) => {
+                    states.push(goal.map(|goal| goal.state));
+                    if !paused {
+                        paused = true;
+                        std::thread::sleep(Duration::from_secs(4));
+                        client.goal(&GoalCommand::Pause).unwrap();
+                    }
+                }
+                AgentEvent::Done { error } => done = Some(error),
+                _ => {}
+            }
+        }
+        assert_eq!(done, Some(None));
+        assert_eq!(states.last(), Some(&Some(kiln_core::goal::GoalState::Paused)), "{states:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,12 +3,14 @@
 mod protocol;
 
 use protocol::{
-    answers_response, approval, notification, questions, response, thread_request, turn_input, turn_result, ASK_METHOD,
+    answers_response, approval, goal, goal_event, goal_request, notification, questions, response, thread_request,
+    turn_input, turn_result, ASK_METHOD,
 };
 use crate::{
     process::{self, Process},
     visualization, AgentEvent, ApprovalRequest, BackgroundTask,
 };
+use kiln_core::goal::Command as GoalCommand;
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::Attachment;
 use serde_json::{json, Value};
@@ -29,6 +31,8 @@ const STOP_ID: u64 = 7;
 /// How often a turn that waits on background commands asks if they are done,
 /// in case Codex never says so.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+/// Request id of a goal change made while the turn runs; a refusal must not end it.
+const GOAL_ID: u64 = 8;
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -42,6 +46,9 @@ pub struct Turn {
     pub policy: Policy,
     /// Compact the resumed thread's context instead of sending the prompt.
     pub compact: bool,
+    /// Change the thread's goal instead of sending the prompt. Codex starts and
+    /// continues the turns of an active goal itself.
+    pub goal: Option<GoalCommand>,
 }
 
 /// The live connection for replying to approvals and stopping this turn.
@@ -56,6 +63,9 @@ struct Connection {
     /// keep the server running.
     idle: Option<String>,
     effort: String,
+    thread: Option<String>,
+    /// The thread's goal is active, so Codex goes on with another turn.
+    goal_active: bool,
 }
 
 impl Client {
@@ -108,9 +118,24 @@ impl Client {
         }}))
     }
 
+    /// Pause, resume or clear the thread's goal while the turn runs.
+    pub(crate) fn goal(&self, command: &GoalCommand) -> io::Result<()> {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let thread = connection.thread.clone().ok_or_else(|| io::Error::other("Codex thread has not started"))?;
+        let request = goal_request(GOAL_ID, &thread, command)
+            .ok_or_else(|| io::Error::other("Codex has nothing to do for that goal command"))?;
+        connection.send(request)
+    }
+
     pub fn stop(&self, process: &Process) {
         process.stop_with(|| {
             let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            // Stopping pauses the goal first, or Codex would start the next turn.
+            if let (true, Some(thread)) = (connection.goal_active, connection.thread.clone()) {
+                if let Some(pause) = goal_request(GOAL_ID, &thread, &GoalCommand::Pause) {
+                    let _ = connection.send(pause);
+                }
+            }
             let (thread, turn) = connection
                 .turn
                 .as_ref()
@@ -333,6 +358,11 @@ fn drive(
             if !current_thread {
                 continue;
             }
+            if let Some(event) = goal_event(method, params) {
+                note_goal(wire, &event);
+                emit(event)?;
+                continue;
+            }
             match method {
                 "item/started"
                     if matches!(
@@ -384,8 +414,12 @@ fn drive(
                     if result.is_err() || turn.compact {
                         return result;
                     }
-                    wire.set_idle(Some(thread_id.clone()));
-                    wire.send(terminals_request(&thread_id))?;
+                    // An active goal goes on in a turn Codex starts itself, so there is
+                    // nothing to wait out yet.
+                    if !wire.0.lock().unwrap_or_else(|e| e.into_inner()).goal_active {
+                        wire.set_idle(Some(thread_id.clone()));
+                        wire.send(terminals_request(&thread_id))?;
+                    }
                     continue;
                 }
                 _ => {}
@@ -426,6 +460,11 @@ fn drive(
                 emit(AgentEvent::Notice(format!("Could not stop the background command: {why}")))?;
             }
             wire.send(terminals_request(&thread_id))?;
+            continue;
+        }
+        if let (Some(GOAL_ID), Some(error)) = (message["id"].as_u64(), message.get("error")) {
+            let why = error["message"].as_str().unwrap_or("Codex did not accept it");
+            emit(AgentEvent::Notice(format!("Could not change the goal: {why}")))?;
             continue;
         }
         if let Some(error) = message.get("error") {
@@ -469,11 +508,16 @@ fn drive(
                     ));
                 }
                 thread_id = id.to_string();
+                wire.0.lock().unwrap_or_else(|e| e.into_inner()).thread = Some(thread_id.clone());
                 emit(AgentEvent::Session(thread_id.clone()))?;
                 if let Some(model) = result["model"].as_str() {
                     emit(AgentEvent::Model(model.to_string()))?;
                 }
-                if turn.compact {
+                if let Some(command) = &turn.goal {
+                    let request = goal_request(3, id, command)
+                        .ok_or_else(|| io::Error::other("Codex has nothing to do for that goal command"))?;
+                    wire.send(request)?;
+                } else if turn.compact {
                     wire.send(json!({ "id": 3, "method": "thread/compact/start", "params": { "threadId": id } }))?;
                 } else {
                     wire.send(json!({ "id": 3, "method": "turn/start", "params": {
@@ -481,6 +525,28 @@ fn drive(
                         "input": turn_input(&turn.prompt, &turn.attachments),
                         "effort": turn.effort,
                     }}))?;
+                }
+            }
+            Some(3) if turn.goal.is_some() => {
+                // Setting or resuming a goal starts a turn on its own; the other
+                // changes are done once Codex has answered.
+                if let Some(goal) = goal(&message["result"]["goal"]) {
+                    let event = AgentEvent::Goal(Some(goal));
+                    note_goal(wire, &event);
+                    emit(event)?;
+                }
+                if matches!(turn.goal, Some(GoalCommand::Clear)) {
+                    emit(AgentEvent::Goal(None))?;
+                }
+                if !wire.0.lock().unwrap_or_else(|e| e.into_inner()).goal_active {
+                    return Ok(());
+                }
+            }
+            Some(GOAL_ID) => {
+                if let Some(goal) = goal(&message["result"]["goal"]) {
+                    let event = AgentEvent::Goal(Some(goal));
+                    note_goal(wire, &event);
+                    emit(event)?;
                 }
             }
             Some(3) if !turn.compact => {
@@ -494,6 +560,14 @@ fn drive(
         }
     }
     Err(io::Error::other("Codex exited without a turn result"))
+}
+
+/// Remember whether the goal is active, which decides if Codex goes on by itself.
+fn note_goal(wire: &Client, event: &AgentEvent) {
+    if let AgentEvent::Goal(goal) = event {
+        wire.0.lock().unwrap_or_else(|e| e.into_inner()).goal_active =
+            goal.as_ref().is_some_and(kiln_core::goal::Goal::is_active);
+    }
 }
 
 #[cfg(test)]
@@ -512,6 +586,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
             compact: false,
+            goal: None,
         }
     }
 
@@ -801,6 +876,69 @@ mod tests {
         ]);
     }
 
+    /// Run a goal command against a script that plays Codex after the handshake.
+    fn goal_run(command: GoalCommand, method: &str, answer: &str, script: &str) -> Vec<AgentEvent> {
+        let mut turn = turn();
+        turn.resume = Some("session".into());
+        turn.goal = Some(command);
+        let handshake = FIXTURE_HANDSHAKE
+            .replace("*'\"method\":\"turn/start\"'*", &format!("*'\"method\":\"{method}\"'*"))
+            .replace(r#"echo '{"id":3,"result":{"turn":{"id":"turn"}}}'"#, &format!("echo '{answer}'"));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("{handshake}\n{script}")]);
+        let (_, _, events) = run_command(cmd, turn).unwrap();
+        std::iter::from_fn(|| events.recv_blocking().ok()).skip(2).collect()
+    }
+
+    fn goal_of(text: &str, state: kiln_core::goal::GoalState) -> AgentEvent {
+        AgentEvent::Goal(Some(kiln_core::goal::Goal { state, ..kiln_core::goal::Goal::new(text.into()) }))
+    }
+
+    #[test]
+    fn an_active_goal_keeps_the_server_running_until_it_is_met() {
+        use kiln_core::goal::GoalState::{Achieved, Active};
+        let events = goal_run(
+            GoalCommand::Set("ship it".into()),
+            "thread/goal/set",
+            r#"{"id":3,"result":{"goal":{"objective":"ship it","status":"active"}}}"#,
+            r#"
+            echo '{"method":"turn/started","params":{"threadId":"session","turn":{"id":"one"}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            echo '{"method":"turn/started","params":{"threadId":"session","turn":{"id":"two"}}}'
+            echo '{"method":"item/completed","params":{"threadId":"session","item":{"type":"agentMessage","text":"more"}}}'
+            echo '{"method":"thread/goal/updated","params":{"threadId":"session","goal":{"objective":"ship it","status":"complete"}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line
+            case "$line" in *'thread/backgroundTerminals/list'*) ;; *) exit 1 ;; esac
+            echo '{"id":6,"result":{"data":[]}}'
+            "#,
+        );
+        assert_eq!(events, [
+            goal_of("ship it", Active),
+            AgentEvent::Text("more".into()),
+            goal_of("ship it", Achieved),
+            AgentEvent::Done { error: None },
+        ]);
+    }
+
+    #[test]
+    fn pausing_a_goal_between_turns_is_done_once_codex_answers() {
+        use kiln_core::goal::GoalState::Paused;
+        let events = goal_run(
+            GoalCommand::Pause,
+            "thread/goal/set",
+            r#"{"id":3,"result":{"goal":{"objective":"ship it","status":"paused"}}}"#,
+            "",
+        );
+        assert_eq!(events, [goal_of("ship it", Paused), AgentEvent::Done { error: None }]);
+    }
+
+    #[test]
+    fn clearing_a_goal_reports_none() {
+        let events = goal_run(GoalCommand::Clear, "thread/goal/clear", r#"{"id":3,"result":{}}"#, "");
+        assert_eq!(events, [AgentEvent::Goal(None), AgentEvent::Done { error: None }]);
+    }
+
     #[test]
     fn steering_adds_guidance_to_the_running_turn_and_survives_a_refusal() {
         let (_, client, events) = fixture(
@@ -908,5 +1046,34 @@ mod tests {
                 assert!(scratch.0.join("kiln-approved.txt").is_file());
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in Codex CLI and makes live model requests"]
+    fn live_codex_runs_a_goal_until_it_is_met() {
+        let dir = std::env::temp_dir().join(format!("kiln-codex-goal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let objective = "reply with the single word pineapple, then you are done";
+        let mut turn = turn();
+        turn.dir = dir.canonicalize().unwrap();
+        turn.model = std::env::var("KILN_CODEX_MODEL").ok();
+        turn.permission_mode = PermissionMode::FullAccess;
+        turn.goal = Some(GoalCommand::Set(objective.into()));
+        let (_process, _client, events) = run(turn).unwrap();
+        let mut goals = vec![];
+        let mut replies = vec![];
+        let mut done = None;
+        while let Ok(event) = events.recv_blocking() {
+            match event {
+                AgentEvent::Goal(goal) => goals.push(goal.map(|goal| goal.state)),
+                AgentEvent::Text(text) => replies.push(text),
+                AgentEvent::Done { error } => done = Some(error),
+                _ => {}
+            }
+        }
+        assert_eq!(done, Some(None));
+        assert!(replies.iter().any(|text| text.to_lowercase().contains("pineapple")), "{replies:?}");
+        assert_eq!(goals.last(), Some(&Some(kiln_core::goal::GoalState::Achieved)), "{goals:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

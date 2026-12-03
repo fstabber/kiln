@@ -50,6 +50,16 @@ pub(super) fn parse_line(line: &str) -> Vec<AgentEvent> {
                 }
             }
         }
+        // `/goal` answers as a local command; what it did is the goal, not a reply.
+        Some("assistant") if v["local_command_run"]["command"] == "goal" => {
+            match v["local_command_run"]["args"].as_str().map(str::trim) {
+                Some("clear") => out.push(AgentEvent::Goal(None)),
+                Some(text) if !text.is_empty() => {
+                    out.push(AgentEvent::Goal(Some(kiln_core::goal::Goal::new(text.to_string()))));
+                }
+                _ => {}
+            }
+        }
         Some("assistant") => {
             for block in v["message"]["content"].as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -85,6 +95,12 @@ pub(super) fn parse_line(line: &str) -> Vec<AgentEvent> {
         _ => {}
     }
     out
+}
+
+/// Why the goal's check found it unmet, from the hook feedback Claude gets back.
+pub(super) fn hook_feedback(text: &str) -> Option<String> {
+    let (_goal, reason) = text.strip_prefix("Stop hook feedback:\n[")?.split_once("]: ")?;
+    Some(reason.trim().to_owned()).filter(|reason| !reason.is_empty())
 }
 
 /// Longest argument value shown, in characters. Commands are never cut.
@@ -406,6 +422,30 @@ mod tests {
         let off = json!({ "response": { "totalTokens": 5, "maxTokens": 200_000, "autoCompactThreshold": 167_000, "isAutoCompactEnabled": false }});
         assert_eq!(context_usage(&off).unwrap().compact_at, None);
         assert_eq!(context_usage(&json!({ "subtype": "error", "error": "unsupported" })), None);
+    }
+
+    #[test]
+    fn reads_goal_commands_as_goal_changes() {
+        let line = |args: &str| json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": "Goal set: x" }] },
+            "local_command_run": { "command": "goal", "args": args },
+        }).to_string();
+        assert_eq!(
+            parse_line(&line("ship the release")),
+            vec![AgentEvent::Goal(Some(kiln_core::goal::Goal::new("ship the release".into())))]
+        );
+        assert_eq!(parse_line(&line("clear")), vec![AgentEvent::Goal(None)]);
+        assert!(parse_line(&line("")).is_empty());
+    }
+
+    #[test]
+    fn reads_the_reason_from_hook_feedback() {
+        assert_eq!(
+            hook_feedback("Stop hook feedback:\n[list fruits]: Only one fruit so far.").as_deref(),
+            Some("Only one fruit so far.")
+        );
+        assert_eq!(hook_feedback("hello"), None);
     }
 
     #[test]

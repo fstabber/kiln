@@ -215,6 +215,8 @@ fn drive(
     // and whether it has finished its reply and only waits for them.
     let mut tasks: Vec<BackgroundTask> = Vec::new();
     let mut held = false;
+    // The goal Claude holds in this session. Claude ends the turn once it is met.
+    let mut goal: Option<kiln_core::goal::Goal> = None;
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
         let line = line?;
@@ -288,6 +290,9 @@ fn drive(
                     emit(AgentEvent::Background { tasks: tasks.clone(), idle: true })?;
                     continue;
                 }
+                if let (Some(held), false) = (goal.take().filter(kiln_core::goal::Goal::is_active), message["is_error"] == true) {
+                    emit(AgentEvent::Goal(Some(kiln_core::goal::Goal { state: kiln_core::goal::GoalState::Achieved, ..held })))?;
+                }
                 if let Some(usage) = context_after_turn(wire, lines) {
                     emit(AgentEvent::Context(usage))?;
                 }
@@ -312,6 +317,14 @@ fn drive(
                                     visualizations.insert(id.to_owned(), visual);
                                 }
                             }
+                            (Some("user"), Some("text")) => {
+                                let reason = block["text"].as_str().and_then(protocol::hook_feedback);
+                                if let (Some(held), Some(reason)) = (goal.as_mut().filter(|held| held.is_active()), reason) {
+                                    held.checks += 1;
+                                    held.last_check = Some(reason);
+                                    emit(AgentEvent::Goal(Some(held.clone())))?;
+                                }
+                            }
                             (Some("user"), Some("tool_result")) => {
                                 if let Some(visual) = block["tool_use_id"].as_str().and_then(|id| visualizations.remove(id)) {
                                     let accepted = match &block["content"] {
@@ -329,6 +342,9 @@ fn drive(
                     }
                 }
                 for event in parse_line(&line) {
+                    if let AgentEvent::Goal(set) = &event {
+                        goal.clone_from(set);
+                    }
                     emit(event)?;
                 }
             }
@@ -758,5 +774,45 @@ mod live {
         let text = events.iter().find_map(|e| match e { AgentEvent::Text(t) => Some(t), _ => None });
         assert_eq!(Some(&streamed), text, "the deltas spell out the whole message");
         assert_eq!(events.last(), Some(&AgentEvent::Done { error: None }));
+    }
+
+    #[test]
+    #[ignore = "requires a signed-in Claude CLI and makes live model requests"]
+    fn live_claude_runs_a_goal_until_it_is_met() {
+        let dir = std::env::temp_dir().join(format!("kiln-claude-goal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let turn = Turn {
+            browser_socket: None,
+            dir: dir.canonicalize().unwrap(),
+            prompt: "/goal list three fruits, one per reply turn, then say DONE".into(),
+            attachments: vec![],
+            resume: None,
+            model: Some("haiku".into()),
+            effort: None,
+            permission_mode: PermissionMode::FullAccess,
+            policy: Policy::default(),
+            compact: false,
+        };
+        let (_process, _client, events) = run(turn).unwrap();
+        let mut goals = vec![];
+        let mut replies = vec![];
+        let mut done = None;
+        while let Ok(event) = events.recv_blocking() {
+            match event {
+                AgentEvent::Goal(goal) => goals.push(goal),
+                AgentEvent::Text(text) => replies.push(text),
+                AgentEvent::Done { error } => done = Some(error),
+                _ => {}
+            }
+        }
+        assert_eq!(done, Some(None));
+        assert!(replies.iter().any(|text| text.contains("DONE")), "{replies:?}");
+        assert!(!replies.iter().any(|text| text.starts_with("Goal set")), "the command's own reply is hidden");
+        use kiln_core::goal::GoalState::{Achieved, Active};
+        assert_eq!(goals.first().and_then(|goal| goal.as_ref()).map(|goal| goal.state), Some(Active));
+        let last = goals.last().cloned().flatten().expect("the goal ends set");
+        assert_eq!(last.state, Achieved);
+        assert!(last.checks >= 1 && last.last_check.is_some(), "{last:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

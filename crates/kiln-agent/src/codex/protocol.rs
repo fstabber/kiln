@@ -118,6 +118,43 @@ pub(super) fn turn_result(turn: &Value) -> io::Result<()> {
     }
 }
 
+/// The request that makes Codex apply a goal command to the thread. Showing
+/// the goal needs none: Kiln already holds it.
+pub(super) fn goal_request(id: u64, thread: &str, command: &kiln_core::goal::Command) -> Option<Value> {
+    use kiln_core::goal::Command;
+    let set = |params: Value| json!({ "id": id, "method": "thread/goal/set", "params": params });
+    Some(match command {
+        Command::Set(text) => set(json!({
+            "threadId": thread, "objective": text, "status": "active", "origin": "user",
+        })),
+        Command::Pause => set(json!({ "threadId": thread, "status": "paused", "origin": "user" })),
+        Command::Resume => set(json!({ "threadId": thread, "status": "active", "origin": "user" })),
+        Command::Clear => json!({ "id": id, "method": "thread/goal/clear", "params": { "threadId": thread } }),
+        Command::Show => return None,
+    })
+}
+
+/// The thread's goal as Codex reports it. A goal that is blocked or out of
+/// budget is paused as far as the user can tell: it waits for them.
+pub(super) fn goal_event(method: &str, params: &Value) -> Option<AgentEvent> {
+    match method {
+        "thread/goal/cleared" => Some(AgentEvent::Goal(None)),
+        "thread/goal/updated" => Some(AgentEvent::Goal(Some(goal(&params["goal"])?))),
+        _ => None,
+    }
+}
+
+/// A goal in Codex's own terms.
+pub(super) fn goal(value: &Value) -> Option<kiln_core::goal::Goal> {
+    use kiln_core::goal::{Goal, GoalState};
+    let state = match value["status"].as_str()? {
+        "active" => GoalState::Active,
+        "complete" => GoalState::Achieved,
+        _ => GoalState::Paused,
+    };
+    Some(Goal { state, ..Goal::new(value["objective"].as_str()?.to_string()) })
+}
+
 pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
     let item = &params["item"];
     let kind = item["type"].as_str();

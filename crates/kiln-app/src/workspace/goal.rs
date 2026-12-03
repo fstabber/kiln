@@ -1,118 +1,164 @@
-//! The thread's standing goal: the `/goal` command, turns Kiln starts while it
-//! is active, and the strip that shows it above the composer.
-use super::{centered, Workspace, MENU_ROW_HEIGHT};
+//! The thread's standing goal. It lives in the provider: `/goal` goes to the
+//! agent's own goal feature, and the goal shown above the composer is the state
+//! the provider reports.
+use super::{centered, Run, Workspace, MENU_ROW_HEIGHT};
 use crate::tooltip::tip;
-use crate::{assets, workspace::sidebar::now};
+use crate::{assets, media, workspace::sidebar::now};
 use gpui::{anchored, deferred, div, prelude::*, px, Anchor, Context, Focusable, FontWeight, IntoElement, Window};
-use kiln_core::goal::{self, Command, Goal, GoalState, Report, MAX_AUTO_TURNS};
-use kiln_core::{Message, Prompt, Status, Thread};
+use kiln_core::goal::{self, Command, Goal, GoalState};
+use kiln_core::{Agent, Message, Prompt, Status, Thread, NEW_THREAD_TITLE};
 
 impl Workspace {
-    /// Run a `/goal` command typed in the composer. A new goal returns the
-    /// prompt that starts work on it; the other commands finish here.
-    pub(super) fn goal_command(&mut self, id: u64, command: Command, cx: &mut Context<Self>) -> Option<Prompt> {
-        let thread = self.store.thread_mut(id)?;
-        let prompt = match command {
-            Command::Show => {
-                let note = thread.goal.as_ref().map_or_else(
-                    || "No goal is set. Use /goal followed by what you want done.".to_string(),
-                    Goal::summary,
-                );
-                thread.messages.push(Message::notice(note).at(now()));
-                None
-            }
-            Command::Set(text) => {
-                let body = format!("Work toward this goal: {text}");
-                thread.goal = Some(Goal::new(text));
-                Some(Prompt { body, attachments: vec![] })
-            }
-            Command::Pause => {
-                if let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) {
-                    goal.state = GoalState::Paused;
-                    thread.messages.push(Message::notice("Goal paused").at(now()));
-                }
-                None
-            }
-            Command::Resume => {
-                self.resume_goal(id, cx);
-                None
-            }
-            Command::Clear => {
-                if thread.goal.take().is_some() {
-                    thread.messages.push(Message::notice("Goal cleared").at(now()));
-                }
-                None
-            }
-        };
-        self.save();
-        cx.notify();
-        prompt
-    }
-
-    /// Make a paused goal active again and carry on toward it.
-    pub(super) fn resume_goal(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(thread) = self.store.thread_mut(id) else { return };
-        let Some(goal) = thread.goal.as_mut().filter(|goal| goal.state == GoalState::Paused) else { return };
-        goal.state = GoalState::Active;
-        goal.auto_turns = 0;
-        goal.briefed = false;
-        let body = goal::continue_prompt(goal);
-        thread.messages.push(Message::notice("Goal resumed").at(now()));
-        if thread.status != Status::Running {
-            self.send(id, Prompt { body, attachments: vec![] }, cx);
-        }
-        self.save();
-        cx.notify();
-    }
-
-    /// After a turn ended well, start the next one toward an active goal.
-    /// A goal that has taken many turns without the user is paused instead.
-    pub(super) fn continue_goal(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
-        let Some(thread) = self.store.thread_mut(id) else { return false };
-        if thread.status != Status::Idle {
-            return false;
-        }
-        let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) else { return false };
-        if goal.auto_turns >= MAX_AUTO_TURNS {
-            goal.state = GoalState::Paused;
-            thread.messages.push(Message::notice(format!(
-                "Goal paused after {MAX_AUTO_TURNS} turns on its own. Resume it to carry on."
-            )).at(now()));
-            return false;
-        }
-        goal.auto_turns += 1;
-        let body = goal::continue_prompt(goal);
-        self.send(id, Prompt { body, attachments: vec![] }, cx);
-        true
-    }
-
-    /// The goal as the agent reported it in a reply.
-    pub(super) fn apply_goal_reports(thread: &mut Thread, reports: Vec<Report>) {
-        for report in reports {
-            let note = match report {
-                // The agent never replaces a goal that is still in force.
-                Report::Set(text) if !thread.goal.as_ref().is_some_and(Goal::is_open) => {
-                    let note = format!("Goal set: {text}");
-                    thread.goal = Some(Goal { briefed: true, ..Goal::new(text) });
-                    note
-                }
-                Report::Done => match thread.goal.as_mut().filter(|goal| goal.is_open()) {
-                    Some(goal) => {
-                        goal.state = GoalState::Achieved;
-                        format!("Goal achieved: {}", goal.text)
-                    }
-                    None => continue,
-                },
-                Report::Pause => match thread.goal.as_mut().filter(|goal| goal.is_active()) {
-                    Some(goal) => {
-                        goal.state = GoalState::Paused;
-                        "Goal paused: the agent needs your input. Reply, then /goal resume.".to_string()
-                    }
-                    None => continue,
-                },
-                Report::Set(_) => continue,
-            };
+    /// Run a `/goal` command typed in the composer or pressed on the goal.
+    pub(super) fn goal_command(&mut self, id: u64, command: Command, cx: &mut Context<Self>) {
+        let notice = self.try_goal_command(id, command, cx).err();
+        if let (Some(note), Some(thread)) = (notice, self.store.thread_mut(id)) {
             thread.messages.push(Message::notice(note).at(now()));
+        }
+        self.transcript_thread = None;
+        self.save();
+        cx.notify();
+    }
+
+    /// Hand a command to the provider; the reason it could not is the error.
+    fn try_goal_command(&mut self, id: u64, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
+        let running = self.turns.contains_key(&id);
+        let thread = self.store.thread(id).ok_or("")?;
+        let agent = thread.agent;
+        let goal = thread.goal.clone();
+        if command == Command::Show {
+            return Err(goal.as_ref().map_or_else(
+                || "No goal is set. Use /goal followed by what you want done.".to_string(),
+                Goal::summary,
+            ));
+        }
+        if thread.handoff {
+            return Err("Send a message first so the new agent has the conversation, then set the goal.".into());
+        }
+        // Claude holds a goal until it is met or cleared. It cannot pause one, so
+        // a paused goal is resumed by setting it again.
+        let command = match (agent, command) {
+            (Agent::Claude, Command::Pause) => {
+                return Err("Claude cannot pause a goal. Use /goal clear to end it.".into());
+            }
+            (Agent::Claude, Command::Resume) => match goal.as_ref().filter(|goal| goal.state == GoalState::Paused) {
+                Some(goal) => Command::Set(goal.text.clone()),
+                None => return Err("There is no paused goal to resume.".into()),
+            },
+            (_, Command::Resume) if !goal.as_ref().is_some_and(|goal| goal.state == GoalState::Paused) => {
+                return Err("There is no paused goal to resume.".into());
+            }
+            (_, Command::Pause) if !goal.as_ref().is_some_and(Goal::is_active) => {
+                return Err("The goal is not active.".into());
+            }
+            (_, Command::Clear) if goal.is_none() => return Err("No goal is set.".into()),
+            (_, command) => command,
+        };
+        if running {
+            // A goal command cannot join a turn as guidance, except for Codex
+            // changing the goal it is working on.
+            let client = self.turns.get(&id).map(|turn| turn.client.clone());
+            return match (&command, client) {
+                (Command::Pause | Command::Resume | Command::Clear, Some(client)) => {
+                    client.goal(&command).map_err(|e| format!("Could not change the goal: {e}"))
+                }
+                _ => Err("Wait for the turn to finish, or stop it, before setting a goal.".into()),
+            };
+        }
+        let known = thread.session_id.is_some();
+        match command {
+            Command::Set(text) => self.start_goal(id, Command::Set(text), cx),
+            // Nothing in the provider to change before its first turn.
+            Command::Pause | Command::Resume | Command::Clear if !known => {
+                let thread = self.store.thread_mut(id).ok_or("")?;
+                match command {
+                    Command::Clear => thread.goal = None,
+                    Command::Pause => thread.goal.iter_mut().for_each(|goal| goal.state = GoalState::Paused),
+                    _ => thread.goal.iter_mut().for_each(|goal| goal.state = GoalState::Active),
+                }
+                Ok(())
+            }
+            command => self.start_goal(id, command, cx),
+        }
+    }
+
+    /// Run a goal command in a turn of its own. The provider gets it as it is
+    /// typed, with none of Kiln's notes ahead of it, or it is no command.
+    fn start_goal(&mut self, id: u64, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
+        let project_dir = self.store.project_dir_of(id);
+        let scratch_dir = self.scratch_dir(id);
+        let checkout = self.checkout_dir(id);
+        let thread = self.store.thread_mut(id).ok_or("")?;
+        let dir = match project_dir {
+            Some(project) => Ok(thread.checkout.dir(&project).to_path_buf()),
+            None => media::scratch_root(&scratch_dir).ok_or_else(|| format!(
+                "Could not open the thread's scratch directory at {}.", scratch_dir.display()
+            )),
+        };
+        let typed = match &command {
+            Command::Set(text) => format!("/goal {text}"),
+            Command::Clear => "/goal clear".to_string(),
+            Command::Pause => "/goal pause".to_string(),
+            Command::Resume => "/goal resume".to_string(),
+            Command::Show => String::new(),
+        };
+        if let Command::Set(text) = &command {
+            if thread.title == NEW_THREAD_TITLE {
+                thread.title = text.chars().take(40).collect();
+            }
+            let mut message = Message::user(typed.clone()).at(now());
+            message.checkout_dir = checkout;
+            thread.messages.push(message);
+            thread.goal = Some(Goal::new(text.clone()));
+        }
+        thread.status = Status::Running;
+        thread.touch(now());
+        let prompt = match thread.agent {
+            Agent::Claude | Agent::OpenCode => Prompt { body: typed, attachments: vec![] },
+            Agent::Codex => Prompt::default(),
+        };
+        self.launch(id, dir.map(|dir| (dir, prompt)), Run::Goal(command), cx);
+        Ok(())
+    }
+
+    /// Fold the provider's report of the goal into the thread, saying what changed.
+    pub(super) fn apply_goal(thread: &mut Thread, new: Option<Goal>) {
+        if thread.goal == new {
+            return;
+        }
+        // Another check of the same goal changes the count, not the story.
+        if let (Some(old), Some(goal)) = (&thread.goal, &new) {
+            if old.text == goal.text && old.state == goal.state {
+                thread.goal = new;
+                return;
+            }
+        }
+        let note = match (&thread.goal, &new) {
+            (None, None) => return,
+            (_, None) => "Goal cleared".to_string(),
+            (Some(old), Some(goal)) if old.text == goal.text => match goal.state {
+                GoalState::Active => "Goal resumed".to_string(),
+                GoalState::Paused => "Goal paused".to_string(),
+                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
+            },
+            (_, Some(goal)) => match goal.state {
+                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
+                _ => format!("Goal set: {}", goal.text),
+            },
+        };
+        thread.goal = new;
+        thread.messages.push(Message::notice(note).at(now()));
+    }
+
+    /// A Codex turn that ends without the goal being met leaves it waiting for
+    /// the user. Claude keeps its goal set and checks it again after the next message.
+    pub(super) fn pause_goal_after_stop(thread: &mut Thread) {
+        if thread.agent == Agent::Claude {
+            return;
+        }
+        if let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) {
+            goal.state = GoalState::Paused;
+            thread.messages.push(Message::notice("Goal paused").at(now()));
         }
     }
 
@@ -176,6 +222,13 @@ impl Workspace {
             GoalState::Paused => (assets::Icon::Pause, "Goal · paused"),
             GoalState::Achieved => (assets::Icon::Check, "Goal · achieved"),
         };
+        let label = match goal.checks {
+            0 => label.to_string(),
+            1 => format!("{label} · 1 check"),
+            checks => format!("{label} · {checks} checks"),
+        };
+        // The latest check's verdict, or the whole goal where it is cut short.
+        let hover = goal.last_check.clone().unwrap_or_else(|| goal.text.clone());
         let button = |key: &'static str, mark: assets::Icon, label: &'static str| {
             div().id(key).flex().flex_shrink_0().items_center().justify_center().size(px(22.))
                 .rounded_md().text_color(theme.muted).cursor_pointer()
@@ -188,9 +241,10 @@ impl Workspace {
             .child(div().text_color(theme.muted).child(assets::icon(mark, 14.)))
             .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted).child(label))
-            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme.text)
+            .child(div().id("goal-text").flex_1().min_w_0().truncate().text_sm().text_color(theme.text)
+                .tooltip(tip(hover, theme))
                 .child(goal.text.clone()))
-            .when(goal.state == GoalState::Active, |d| {
+            .when(goal.state == GoalState::Active && thread.agent != Agent::Claude, |d| {
                 d.child(button("goal-pause", assets::Icon::Pause, "Pause the goal")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.goal_command(id, Command::Pause, cx);
@@ -198,7 +252,9 @@ impl Workspace {
             })
             .when(goal.state == GoalState::Paused, |d| {
                 d.child(button("goal-resume", assets::Icon::Play, "Resume the goal")
-                    .on_click(cx.listener(move |this, _, _, cx| this.resume_goal(id, cx))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.goal_command(id, Command::Resume, cx);
+                    })))
             })
             .child(button("goal-clear", assets::Icon::X, "Clear the goal")
                 .on_click(cx.listener(move |this, _, _, cx| {
