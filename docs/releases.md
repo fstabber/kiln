@@ -11,15 +11,10 @@ maturity](#versions-and-maturity) for how that changes.
 | --- | --- | --- |
 | macOS 11 or later | `Kiln-<version>-macos-aarch64.dmg` (Apple silicon) or `-x86_64.dmg` (Intel) | In the app |
 | Windows 10 or later | `Kiln-<version>-windows-x86_64-setup.exe` | In the app |
-| Windows, portable | `Kiln-<version>-windows-x86_64.zip` | Download each release |
-| Linux, any distribution | `Kiln-<version>-linux-<arch>.AppImage` | In the app |
-| Debian, Ubuntu | `kiln_<version>_<arch>.deb` | Install the new `.deb` |
-| Fedora, RHEL, openSUSE | `kiln-<version>-1.<arch>.rpm` | Install the new `.rpm` |
-| Arch Linux | `PKGBUILD` for `makepkg` | Build the new release's `PKGBUILD` |
-| Linux, by hand | `kiln-<version>-linux-<arch>.tar.gz` | Download each release |
+| Linux | `Kiln-<version>-linux-<arch>.AppImage` | In the app |
 | Nix | `nix run github:szpolny/kiln` | Update the flake input |
 
-Linux builds are for `x86_64` and `aarch64` and need glibc 2.35 or later
+The AppImage is built for `x86_64` and `aarch64` and needs glibc 2.35 or later
 (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
 
 ### macOS
@@ -49,25 +44,6 @@ Make the AppImage executable and run it:
 chmod +x Kiln-*.AppImage
 ./Kiln-*.AppImage
 ```
-
-On Debian and Ubuntu, `sudo apt install ./kiln_*.deb`; on Fedora,
-`sudo dnf install ./kiln-*.rpm`.
-
-### Arch Linux
-
-Kiln is not in the AUR. Each release has a `PKGBUILD` that repackages its
-tarball as `kiln-bin`, which pacman then tracks and can remove. Build and
-install it in an empty folder:
-
-```sh
-mkdir kiln-bin && cd kiln-bin
-curl -fLO https://github.com/szpolny/kiln/releases/download/v<version>/PKGBUILD
-less PKGBUILD   # read it before building
-makepkg -si
-```
-
-To update, repeat this with the new release's `PKGBUILD`. Uninstall with
-`sudo pacman -R kiln-bin`.
 
 ### Nix
 
