@@ -34,6 +34,8 @@ const SESSION: u64 = 2;
 const PROMPT: u64 = 3;
 /// Request id of a `/goal` command sent while the goal runs.
 const GOAL_CMD: u64 = 7;
+const QUEUED_GOAL: u64 = 8;
+const QUEUED_STEER: u64 = 99;
 /// Request ids at or above this belong to steering, whose refusal must not end the turn.
 const STEER: u64 = 100;
 /// Request id of the no-op sent to wake a quiet connection.
@@ -122,6 +124,18 @@ impl Client {
         connection.send(request)
     }
 
+    pub(crate) fn steer_queued(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        let connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if connection.following || connection.held {
+            return Err(io::Error::other("OpenCode has no turn that can accept a steer"));
+        }
+        let session = connection.session.as_deref()
+            .ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
+        let mut request = steering_request(QUEUED_STEER, session, text, attachments);
+        request["params"]["_meta"]["steering"]["idleBehavior"] = json!("promptRequired");
+        connection.send(request)
+    }
+
     /// OpenCode gives a client no way to stop one command; stopping the turn does.
     pub(crate) fn stop_background(&self, _id: &str) -> io::Result<()> {
         Err(io::Error::other("OpenCode cannot stop one command; stop the turn instead"))
@@ -129,7 +143,7 @@ impl Client {
 
     /// Pause, resume or clear the goal while its turns run, as typing the
     /// command would. The change shows up when the goal is read next.
-    pub(crate) fn goal(&self, command: &GoalCommand) -> io::Result<()> {
+    pub(crate) fn goal(&self, command: &GoalCommand, queued: bool) -> io::Result<()> {
         let text = match command {
             GoalCommand::Pause => "pause",
             GoalCommand::Resume => "resume",
@@ -140,7 +154,8 @@ impl Client {
         };
         let connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let session = connection.session.clone().ok_or_else(|| io::Error::other("OpenCode turn has not started"))?;
-        connection.send(goal_request(GOAL_CMD, &session, &format!("/goal {text}")))
+        let id = if queued { QUEUED_GOAL } else { GOAL_CMD };
+        connection.send(goal_request(id, &session, &format!("/goal {text}")))
     }
 
     /// Follow the goal's turns on the server until it is over.
@@ -582,6 +597,32 @@ fn drive(
             continue;
         }
         let Some(id) = message["id"].as_u64() else { continue };
+        if id == QUEUED_GOAL {
+            let result = if let Some(error) = message.get("error") {
+                Err(error["message"].as_str().unwrap_or("OpenCode refused the goal command").to_owned())
+            } else if message["result"]["stopReason"] == "end_turn" {
+                Ok(())
+            } else {
+                Err("OpenCode did not complete the goal command".into())
+            };
+            emit(AgentEvent::QueuedSteer(result))?;
+            continue;
+        }
+        if id == QUEUED_STEER {
+            let result = if let Some(error) = message.get("error") {
+                Err(error["message"].as_str().unwrap_or("OpenCode refused the steer").to_owned())
+            } else if matches!(message["result"]["outcome"].as_str(), Some("injected" | "startedNewTurn")) {
+                // Older adapters can start a turn despite the idle fallback we
+                // requested. They consumed the message, so don't send it again.
+                Ok(())
+            } else if message["result"]["outcome"] == "promptRequired" {
+                Err("the turn ended before OpenCode could add the message".into())
+            } else {
+                Err("OpenCode could not add the message to the current turn".into())
+            };
+            emit(AgentEvent::QueuedSteer(result))?;
+            continue;
+        }
         if let Some(error) = message.get("error") {
             let why = error["message"].as_str().unwrap_or("OpenCode request failed").to_owned();
             match id {
@@ -934,6 +975,31 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
         client.steer_with("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn queued_steering_distinguishes_a_required_prompt_from_injection() {
+        let (_, client, events) = session_fixture(
+            r#"
+            IFS= read -r line
+            case "$line" in *'"id":99'*'"_session/steering"'*'"idleBehavior":"promptRequired"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":99,"result":{"outcome":"promptRequired"}}'
+            IFS= read -r line
+            case "$line" in *'"id":99'*'"_session/steering"'*) ;; *) exit 1 ;; esac
+            echo '{"jsonrpc":"2.0","id":99,"result":{"outcome":"injected"}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        client.steer_queued("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::QueuedSteer(Err(
+            "the turn ended before OpenCode could add the message".into(),
+        )));
+        client.steer_queued("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::QueuedSteer(Ok(())));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 

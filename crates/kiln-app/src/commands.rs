@@ -18,6 +18,7 @@ actions!(
         PreviousThread,
         FocusComposer,
         StopTurn,
+        SteerOldestQueued,
         AddProject,
         OpenCommandPalette,
         PaletteUp,
@@ -114,6 +115,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("b"), TogglePanel, None),
         KeyBinding::new(key("t"), NewBrowserTab, None),
         KeyBinding::new(key("i"), ThreadDetails, None),
+        KeyBinding::new(key("shift-enter"), SteerOldestQueued, Some("Thread")),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),

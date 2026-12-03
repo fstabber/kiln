@@ -11,7 +11,7 @@ use kiln_core::{Agent, Message, Prompt, Status, Thread, NEW_THREAD_TITLE};
 impl Workspace {
     /// Run a `/goal` command typed in the composer or pressed on the goal.
     pub(super) fn goal_command(&mut self, id: u64, command: Command, cx: &mut Context<Self>) {
-        let notice = self.try_goal_command(id, command, cx).err();
+        let notice = self.try_goal_command(id, command, false, cx).err();
         if let (Some(note), Some(thread)) = (notice, self.store.thread_mut(id)) {
             thread.messages.push(Message::notice(note).at(now()));
         }
@@ -21,7 +21,9 @@ impl Workspace {
     }
 
     /// Hand a command to the provider; the reason it could not is the error.
-    fn try_goal_command(&mut self, id: u64, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn try_goal_command(
+        &mut self, id: u64, command: Command, queued: bool, cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let running = self.turns.contains_key(&id);
         let thread = self.store.thread(id).ok_or("")?;
         let agent = thread.agent;
@@ -60,7 +62,8 @@ impl Workspace {
             let client = self.turns.get(&id).map(|turn| turn.client.clone());
             return match (&command, client) {
                 (Command::Pause | Command::Resume | Command::Clear, Some(client)) => {
-                    client.goal(&command).map_err(|e| format!("Could not change the goal: {e}"))
+                    let sent = if queued { client.queued_goal(&command) } else { client.goal(&command) };
+                    sent.map_err(|e| format!("Could not change the goal: {e}"))
                 }
                 _ => Err("Wait for the turn to finish, or stop it, before setting a goal.".into()),
             };

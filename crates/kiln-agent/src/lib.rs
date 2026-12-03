@@ -49,6 +49,8 @@ pub enum AgentEvent {
     /// The provider cleared a live request, for example on interruption.
     ApprovalResolved(ApprovalId),
     Notice(String),
+    /// The provider's reply to the queued follow-up being sent to a live turn.
+    QueuedSteer(Result<(), String>),
     /// The provider's goal for the thread changed; `None` when it was cleared.
     Goal(Option<kiln_core::goal::Goal>),
     /// The provider is retrying its connection; the existing turn still owns the work.
@@ -201,6 +203,16 @@ impl Client {
         }
     }
 
+    /// Try only the current turn. A successful write is followed by a
+    /// `QueuedSteer` event when the provider replies.
+    pub fn steer_queued(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        match self {
+            Client::Claude(client) => client.steer_queued(text, attachments),
+            Client::Codex(client) => client.steer_queued(text, attachments),
+            Client::OpenCode(client) => client.steer_queued(text, attachments),
+        }
+    }
+
     /// Stop one background command without ending the turn.
     pub fn stop_background(&self, id: &str) -> io::Result<()> {
         match self {
@@ -213,9 +225,17 @@ impl Client {
     /// Pause, resume or clear the thread's goal in the running turn. Claude
     /// holds its goal inside the turn and cannot take a change until it ends.
     pub fn goal(&self, command: &kiln_core::goal::Command) -> io::Result<()> {
+        self.send_goal(command, false)
+    }
+
+    pub fn queued_goal(&self, command: &kiln_core::goal::Command) -> io::Result<()> {
+        self.send_goal(command, true)
+    }
+
+    fn send_goal(&self, command: &kiln_core::goal::Command, queued: bool) -> io::Result<()> {
         match self {
-            Client::Codex(client) => client.goal(command),
-            Client::OpenCode(client) => client.goal(command),
+            Client::Codex(client) => client.goal(command, queued),
+            Client::OpenCode(client) => client.goal(command, queued),
             Client::Claude(_) => {
                 Err(io::Error::other("this agent cannot change its goal while it works; stop the turn first"))
             }

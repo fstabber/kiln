@@ -214,6 +214,7 @@ impl Workspace {
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: false, produced: false,
             recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
+            queued_steer: None,
         });
         if let Some(thread) = self.store.thread_mut(id) {
             thread.status = Status::Running;

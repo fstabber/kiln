@@ -526,6 +526,7 @@ impl Workspace {
         let theme = self.theme;
         let id = thread.id;
         let running = thread.status == Status::Running;
+        let pending = self.pending_queued_steer(id);
         let mut col = div().flex().flex_col().flex_shrink_0().gap_1().px_6();
         if thread.queue.is_empty() {
             return col;
@@ -541,7 +542,7 @@ impl Workspace {
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted)
                 .child(heading));
         for (i, prompt) in thread.queue.iter().enumerate() {
-            let button = |id: (&'static str, usize), mark: assets::Icon, label: &'static str| {
+            let button = |id: (&'static str, usize), mark: assets::Icon, label: SharedString| {
                 div().id(id).flex().flex_shrink_0().items_center().justify_center().size(px(22.))
                     .rounded_md().text_color(theme.muted).cursor_pointer()
                     .hover(|h| h.bg(theme.hover).text_color(theme.text))
@@ -553,14 +554,31 @@ impl Workspace {
                     div().flex_1().min_w_0().truncate().text_sm().text_color(theme.text)
                         .child(prompt.body.lines().next().filter(|line| !line.is_empty()).unwrap_or("Attachments").to_string()),
                 )
-                .when(!running && i == 0, |d| {
-                    d.child(button(("queued-send", i), assets::Icon::ArrowUp, "Send now")
-                        .on_click(cx.listener(move |this, _, _, cx| this.resume_queue(id, cx))))
+                .when(running || i == 0, |d| {
+                    let label = if running && i == 0 {
+                        format!("Send now ({})", crate::commands::hint("shift-enter")).into()
+                    } else {
+                        "Send now".into()
+                    };
+                    d.child(button(("queued-send", i), assets::Icon::ArrowUp, label)
+                        .when(pending.is_some(), |b| b.opacity(0.5).cursor_default())
+                        .when(pending.is_none(), |b| b.on_click(cx.listener(move |this, _, _, cx| {
+                            if running {
+                                this.steer_queued(id, i, cx);
+                            } else {
+                                this.resume_queue(id, cx);
+                            }
+                        }))))
                 })
-                .child(button(("queued-edit", i), assets::Icon::Pencil, "Edit")
-                    .on_click(cx.listener(move |this, _, _, cx| this.edit_queued(id, i, cx))))
-                .child(button(("queued-remove", i), assets::Icon::X, "Remove")
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, i, cx)))),
+                .when(pending == Some(i), |d| {
+                    d.child(div().text_xs().text_color(theme.muted).child("Sending…"))
+                })
+                .when(pending != Some(i), |d| {
+                    d.child(button(("queued-edit", i), assets::Icon::Pencil, "Edit".into())
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit_queued(id, i, cx))))
+                    .child(button(("queued-remove", i), assets::Icon::X, "Remove".into())
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, i, cx))))
+                }),
             );
         }
         col = col.child(centered(panel).flex_shrink_0());

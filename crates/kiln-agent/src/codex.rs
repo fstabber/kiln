@@ -33,6 +33,8 @@ const STOP_ID: u64 = 7;
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 /// Request id of a goal change made while the turn runs; a refusal must not end it.
 const GOAL_ID: u64 = 8;
+const QUEUED_STEER_ID: u64 = 9;
+const QUEUED_GOAL_ID: u64 = 10;
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -107,22 +109,23 @@ impl Client {
                 "effort": effort,
             }}));
         }
-        let (thread, turn) = connection
-            .turn
-            .clone()
-            .ok_or_else(|| io::Error::other("Codex turn has not started"))?;
-        connection.send(json!({ "id": STEER_ID, "method": "turn/steer", "params": {
-            "threadId": thread,
-            "input": turn_input(text, attachments),
-            "expectedTurnId": turn,
-        }}))
+        connection.steer(STEER_ID, text, attachments)
+    }
+
+    pub(crate) fn steer_queued(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if connection.idle.is_some() {
+            return Err(io::Error::other("the turn has ended"));
+        }
+        connection.steer(QUEUED_STEER_ID, text, attachments)
     }
 
     /// Pause, resume or clear the thread's goal while the turn runs.
-    pub(crate) fn goal(&self, command: &GoalCommand) -> io::Result<()> {
+    pub(crate) fn goal(&self, command: &GoalCommand, queued: bool) -> io::Result<()> {
         let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let thread = connection.thread.clone().ok_or_else(|| io::Error::other("Codex thread has not started"))?;
-        let request = goal_request(GOAL_ID, &thread, command)
+        let id = if queued { QUEUED_GOAL_ID } else { GOAL_ID };
+        let request = goal_request(id, &thread, command)
             .ok_or_else(|| io::Error::other("Codex has nothing to do for that goal command"))?;
         connection.send(request)
     }
@@ -156,6 +159,16 @@ impl Client {
 }
 
 impl Connection {
+    fn steer(&mut self, id: u64, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        let (thread, turn) = self.turn.as_ref()
+            .ok_or_else(|| io::Error::other("Codex has no active turn"))?;
+        self.send(json!({ "id": id, "method": "turn/steer", "params": {
+            "threadId": thread,
+            "input": turn_input(text, attachments),
+            "expectedTurnId": turn,
+        }}))
+    }
+
     fn send(&mut self, message: Value) -> io::Result<()> {
         let input = self
             .input
@@ -436,6 +449,14 @@ fn drive(
             }
             continue;
         }
+        if message["id"].as_u64() == Some(QUEUED_STEER_ID) {
+            let result = match message.get("error") {
+                Some(error) => Err(error["message"].as_str().unwrap_or("Codex refused the steer").to_owned()),
+                None => Ok(()),
+            };
+            emit(AgentEvent::QueuedSteer(result))?;
+            continue;
+        }
         if let (Some(STEER_ID), Some(error)) = (message["id"].as_u64(), message.get("error")) {
             let why = error["message"].as_str().unwrap_or("the turn did not accept it");
             emit(AgentEvent::Notice(format!("Could not steer: {why}")))?;
@@ -465,6 +486,11 @@ fn drive(
         if let (Some(GOAL_ID), Some(error)) = (message["id"].as_u64(), message.get("error")) {
             let why = error["message"].as_str().unwrap_or("Codex did not accept it");
             emit(AgentEvent::Notice(format!("Could not change the goal: {why}")))?;
+            continue;
+        }
+        if let (Some(QUEUED_GOAL_ID), Some(error)) = (message["id"].as_u64(), message.get("error")) {
+            let why = error["message"].as_str().unwrap_or("Codex refused the goal command");
+            emit(AgentEvent::QueuedSteer(Err(why.into())))?;
             continue;
         }
         if let Some(error) = message.get("error") {
@@ -542,7 +568,10 @@ fn drive(
                     return Ok(());
                 }
             }
-            Some(GOAL_ID) => {
+            Some(GOAL_ID | QUEUED_GOAL_ID) => {
+                if message["id"].as_u64() == Some(QUEUED_GOAL_ID) {
+                    emit(AgentEvent::QueuedSteer(Ok(())))?;
+                }
                 if let Some(goal) = goal(&message["result"]["goal"]) {
                     let event = AgentEvent::Goal(Some(goal));
                     note_goal(wire, &event);
@@ -960,6 +989,30 @@ mod tests {
             events.recv_blocking().unwrap(),
             AgentEvent::Notice("Could not steer: turn is not steerable".into())
         );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn queued_steering_reports_the_provider_reply() {
+        let (_, client, events) = fixture(
+            r#"
+            echo '{"method":"item/completed","params":{"threadId":"session","item":{"type":"agentMessage","text":"working"}}}'
+            IFS= read -r line
+            case "$line" in *'"id":9'*'"method":"turn/steer"'*) ;; *) exit 1 ;; esac
+            echo '{"id":9,"error":{"message":"turn changed"}}'
+            IFS= read -r line
+            case "$line" in *'"id":9'*'"method":"turn/steer"'*) ;; *) exit 1 ;; esac
+            echo '{"id":9,"result":{"turnId":"turn"}}'
+            echo '{"method":"turn/completed","params":{"threadId":"session","turn":{"status":"completed"}}}'
+            IFS= read -r line
+            echo '{"id":6,"result":{"data":[]}}'
+        "#,
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("working".into()));
+        client.steer_queued("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::QueuedSteer(Err("turn changed".into())));
+        client.steer_queued("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::QueuedSteer(Ok(())));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 

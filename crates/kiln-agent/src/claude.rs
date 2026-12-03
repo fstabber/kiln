@@ -47,7 +47,14 @@ pub struct Turn {
 
 /// The live connection for answering requests and stopping this turn.
 #[derive(Clone)]
-pub struct Client(Arc<Mutex<Option<process::PipeWriter>>>);
+pub struct Client(Arc<Mutex<Connection>>);
+
+#[derive(Default)]
+struct Connection {
+    input: Option<process::PipeWriter>,
+    active: bool,
+    queued_steer: Option<String>,
+}
 
 impl Client {
     pub fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
@@ -68,6 +75,33 @@ impl Client {
     /// mid-turn into the same turn and answers with one result.
     pub(crate) fn steer_with(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
         self.send(user_message(text, attachments))
+    }
+
+    pub(crate) fn steer_queued(&self, text: &str, attachments: &[Attachment]) -> io::Result<()> {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !connection.active {
+            return Err(io::Error::other("Claude has no active turn"));
+        }
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let mut message = user_message(text, attachments);
+        message["uuid"] = json!(uuid);
+        connection.send(message)?;
+        connection.queued_steer = Some(uuid);
+        Ok(())
+    }
+
+    fn set_active(&self, active: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).active = active;
+    }
+
+    fn acknowledge_steer(&self, message: &Value) -> bool {
+        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let uuid = message["uuid"].as_str();
+        if uuid.is_some() && connection.queued_steer.as_deref() == uuid {
+            connection.queued_steer = None;
+            return true;
+        }
+        false
     }
 
     /// Stop one background command; Claude reports it gone through the task list.
@@ -94,14 +128,18 @@ impl Client {
     }
 
     fn send(&self, message: Value) -> io::Result<()> {
-        let input = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let input = input.as_ref().ok_or_else(|| io::Error::other("Claude turn has ended"))?;
-        input.send(message)
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).send(message)
     }
 
     fn close(&self) {
         // EOF on stdin lets Claude exit once its turn is over.
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).input.take();
+    }
+}
+
+impl Connection {
+    fn send(&self, message: Value) -> io::Result<()> {
+        self.input.as_ref().ok_or_else(|| io::Error::other("Claude turn has ended"))?.send(message)
     }
 }
 
@@ -118,7 +156,7 @@ fn run_command(
     let client = Client(Arc::default());
     let wire = client.clone();
     let (process, events) = process::spawn_protocol(cmd, move |input, output, events| {
-        *wire.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(input);
+        wire.0.lock().unwrap_or_else(|e| e.into_inner()).input = Some(input);
         let result = drive(&wire, BufReader::new(output), events, &turn);
         wire.close();
         result
@@ -151,7 +189,7 @@ fn command(turn: &Turn) -> Command {
     let mut cmd = crate::process::command("claude");
     cmd.current_dir(&turn.dir)
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-        .arg("--include-partial-messages")
+        .args(["--include-partial-messages", "--replay-user-messages"])
         .args(["--permission-mode", mode])
         // Privacy: no telemetry or non-essential traffic from the child.
         .env("DISABLE_TELEMETRY", "1")
@@ -208,6 +246,7 @@ fn drive(
     } else {
         wire.send(user_message(&turn.prompt, &turn.attachments))?;
     }
+    wire.set_active(!turn.compact);
     // Tool calls Claude asked about; it lists them again among its denials.
     let mut asked = HashSet::new();
     let mut visualizations = HashMap::new();
@@ -225,6 +264,11 @@ fn drive(
             continue;
         };
         match message["type"].as_str() {
+            Some("user") if message["isReplay"] == true => {
+                if wire.acknowledge_steer(&message) {
+                    emit(AgentEvent::QueuedSteer(Ok(())))?;
+                }
+            }
             Some("control_request") => {
                 let request = &message["request"];
                 if request["subtype"] != "can_use_tool" {
@@ -272,6 +316,7 @@ fn drive(
                 emit(AgentEvent::ApprovalResolved(ApprovalId(message["request_id"].clone())))?;
             }
             Some("result") => {
+                wire.set_active(false);
                 let by = match turn.permission_mode {
                     PermissionMode::Manual => "Blocked by the agent's own settings",
                     _ => "Blocked by Claude",
@@ -304,6 +349,7 @@ fn drive(
             _ => {
                 if held && matches!(message["type"].as_str(), Some("assistant" | "stream_event")) {
                     held = false;
+                    wire.set_active(true);
                     emit(AgentEvent::Background { tasks: tasks.clone(), idle: false })?;
                 }
                 if message["parent_tool_use_id"].is_null() {
@@ -602,6 +648,25 @@ mod tests {
         client.steer("use tabs", &[]).unwrap();
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn queued_steering_waits_for_the_matching_replay() {
+        let (_, client, events) = fixture(
+            r#"
+            echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
+            IFS= read -r line
+            has '"type":"user"' '"content":"use tabs"' '"uuid":'
+            echo '{"type":"user","uuid":"another-message","isReplay":true}'
+            printf '%s,"isReplay":true}\n' "${line%?}"
+            echo '{"type":"result","is_error":false}'
+        "#,
+            turn(PermissionMode::Manual),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("working".into()));
+        client.steer_queued("use tabs", &[]).unwrap();
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::QueuedSteer(Ok(())));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 
     #[test]

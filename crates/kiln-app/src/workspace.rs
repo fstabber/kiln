@@ -15,6 +15,7 @@ mod conversation;
 mod project_icon;
 mod project_menu;
 mod questions;
+mod queue;
 pub(crate) mod sidebar;
 mod window_controls;
 
@@ -104,6 +105,8 @@ pub(crate) struct RunningTurn {
     background: Vec<kiln_agent::BackgroundTask>,
     /// The agent has finished its reply and only waits for those commands.
     idle: bool,
+    /// Index of the queued prompt awaiting the provider's acknowledgement.
+    queued_steer: Option<usize>,
 }
 
 enum ThreadMove {
@@ -1041,26 +1044,10 @@ impl Workspace {
     }
 
     fn steer(&mut self, id: u64, prompt: Prompt, cx: &mut Context<Self>) {
-        let body = match self.store.thread(id).map(|thread| thread.agent) {
-            Some(Agent::Codex | Agent::OpenCode) => media::save_documents(&self.scratch_dir(id), &prompt.body, &prompt.attachments),
-            _ => Ok(prompt.body.clone()),
-        };
-        let sent = match self.turns.get(&id).filter(|turn| !turn.process.stop_requested()) {
-            Some(turn) => body.map_err(std::io::Error::other)
-                .and_then(|body| turn.client.steer(&body, &prompt.attachments)),
-            None => Err(std::io::Error::other("the turn is ending")),
-        };
-        let checkout = self.checkout_dir(id);
-        let Some(thread) = self.store.thread_mut(id) else { return };
-        match sent {
-            Ok(()) => {
-                let mut message = Message::user(prompt.body).at(now());
-                message.attachments = prompt.attachments;
-                message.checkout_dir = checkout;
-                thread.messages.push(message);
-            }
-            // Too late to steer, so the message goes out after the turn instead.
-            Err(_) => { thread.enqueue(prompt); }
+        if self.try_steer(id, &prompt, false).is_ok() {
+            self.record_steer(id, prompt);
+        } else if let Some(thread) = self.store.thread_mut(id) {
+            thread.enqueue(prompt);
         }
         self.transcript_thread = None;
         self.save();
@@ -1078,6 +1065,9 @@ impl Workspace {
 
     /// Put a queued follow-up back in the composer to be changed.
     fn edit_queued(&mut self, id: u64, i: usize, cx: &mut Context<Self>) {
+        if self.pending_queued_steer(id) == Some(i) {
+            return;
+        }
         let Some(thread) = self.store.thread_mut(id) else { return };
         if i >= thread.queue.len() {
             return;
@@ -1097,15 +1087,20 @@ impl Workspace {
         let draft = self.input.read(cx).text();
         let text = if draft.trim().is_empty() { queued } else { format!("{queued}\n\n{draft}") };
         thread.draft.clone_from(&text);
+        self.queued_entry_removed(id, i);
         self.input.update(cx, |input, cx| input.set_text(&text, cx));
         self.save();
         cx.notify();
     }
 
     fn remove_queued(&mut self, id: u64, i: usize, cx: &mut Context<Self>) {
+        if self.pending_queued_steer(id) == Some(i) {
+            return;
+        }
         let Some(thread) = self.store.thread_mut(id) else { return };
         if i < thread.queue.len() {
             thread.queue.remove(i);
+            self.queued_entry_removed(id, i);
             self.save();
             cx.notify();
         }
@@ -1363,6 +1358,7 @@ impl Workspace {
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: compact, produced: false,
             recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
+            queued_steer: None,
         });
 
         let scratch_dir = self.scratch_dir(id);
@@ -1411,6 +1407,7 @@ impl Workspace {
                     if !this.turns.contains_key(&id) { return; }
                     let mut ev = ev;
                     let mut move_request = None;
+                    let mut steer_unconfirmed = false;
                     let canceled = this.turns.get(&id).is_some_and(|turn| turn.process.stop_requested());
                     let notification = crate::notifications::for_event(
                         &ev, this.store.settings.system_notifications, canceled,
@@ -1429,6 +1426,7 @@ impl Workspace {
                         let turn = this.turns.remove(&id);
                         let projectless = this.store.project_of(id).is_none();
                         if let (Some(turn), Some(thread)) = (turn, this.store.thread_mut(id)) {
+                            steer_unconfirmed = turn.queued_steer.is_some();
                             if let AgentEvent::Done { error: Some(error) } = &mut ev {
                                 if let Some(reason) = turn.recovery.label() {
                                     *error = format!("{reason} The turn ended: {error}");
@@ -1454,6 +1452,9 @@ impl Workspace {
                     let before = shown(this);
                     let waiting = this.turns.get(&id).and_then(|turn| turn.recovery.label());
                     this.apply(id, ev, permission_mode);
+                    if steer_unconfirmed {
+                        this.hold_unconfirmed_queue(id);
+                    }
                     if !delta && !done { this.save(); }
                     if let Some(generic) = notification.filter(|_| move_request.is_none()) {
                         let thread = this.store.thread(id);
@@ -1805,6 +1806,7 @@ impl Workspace {
         let projectless = matches!(ev, AgentEvent::Text(_)) && self.store.project_of(id).is_none();
         let Some(thread) = self.store.thread_mut(id) else { return };
         match ev {
+            AgentEvent::QueuedSteer(result) => self.finish_queued_steer(id, result),
             AgentEvent::Session(id) => {
                 thread.session_id = Some(id);
                 thread.handoff = false;
@@ -2187,6 +2189,10 @@ impl Workspace {
         .min_h_0()
         .py(px(TRANSCRIPT_PADDING));
         div().flex().flex_col().flex_1().min_w_0().h_full().bg(self.theme.window)
+            .key_context("Thread")
+            .on_action(cx.listener(|this, _: &crate::commands::SteerOldestQueued, _, cx| {
+                this.steer_oldest_queued(cx);
+            }))
             .child(self.toolbar(thread, window, cx))
             .child(div().relative().flex().flex_col().flex_1().min_h_0()
                 .track_focus(&self.output_selection.focus)

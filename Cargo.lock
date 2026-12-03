@@ -2847,6 +2847,7 @@ dependencies = [
  "libc",
  "log",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
