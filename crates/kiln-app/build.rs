@@ -7,13 +7,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/visualization/macos.m");
     println!("cargo:rerun-if-changed=kiln.rc");
     println!("cargo:rerun-if-changed=../../packaging/icons/kiln.ico");
-    #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // GPUI loads the window icon from resource id 1 of the executable,
-        // which Alt-Tab, the taskbar and Explorer also read.
-        embed_resource::compile("kiln.rc", embed_resource::NONE)
-            .manifest_optional()
-            .unwrap();
+        embed_windows_resources();
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
@@ -32,4 +27,24 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreMedia");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
+}
+
+fn embed_windows_resources() {
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let version = env!("CARGO_PKG_VERSION");
+    let major = env!("CARGO_PKG_VERSION_MAJOR");
+    let minor = env!("CARGO_PKG_VERSION_MINOR");
+    let patch = env!("CARGO_PKG_VERSION_PATCH");
+    std::fs::write(
+        out_dir.join("kiln-version.h"),
+        format!(
+            "#define KILN_VERSION {major},{minor},{patch},0\n\
+             #define KILN_VERSION_STRING \"{version}\"\n"
+        ),
+    )
+    .expect("write Windows version resource header");
+
+    embed_resource::compile("kiln.rc", embed_resource::NONE)
+        .manifest_required()
+        .expect("embed Kiln's Windows application resources");
 }

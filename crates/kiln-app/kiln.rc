@@ -1,1 +1,29 @@
+#include "kiln-version.h"
+
+// GPUI loads the window icon from executable resource ID 1.
 1 ICON "../../packaging/icons/kiln.ico"
+
+1 VERSIONINFO
+FILEVERSION KILN_VERSION
+PRODUCTVERSION KILN_VERSION
+FILEOS 0x40004 // VOS_NT_WINDOWS32
+FILETYPE 0x1 // VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Kiln"
+            VALUE "FileDescription", "Kiln"
+            VALUE "FileVersion", KILN_VERSION_STRING
+            VALUE "InternalName", "kiln"
+            VALUE "OriginalFilename", "kiln.exe"
+            VALUE "ProductName", "Kiln"
+            VALUE "ProductVersion", KILN_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
