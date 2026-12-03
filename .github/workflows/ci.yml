@@ -9,6 +9,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Nothing here is debugged, and without debug info the build links faster and
+  # its cache is much smaller to restore and save.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
   check:
     name: ${{ matrix.os }}

@@ -11,7 +11,11 @@ runs:
       with:
         components: clippy
         targets: ${{ inputs.targets }}
+    # Only main's caches are shared, so other branches restore them but skip
+    # the slow save.
     - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - if: runner.os == 'Linux'
       shell: bash
       run: |
