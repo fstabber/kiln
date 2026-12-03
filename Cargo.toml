@@ -4,6 +4,6 @@ members = ["crates/*"]
 
 [workspace.package]
 # Set by release-please. See docs/releases.md for versions and maturity.
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "Apache-2.0"
