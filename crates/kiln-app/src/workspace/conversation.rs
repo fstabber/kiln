@@ -1,11 +1,11 @@
 use super::{agent_icon, centered, Workspace, TRANSCRIPT_PADDING};
 use crate::theme::MONO;
+use crate::tooltip::tip;
 use crate::transcript::{self, markdown, selection, shell, Entry};
 use crate::{assets, media, visualization};
 use chrono::{Local, TimeZone};
 use gpui::{
-    div, prelude::*, px, relative, Context, IntoElement,
-    Window,
+    div, prelude::*, px, relative, transparent_black, Context, Div, IntoElement, SharedString, Window,
 };
 use kiln_core::checkout::{self, Checkout};
 use kiln_core::{title, Agent, AttachmentContent, Role, Status};
@@ -156,8 +156,8 @@ impl Workspace {
                 }
                 self.tool_call(id, ix, name, &m.body, &mut document, cx).into_any_element()
             }
-            (None, Role::User) => div().flex().justify_end()
-                .child(body.max_w(px(560.)).px_3p5().py_2().rounded(px(18.))
+            (None, Role::User) => {
+                let bubble = body.max_w(px(560.)).px_3p5().py_2().rounded(px(18.))
                     .bg(theme.fill).text_color(theme.text)
                     .when(!m.body.is_empty(), |d| {
                         d.child(markdown::render_user(&m.body, theme, root.as_deref(), &scratch_dir, &mut document, window, cx))
@@ -167,8 +167,13 @@ impl Workspace {
                             .children(m.attachments.iter().enumerate().map(|(i, attachment)| {
                                 media::attachment_button(format!("sent-{ix}-{i}"), attachment, theme)
                             })))
+                    });
+                div().flex().justify_end()
+                    .child(bubble.when(!m.body.is_empty(), |body| {
+                        self.with_message_copy(body, id, ix, Role::User, cx)
                     }))
-                .into_any_element(),
+                    .into_any_element()
+            }
             (None, Role::Agent) => {
                 let blocks = self.parsed.entry(ix).or_insert_with(|| markdown::parse_at(&m.body, root.as_deref()).into());
                 let images = self.reply_images.entry(ix).or_insert_with(|| {
@@ -180,7 +185,7 @@ impl Workspace {
                         | AttachmentContent::Visualization { .. } => None,
                     }).collect()
                 });
-                body.when(!blocks.is_empty(), |d| {
+                let reply = body.when(!blocks.is_empty(), |d| {
                     d.child(markdown::render(blocks, theme, root.as_deref(), &scratch_dir, &mut document, window, cx))
                 })
                     .children(images.iter().enumerate().map(|(i, (name, picture))| {
@@ -192,7 +197,8 @@ impl Workspace {
                             format!("visualization-{ix}-{i}"), attachment.name.clone(), html.clone(), preview, theme,
                             dark_preview.as_ref(),
                         ))
-                    }))
+                    }));
+                reply.when(!m.body.is_empty(), |body| self.with_message_copy(body, id, ix, Role::Agent, cx))
                     .into_any_element()
             }
             (None, Role::Notice) => {
@@ -279,6 +285,42 @@ impl Workspace {
             .when(!user && m.tool.is_some(), |d| d.py_0p5())
             .when(!user && m.tool.is_none(), |d| d.py_2());
         document.render(body, theme.accent.opacity(0.3).into()).into_any_element()
+    }
+
+    fn with_message_copy(&self, body: Div, id: u64, ix: usize, role: Role, cx: &Context<Self>) -> Div {
+        const GROUP: &str = "message-copy";
+        const GUTTER: f32 = 24.;
+        let theme = self.theme;
+        let copy_id: SharedString = format!("copy-message-{id}-{ix}").into();
+        let copied = self.output_selection.copied(&copy_id);
+        // Use the transcript's side padding for the button. The group also
+        // covers the gutter, so moving onto the button keeps it visible.
+        div().relative().group(GROUP).min_w_0().pr(px(GUTTER)).mr(px(-GUTTER))
+            .child(body)
+            .child(
+                div().id(copy_id.clone()).tab_index(0)
+                    .role(gpui::Role::Button).aria_label(if copied { "Copied" } else { "Copy message" })
+                    .absolute().top_0().right_0().size(px(GUTTER))
+                    // Align with the first line inside the sent bubble's padding.
+                    .when(role == Role::User, |d| d.top_2())
+                    .flex().items_center().justify_center()
+                    .rounded_md().border_1().border_color(transparent_black())
+                    .text_color(theme.muted).cursor_pointer().opacity(if copied { 1. } else { 0. })
+                    .group_hover(GROUP, |s| s.opacity(1.))
+                    .focus_visible(|s| s.opacity(1.).border_color(theme.accent))
+                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                    .active(|s| s.bg(theme.selected))
+                    .tooltip(tip(if copied { "Copied" } else { "Copy" }, theme))
+                    .child(assets::icon(if copied { assets::Icon::Check } else { assets::Icon::Copy }, 14.)
+                        .when(copied, |d| d.text_color(theme.ok)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let message = this.store.thread(id).and_then(|t| t.messages.get(ix))
+                            .filter(|m| m.tool.is_none() && matches!(m.role, Role::User | Role::Agent));
+                        if let Some(message) = message {
+                            this.output_selection.copy_text(copy_id.clone(), &message.body, window, cx);
+                        }
+                    })),
+            )
     }
 
     fn tool_call(
@@ -477,5 +519,38 @@ pub(super) fn shown_reply(text: &str, place: &Checkout, projectless: bool) -> St
     match place {
         Checkout::Project => checkout::take_move_request(&text).0,
         Checkout::Worktree { .. } => text,
+    }
+}
+
+#[cfg(all(test, feature = "preview"))]
+mod tests {
+    use super::*;
+    use gpui::{size, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use kiln_core::{Message, Store};
+
+    #[gpui::test]
+    fn tab_and_enter_copy_original_message_text(cx: &mut TestAppContext) {
+        let sent = "**Prompt**\n\nSecond paragraph.";
+        let received = "A [link](https://example.com)\n\n```sh\nprintf 'hello'\n```";
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        store.workspace.selected = Some(id);
+        store.thread_mut(id).unwrap().messages = vec![Message::user(sent), Message::agent(received)];
+
+        cx.update(crate::text_input::bind_keys);
+        let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+            Workspace::preview(store, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        for expected in [sent, received] {
+            cx.simulate_keystrokes("tab enter");
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some(expected));
+        }
     }
 }

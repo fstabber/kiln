@@ -389,7 +389,7 @@ impl Workspace {
         let font = ui_font(&cx.text_system().all_font_names());
         let theme = Theme::new(window.appearance(), store.settings.appearance, font);
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Ask the agent to do something", window, cx);
+            let mut input = TextInput::new("Ask the agent to do something", window, cx).with_tab_stop();
             input.paste_images = true;
             input.file_references = true;
             input.spelling_theme = Some(theme);
@@ -894,6 +894,21 @@ impl Workspace {
                 }
                 return;
             }
+        }
+
+        let modifiers = ev.keystroke.modifiers;
+        if ev.keystroke.key == "tab"
+            && !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.function
+            && self.selected.is_some() && self.settings_modal.is_none() && self.palette.is_none()
+            && self.image_lightbox.is_none() && self.menu.is_none()
+        {
+            cx.stop_propagation();
+            if modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            return;
         }
 
         // A held key must not close a menu and then go on to stop the turn.

@@ -29,7 +29,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Selection {
     pub focus: FocusHandle,
     active: RefCell<Option<Drag>>,
-    copied_code: RefCell<Option<(SharedString, Instant)>>,
+    copied: RefCell<Option<(SharedString, Instant)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,13 +69,13 @@ impl Selection {
         Self {
             focus: cx.focus_handle(),
             active: RefCell::new(None),
-            copied_code: RefCell::new(None),
+            copied: RefCell::new(None),
         }
     }
 
     pub fn reset(&self) {
         self.clear();
-        self.copied_code.borrow_mut().take();
+        self.copied.borrow_mut().take();
     }
 
     fn clear(&self) {
@@ -117,6 +117,26 @@ impl Selection {
             .as_ref()
             .is_some_and(|drag| drag.message == message && drag.moved)
     }
+
+    pub fn copied(&self, id: &SharedString) -> bool {
+        self.copied
+            .borrow()
+            .as_ref()
+            .is_some_and(|(copied, until)| copied == id && Instant::now() < *until)
+    }
+
+    pub fn copy_text(&self, id: SharedString, text: &str, window: &mut Window, cx: &mut App) {
+        const FEEDBACK: Duration = Duration::from_millis(1500);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        *self.copied.borrow_mut() = Some((id, Instant::now() + FEEDBACK));
+        window.refresh();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(FEEDBACK).await;
+                let _ = cx.update(|window, _| window.refresh());
+            })
+            .detach();
+    }
 }
 
 pub struct Document {
@@ -141,11 +161,7 @@ impl Document {
     }
 
     pub fn code_copied(&self, id: &SharedString) -> bool {
-        self.selection
-            .copied_code
-            .borrow()
-            .as_ref()
-            .is_some_and(|(copied, until)| copied == id && Instant::now() < *until)
+        self.selection.copied(id)
     }
 
     pub fn copy_code(
@@ -154,18 +170,7 @@ impl Document {
         code: SharedString,
     ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
         let selection = self.selection.clone();
-        move |_, window, cx| {
-            const FEEDBACK: Duration = Duration::from_millis(1500);
-            cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-            *selection.copied_code.borrow_mut() = Some((id.clone(), Instant::now() + FEEDBACK));
-            window.refresh();
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(FEEDBACK).await;
-                    let _ = cx.update(|window, _| window.refresh());
-                })
-                .detach();
-        }
+        move |_, window, cx| selection.copy_text(id.clone(), &code, window, cx)
     }
 
     pub fn message_index(&self) -> usize {

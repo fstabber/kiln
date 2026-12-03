@@ -239,6 +239,11 @@ impl TextInput {
         self.buffer.text()
     }
 
+    pub fn with_tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_stop(true);
+        self
+    }
+
     pub fn reference_query(&self) -> Option<crate::file_reference::Query> {
         if self.buffer.selection().is_empty() && self.buffer.marked().is_none() {
             let ranges = self.references.iter().map(|reference| reference.source.clone()).collect::<Vec<_>>();
