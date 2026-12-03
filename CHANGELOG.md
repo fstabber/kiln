@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.2](https://github.com/szpolny/kiln/compare/v0.1.1...v0.1.2) (2026-12-03)
+
+
+### Features
+
+* **agent:** hold OpenCode turns for background commands and show Codex output ([15ec3f0](https://github.com/szpolny/kiln/commit/15ec3f061cafa9d6ac0d092c3804507079cca7a7))
+* **agent:** keep Codex turns open while background commands run ([bcbb1dd](https://github.com/szpolny/kiln/commit/bcbb1dd508e5c9dde85528a47726b117f5b1b275))
+* **agent:** use each provider's native goal for /goal ([4e52f08](https://github.com/szpolny/kiln/commit/4e52f080fd82e67555d7c887b12197eff32fa788))
+* **agent:** wake Codex when a background command finishes ([4955930](https://github.com/szpolny/kiln/commit/4955930c98a5ebe3da52b0ea9ed8ab1dd80d927c))
+* **app:** show background commands and stop them one at a time ([323b930](https://github.com/szpolny/kiln/commit/323b930d7b7636e8c104d4845704144c8748c0a3))
+
+
+### Fixes
+
+* **agent:** pass the agent tests on Windows ([ce6402e](https://github.com/szpolny/kiln/commit/ce6402ef96d546b9eab70eed72e200d74f4396c7))
+* **agent:** print Codex test fixture JSON the same on every shell ([fcd61cf](https://github.com/szpolny/kiln/commit/fcd61cf14d687a854b49675e397417d51d8366ec))
+* **app:** say Working, not Thinking, once the agent has produced output ([4cbbae6](https://github.com/szpolny/kiln/commit/4cbbae63bacaf6714d1b72b2798cf5384cda54b8))
+
 ## [0.1.1](https://github.com/szpolny/kiln/compare/v0.1.0...v0.1.1) (2026-12-02)
 
 
