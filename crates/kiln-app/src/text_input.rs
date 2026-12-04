@@ -290,6 +290,12 @@ impl TextInput {
         self.edited(cx);
     }
 
+    /// Select all the text, so typing replaces it.
+    pub fn select_everything(&mut self, cx: &mut Context<Self>) {
+        self.buffer.select_all();
+        self.moved(cx);
+    }
+
     /// Show `text` with the caret at its end, and forget the undo history.
     /// This is not an edit, so it emits no [`InputEvent::Changed`].
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {

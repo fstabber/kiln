@@ -28,6 +28,9 @@ actions!(
         NewBrowserTab,
         ThreadDetails,
         UndoThreadAction,
+        FindInConversation,
+        FindNext,
+        FindPrevious,
     ]
 );
 
@@ -50,6 +53,7 @@ pub(crate) enum Command {
     NewBrowserTab,
     ThreadDetails,
     RenameThread,
+    Find,
 }
 
 /// A command as the palette lists it. `chord` is the shortcut after the
@@ -71,6 +75,7 @@ const ENTRIES: &[Entry] = &[
     Entry { command: Command::TogglePanel, label: "Show or hide the side panel", chord: Some("b") },
     Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
     Entry { command: Command::ThreadDetails, label: "Thread details", chord: Some("i") },
+    Entry { command: Command::Find, label: "Find in conversation", chord: Some("f") },
     Entry { command: Command::RenameThread, label: "Rename thread", chord: None },
     Entry { command: Command::OpenSettings, label: "Open settings", chord: Some(",") },
     Entry { command: Command::ShowUsage, label: "Show usage limits", chord: None },
@@ -120,12 +125,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("i"), ThreadDetails, None),
         KeyBinding::new(key("shift-enter"), SteerOldestQueued, Some("Thread")),
         KeyBinding::new(key("z"), UndoThreadAction, None),
+        // Only in the thread, so a browser or terminal can keep its own find.
+        KeyBinding::new(key("f"), FindInConversation, Some("Thread")),
+        KeyBinding::new(key("g"), FindNext, Some("Thread")),
+        KeyBinding::new(key("shift-g"), FindPrevious, Some("Thread")),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-p", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-n", PaletteDown, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-s", PaletteToggleSettled, Some("Palette > TextInput")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("FindBar > TextInput")),
         KeyBinding::new("up", PaletteUp, Some("ModelPicker > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("ModelPicker > TextInput")),
     ]);
@@ -265,6 +275,7 @@ impl Workspace {
                     self.start_rename(id, window, cx);
                 }
             }
+            Command::Find => self.open_find(window, cx),
         }
     }
 
@@ -470,6 +481,7 @@ impl Workspace {
         on!(root, TogglePanel, Command::TogglePanel);
         on!(root, NewBrowserTab, Command::NewBrowserTab);
         on!(root, ThreadDetails, Command::ThreadDetails);
+        on!(root, FindInConversation, Command::Find);
         on!(root, crate::settings::OpenSettings, Command::OpenSettings);
         root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
             this.open_palette(window, cx);
@@ -478,6 +490,8 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
         .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
         .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| this.undo_shortcut(window, cx)))
+        .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(1, cx)))
+        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(-1, cx)))
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {

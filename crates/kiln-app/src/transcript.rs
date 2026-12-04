@@ -2,6 +2,7 @@
 //! on the way there is folded under one "Worked" row.
 
 pub(crate) mod code;
+pub(crate) mod find;
 pub(crate) mod markdown;
 pub(crate) mod selection;
 pub(crate) mod shell;

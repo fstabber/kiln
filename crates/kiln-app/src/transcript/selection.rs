@@ -6,6 +6,7 @@ use gpui::{
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
     TextLayout, Window,
 };
+use super::find::Highlight;
 use std::{
     cell::RefCell,
     ops::Range,
@@ -143,6 +144,7 @@ pub struct Document {
     selection: Rc<Selection>,
     message: usize,
     fragments: Vec<Fragment>,
+    highlight: Option<Highlight>,
 }
 
 struct Fragment {
@@ -157,7 +159,13 @@ impl Document {
             selection,
             message,
             fragments: Vec::new(),
+            highlight: None,
         }
+    }
+
+    /// Mark the occurrences of an open search in this message's text.
+    pub fn highlight(&mut self, highlight: Option<Highlight>) {
+        self.highlight = highlight;
     }
 
     pub fn code_copied(&self, id: &SharedString) -> bool {
@@ -210,10 +218,12 @@ impl Document {
             selection,
             message,
             fragments,
+            highlight,
         } = self;
         if fragments.is_empty() {
             return content;
         }
+        let found = highlight.map(|highlight| found(&fragments, highlight));
         let fragments = Rc::new(fragments);
         // Text bounds are known only once the content has prepainted, so the
         // trailing canvas inserts one hitbox per text row. A canvas painted
@@ -276,6 +286,15 @@ impl Document {
                         }
                     },
                     move |_, (), window, _| {
+                        if let Some((highlight, found)) = &found {
+                            for (i, range, current) in found {
+                                let color = if *current { highlight.current_color } else { highlight.color };
+                                let bounds = fragments[*i].paint(range.clone(), color, window);
+                                if let (true, Some(reveal), Some(bounds)) = (*current, &highlight.reveal, bounds) {
+                                    reveal(bounds, window);
+                                }
+                            }
+                        }
                         let active = selection.active.borrow();
                         let Some(drag) = active.as_ref().filter(|drag| {
                             drag.message == message && selection.focus.is_focused(window)
@@ -351,6 +370,23 @@ impl Document {
     }
 }
 
+/// Each occurrence of the highlighted query: its fragment, its range there,
+/// and whether it is the current one. When the rendered text has fewer
+/// occurrences than the source, the last one stands in for the current.
+fn found(fragments: &[Fragment], highlight: Highlight) -> (Highlight, Vec<(usize, Range<usize>, bool)>) {
+    let mut found = Vec::new();
+    for (i, fragment) in fragments.iter().enumerate() {
+        let folded = super::find::fold(&fragment.text);
+        found.extend(super::find::ranges(&folded, &highlight.query).map(|range| (i, range, false)));
+    }
+    if let Some(current) = highlight.current {
+        if let Some(last) = found.len().checked_sub(1) {
+            found[current.min(last)].2 = true;
+        }
+    }
+    (highlight, found)
+}
+
 // When the pointer is in a gap, use the closest text fragment. This also
 // handles a drag past either end of the message and side-by-side table cells.
 fn locate(fragments: &[Fragment], at: Point<Pixels>) -> Position {
@@ -424,7 +460,9 @@ impl Fragment {
         }
     }
 
-    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) {
+    /// Fill `range` and return the bounds of its first row.
+    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) -> Option<Bounds<Pixels>> {
+        let mut first = None;
         self.rows(|layout, offset, row, bounds| {
             let start = row.start.max(range.start.saturating_sub(offset));
             let end = row.end.min(range.end.saturating_sub(offset));
@@ -436,7 +474,9 @@ impl Fragment {
                     size(right - left, bounds.size.height),
                 );
                 window.paint_quad(fill(bounds, color));
+                first.get_or_insert(bounds);
             }
         });
+        first
     }
 }

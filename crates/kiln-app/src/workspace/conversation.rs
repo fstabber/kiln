@@ -147,6 +147,7 @@ impl Workspace {
         let root = m.checkout_dir.clone().or_else(|| self.checkout_dir(id));
         let scratch_dir = self.scratch_dir(id);
         let mut document = selection::Document::new(self.output_selection.clone(), ix);
+        document.highlight(self.find_highlight(ix));
         let content = match (&m.tool, m.role) {
             (Some(name), _) => {
                 if shell::is_shell(name) && self.open_tools.contains(&(id, ix)) {

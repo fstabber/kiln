@@ -44,6 +44,16 @@ impl Workspace {
                 self.panel_mut(id).open = *open;
             }
             Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
+            Action::Find { text, next } => {
+                self.selected.ok_or("find needs a conversation scene")?;
+                self.find.open = true;
+                self.refresh_find();
+                self.find.input.update(cx, |input, cx| input.set_text(&prefix(text, progress), cx));
+                self.find_changed(cx);
+                for _ in 0..*next {
+                    self.step_find(1, cx);
+                }
+            }
             Action::Question => self.preview_request(QUESTIONS)?,
             Action::Approval => self.preview_request(COMMAND)?,
             Action::Background => {

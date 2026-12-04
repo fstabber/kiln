@@ -47,8 +47,7 @@ impl Workspace {
     /// The details card floating in the conversation's top-right corner, when shown.
     pub(super) fn floating_details(&self, thread: &Thread, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.store.settings.thread_details.then(|| {
-            div().absolute().top_3().right_3().max_h_full()
-                .child(self.details_card(thread, cx))
+            div().flex_shrink(1.).min_h_0().child(self.details_card(thread, cx))
         })
     }
 

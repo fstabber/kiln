@@ -4,6 +4,7 @@ mod changes;
 mod events;
 mod goal;
 mod details;
+mod find;
 mod home;
 pub(crate) use details::app_icon;
 mod panel;
@@ -221,6 +222,8 @@ pub struct Workspace {
     /// scrolls up.
     transcript: ListState,
     output_selection: Rc<selection::Selection>,
+    /// Find in the conversation.
+    find: find::Find,
     /// The conversation's rows, in the order shown.
     entries: Vec<Entry>,
     /// Thread `transcript` was built for; `None` forces a jump to the latest message.
@@ -476,6 +479,16 @@ impl Workspace {
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
+        let find_input = cx.new(|cx| TextInput::new("Find in conversation", window, cx));
+        cx.subscribe(&find_input, |this, _, ev, cx| match ev {
+            InputEvent::Changed => this.find_changed(cx),
+            InputEvent::Submit => this.step_find(1, cx),
+            InputEvent::SubmitAlternate => this.step_find(-1, cx),
+            InputEvent::Recall(text_input::Recall::Older) => this.step_find(-1, cx),
+            InputEvent::Recall(text_input::Recall::Newer) => this.step_find(1, cx),
+            InputEvent::CaretMoved | InputEvent::Images(_) => {}
+        })
+        .detach();
         let rename_input = cx.new(|cx| TextInput::new("Thread title", window, cx));
         cx.subscribe_in(&rename_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.finish_rename(true, window, cx),
@@ -554,6 +567,7 @@ impl Workspace {
             icon_load: Task::ready(()),
             transcript: ListState::new(0, ListAlignment::Bottom, px(400.)),
             output_selection: Rc::new(selection::Selection::new(cx)),
+            find: find::Find::new(find_input),
             entries: Vec::new(),
             transcript_thread: None,
             transcript_built: None,
@@ -988,6 +1002,8 @@ impl Workspace {
             self.dismissed_file_query = self.input.read(cx).reference_query();
             self.file_suggestions.clear();
             cx.notify();
+        } else if self.find.open {
+            self.close_find(window, cx);
         } else if let Some(id) = self.selected {
             self.stop(id, cx);
         }
@@ -2293,7 +2309,9 @@ impl Workspace {
                 .key_context("Transcript")
                 .on_action(cx.listener(|this, _: &text_input::Copy, _, cx| this.output_selection.copy(cx)))
                 .child(messages)
-                .children(self.floating_details(thread, cx)))
+                .child(div().absolute().top_3().right_3().bottom_3().flex().flex_col().items_end().gap_2()
+                    .children(self.find_bar(cx))
+                    .children(self.floating_details(thread, cx))))
             .child(self.question_card(id, cx))
             .child(self.approval_cards(id, cx))
             .child(self.goal_panel(thread, cx))
@@ -2356,7 +2374,7 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input] {
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.find.input] {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),
@@ -2374,6 +2392,7 @@ impl Render for Workspace {
             self.refresh_changes(cx);
         }
         self.sync_transcript();
+        self.refresh_find();
         self.sync_answer_input(cx);
         #[cfg(feature = "preview")]
         if let Some(content) = self.preview_content(window, cx) {

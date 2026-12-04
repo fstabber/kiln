@@ -71,6 +71,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `view` | `view`: one of the view names above | Change the focused view. |
 | `panel` | `open`: boolean | Show or hide the changes panel in workspace view. |
 | `scroll` | `pixels`: number | Scroll the transcript by logical pixels. |
+| `find` | `text`, optional `next` (number) | Find text in the conversation and step to a later occurrence. |
 | `usage` | `tab`: `limits`, `activity` or `spend`; optional `hover` (chart column), `confirm` (boolean) | Open the Usage dialog on sample data. |
 | `update` | `state`: `available`, `downloading`, `ready` or `failed` | Open General settings with a sample update, also shown in the sidebar. |
 | `interrupted` | — | Show a failed turn with a partial reply, held follow-up, and recovery actions. |

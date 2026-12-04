@@ -24,6 +24,12 @@ pub(crate) enum Action {
     View { view: View },
     Panel { open: bool },
     Scroll { pixels: f32 },
+    /// Find `text` in the conversation, then step `next` occurrences on.
+    Find {
+        text: String,
+        #[serde(default)]
+        next: usize,
+    },
     /// Open the Usage dialog on sample data: `limits`, `activity` or `spend`.
     Usage {
         tab: String,
