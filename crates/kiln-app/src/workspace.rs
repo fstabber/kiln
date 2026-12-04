@@ -12,6 +12,8 @@ use panel::{Panel, Tab};
 mod checkout_menu;
 mod composer;
 mod model_picker;
+mod pickers;
+mod history;
 mod conversation;
 mod project_icon;
 mod project_menu;
@@ -214,6 +216,15 @@ pub struct Workspace {
     /// Checked-out branch of each project folder that is in a repository.
     pub(crate) branches: HashMap<PathBuf, String>,
     checkout_choices: Vec<worktree::Listed>,
+    /// The local branches of the shown thread's checkout, for the branch menu.
+    branch_choices: Vec<String>,
+    /// Holds the keyboard while a footer or toolbar menu is open.
+    menu_focus: FocusHandle,
+    /// The row of the open menu that Enter picks.
+    menu_highlight: usize,
+    branch_scroll: gpui::ScrollHandle,
+    /// The threads shown before, for going back and forward.
+    history: history::History,
     /// Icon of each project folder that ships one.
     pub(crate) icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// The icon lookup in progress; starting another cancels it.
@@ -291,6 +302,8 @@ pub(crate) enum Menu {
     Permissions,
     Project,
     Checkout,
+    /// The local branches of the thread's checkout.
+    Branch,
     /// A sidebar thread's context menu.
     Thread { id: u64 },
     PanelAdd,
@@ -563,6 +576,11 @@ impl Workspace {
             thread_list: ListState::new(0, ListAlignment::Top, px(200.)),
             branches: HashMap::new(),
             checkout_choices: vec![],
+            branch_choices: vec![],
+            menu_focus: cx.focus_handle(),
+            menu_highlight: 0,
+            branch_scroll: gpui::ScrollHandle::new(),
+            history: history::History::default(),
             icons: HashMap::new(),
             icon_load: Task::ready(()),
             transcript: ListState::new(0, ListAlignment::Bottom, px(400.)),
@@ -805,11 +823,33 @@ impl Workspace {
     /// thread the sidebar hides. The thread left behind is discarded if
     /// nothing was sent or typed in it.
     pub(crate) fn select(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        self.show_thread(id, true, cx);
+    }
+
+    /// Go back or forward through the threads shown before.
+    pub(crate) fn navigate(&mut self, back: bool, cx: &mut Context<Self>) {
+        let store = &self.store;
+        let open = |id| store.can_open(id);
+        let target = if back {
+            self.history.back(self.selected, open)
+        } else {
+            self.history.forward(self.selected, open)
+        };
+        if target.is_some() {
+            self.show_thread(target, false, cx);
+        }
+    }
+
+    /// `select`, which also remembers the thread left when `remember`.
+    fn show_thread(&mut self, id: Option<u64>, remember: bool, cx: &mut Context<Self>) {
         let id = id.filter(|&id| self.store.can_open(id));
         let left = self.selected.filter(|&old| {
             Some(old) != id && !self.attachment_jobs.contains(&old) && self.store.thread(old).is_some_and(Thread::is_untouched)
         });
         let switched = self.selected != id;
+        if let Some(old) = self.selected.filter(|_| switched && remember) {
+            self.history.leave(old);
+        }
         self.selected = id;
         if let Some(thread) = id.and_then(|id| self.store.thread_mut(id)) {
             thread.unread = false;
@@ -2202,15 +2242,17 @@ impl Workspace {
     /// menu, including on its button, so one click only closes the menu.
     pub(crate) fn backdrop(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
+        let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.menu = None;
+            // The menu that held the keyboard is going away.
+            if this.menu_focus.is_focused(window) {
+                window.focus(&this.input.focus_handle(cx), cx);
+            }
+            cx.notify();
+        };
         let layer = div().id("menu-backdrop").w(viewport.width).h(viewport.height).occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
-                this.menu = None;
-                cx.notify();
-            }));
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| close(this, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| close(this, window, cx)));
         deferred(
             anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.)))
                 .child(layer),

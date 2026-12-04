@@ -3,6 +3,7 @@
 use super::*;
 use assets::Icon;
 use gpui::{Anchor, CursorStyle, MouseMoveEvent};
+use kiln_core::store::SavedTab;
 
 /// Narrowest the panel gets; the thread keeps at least `THREAD_MIN` between the sidebars.
 const MIN_WIDTH: f32 = 320.;
@@ -22,6 +23,8 @@ pub(super) enum Edge {
     Panel,
 }
 const TAB_MAX_WIDTH: f32 = 180.;
+/// How many closed tabs each panel can reopen.
+const CLOSED_LIMIT: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Tab {
@@ -37,6 +40,8 @@ pub(super) struct Panel {
     pub open: bool,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
+    /// Closed tabs, the latest last, for reopening.
+    pub closed: Vec<kiln_core::store::SavedTab>,
 }
 
 impl Panel {
@@ -55,7 +60,6 @@ impl Panel {
 }
 
 pub(super) fn restore(store: &Store) -> HashMap<u64, Panel> {
-    use kiln_core::store::SavedTab;
     store.workspace.panels.iter().filter(|(id, _)| store.thread(**id).is_some()).map(|(&id, saved)| {
         let tabs: Vec<_> = saved.tabs.iter().map(|tab| match tab {
             SavedTab::Changes => Tab::Changes,
@@ -65,12 +69,12 @@ pub(super) fn restore(store: &Store) -> HashMap<u64, Panel> {
             },
         }).collect();
         let active = saved.active.filter(|&i| i < tabs.len()).or((!tabs.is_empty()).then_some(0));
-        (id, Panel { open: saved.open, tabs, active })
+        (id, Panel { open: saved.open, tabs, active, closed: Vec::new() })
     }).collect()
 }
 
 pub(super) fn snapshot(selected: Option<u64>, panels: &HashMap<u64, Panel>, store: &Store) -> kiln_core::store::WorkspaceLayout {
-    use kiln_core::store::{SavedPanel, SavedTab, WorkspaceLayout};
+    use kiln_core::store::{SavedPanel, WorkspaceLayout};
     let panels = panels.iter().filter(|(id, _)| store.thread(**id).is_some()).map(|(&id, panel)| {
         let tabs = panel.tabs.iter().map(|tab| match tab {
             Tab::Changes => SavedTab::Changes,
@@ -164,8 +168,18 @@ impl Workspace {
         if index >= panel.tabs.len() {
             return;
         }
-        if let Tab::Browser { id: tab, .. } = panel.tabs.remove(index) {
-            crate::browser::close(tab);
+        let closed = match panel.tabs.remove(index) {
+            Tab::Changes => SavedTab::Changes,
+            Tab::Diff(path) => SavedTab::Diff(path),
+            Tab::Browser { id: tab, title } => {
+                let url = crate::browser::url(tab);
+                crate::browser::close(tab);
+                SavedTab::Browser { title: title.to_string(), url }
+            }
+        };
+        panel.closed.push(closed);
+        if panel.closed.len() > CLOSED_LIMIT {
+            panel.closed.remove(0);
         }
         // Like a browser: the tab to the right takes over, else the one to the left.
         panel.active = match panel.active {
@@ -180,6 +194,40 @@ impl Workspace {
         self.sync_diff();
         self.save();
         cx.notify();
+    }
+
+    /// The shown thread's active tab while its panel is open.
+    fn shown_tab(&self) -> Option<(u64, usize)> {
+        let id = self.selected?;
+        Some((id, self.panel(id).filter(|panel| panel.open)?.active?))
+    }
+
+    pub(crate) fn can_close_tab(&self) -> bool {
+        self.shown_tab().is_some()
+    }
+
+    pub(crate) fn can_reopen_tab(&self) -> bool {
+        self.selected.and_then(|id| self.panel(id)).is_some_and(|panel| !panel.closed.is_empty())
+    }
+
+    /// Close the shown thread's active tab while its panel is open.
+    pub(crate) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, index)) = self.shown_tab() {
+            self.close_tab(id, index, window, cx);
+        }
+    }
+
+    /// Open the shown thread's most recently closed tab again. A browser
+    /// tab comes back at its last address, as a fresh page.
+    pub(crate) fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let Some(closed) = self.panels.get_mut(&id).and_then(|panel| panel.closed.pop()) else { return };
+        let tab = match closed {
+            SavedTab::Changes => Tab::Changes,
+            SavedTab::Diff(path) => Tab::Diff(path),
+            SavedTab::Browser { title, url } => Tab::Browser { id: crate::browser::restore(id, &url), title: title.into() },
+        };
+        self.open_tab(id, tab, cx);
     }
 
     pub(super) fn apply_browser_event(&mut self, event: crate::browser::Event, cx: &mut Context<Self>) {
@@ -346,6 +394,7 @@ impl Workspace {
                         .text_color(theme.muted)
                         .hover(|d| d.bg(theme.hover).text_color(theme.text))
                         .child(assets::icon(Icon::X, 11.))
+                        .when(active, |d| d.tooltip(tip(format!("Close · {}", crate::commands::hint("w")), theme)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab(id, index, window, cx);
@@ -452,6 +501,7 @@ mod tests {
             open: true,
             tabs: vec![Tab::Changes, Tab::Diff("a.rs".into()), Tab::Diff("b.rs".into())],
             active: Some(2),
+            closed: Vec::new(),
         };
         panel.retain(|tab| *tab != Tab::Diff("a.rs".into()));
         assert_eq!(panel.active_tab(), Some(&Tab::Diff("b.rs".into())));

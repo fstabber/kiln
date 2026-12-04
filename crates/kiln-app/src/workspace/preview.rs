@@ -77,6 +77,12 @@ impl Workspace {
                 self.transcript_built = None;
             }
             Action::Permissions => self.menu = Some(Menu::Permissions),
+            Action::Effort { down } => {
+                self.menu = Some(Menu::Effort);
+                self.reset_menu_highlight();
+                let count = self.menu_choices().len().max(1);
+                self.menu_highlight = (self.menu_highlight + down) % count;
+            }
             Action::Models { search } => {
                 let direct = [
                     ("anthropic", "Anthropic", ["Claude Opus 4.5", "Claude Sonnet 4.5", "Claude Haiku 4.5"].as_slice()),

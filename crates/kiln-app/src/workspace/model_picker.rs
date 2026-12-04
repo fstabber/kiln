@@ -365,6 +365,7 @@ impl Workspace {
         let agent = self.picker_agent(thread);
         let state = Menu::Model { agent };
         let button = self.footer_button("model-picker", state, cx)
+            .tooltip(crate::tooltip::tip(format!("Model · {}", crate::commands::hint("shift-m")), theme))
             .child(agent_icon(thread.agent, 13., theme.text))
             .child(div().font_weight(FontWeight::MEDIUM).child(thread.model_name().to_string()));
         if self.menu != Some(state) {

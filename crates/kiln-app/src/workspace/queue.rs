@@ -39,7 +39,7 @@ impl Workspace {
         self.turns.get(&id).and_then(|turn| turn.queued_steer)
     }
 
-    pub(super) fn steer_oldest_queued(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn steer_oldest_queued(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected {
             self.steer_queued(id, 0, cx);
         }

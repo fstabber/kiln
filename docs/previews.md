@@ -84,6 +84,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `background` | — | Leave two sample commands running in the background of the shown thread, with the turn waiting on them. |
 | `always` | — | Always allow the approval request in front for the rest of the thread. |
 | `permissions` | — | Open the shown thread's Permissions menu. |
+| `effort` | optional `down` | Open the shown thread's reasoning effort menu, moving the keyboard highlight `down` rows. |
 | `models` | optional `search` | Open the model picker on sample OpenCode models, optionally filtered. |
 | `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `pin` | — | Pin the shown thread, with its Undo notice. |

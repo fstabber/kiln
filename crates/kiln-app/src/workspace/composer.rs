@@ -1,4 +1,6 @@
+use super::pickers::Pick;
 use super::{centered, permission_label, FileIndex, Menu, Workspace, MENU_ROW_HEIGHT, REFRESH};
+use crate::commands::hint;
 use crate::theme::Theme;
 use crate::tooltip::tip;
 use crate::{assets, file_reference, media};
@@ -16,6 +18,28 @@ use std::time::{Duration, Instant};
 
 /// Picks one rule out of a thread's policy.
 type Rule = fn(&mut Policy) -> &mut Decision;
+
+const DECISIONS: [Decision; 3] = [Decision::Ask, Decision::Allow, Decision::Deny];
+
+/// The Manual rules the permission menu offers, as key, label, current
+/// decision, the decisions to choose from, and the rule.
+pub(super) fn policy_rows(thread: &Thread) -> [(&'static str, &'static str, Decision, &'static [Decision], Rule); 4] {
+    let codex = thread.agent == Agent::Codex;
+    let web = if codex { "Web search" } else { "Web search and fetch" };
+    // Codex cannot ask about web search, so asking means no search.
+    let network = match thread.policy.network {
+        Decision::Ask if codex => Decision::Deny,
+        network => network,
+    };
+    let web_choices: &'static [Decision] = if codex { &[Decision::Allow, Decision::Deny] } else { &DECISIONS };
+    [
+        ("policy-exec", "Commands", thread.policy.exec, &DECISIONS, |p| &mut p.exec),
+        ("policy-project", "Project files", thread.policy.project_files,
+            &[Decision::Ask, Decision::Allow], |p| &mut p.project_files),
+        ("policy-outside", "Outside the project", thread.policy.outside_files, &DECISIONS, |p| &mut p.outside_files),
+        ("policy-web", web, network, web_choices, |p| &mut p.network),
+    ]
+}
 
 impl Workspace {
     pub(super) fn suggest_files(&mut self, cx: &mut Context<Self>) {
@@ -243,7 +267,7 @@ impl Workspace {
         self.input.update(cx, |input, cx| input.clear(cx));
     }
 
-    fn set_effort(&mut self, id: u64, effort: Effort, cx: &mut Context<Self>) {
+    pub(super) fn set_effort(&mut self, id: u64, effort: Effort, cx: &mut Context<Self>) {
         if self.store.select_effort(id, effort) {
             self.save();
             cx.notify();
@@ -253,23 +277,24 @@ impl Workspace {
     /// Reasoning level picker beside the model; applies from the next turn.
     fn effort_picker(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button = self.footer_button("effort-picker", Menu::Effort, cx)
+            .tooltip(tip(format!("Reasoning effort · {}", hint("shift-e")), self.theme))
             .child(assets::icon(assets::Icon::Brain, 13.).text_color(self.theme.muted))
             .child(div().font_weight(FontWeight::MEDIUM).child(thread.effort().name()));
         if self.menu != Some(Menu::Effort) {
             return self.footer_picker(button, None, window, cx);
         }
-        let id = thread.id;
+        let picks = self.menu_choices();
         let mut menu = self.menu_panel("effort-menu", "Reasoning");
         for &effort in thread.agent.efforts(thread.model()) {
             let key = SharedString::from(format!("effort-{}", effort.id()));
+            let pick = Pick::Effort(effort);
             menu = menu.child(
                 self.menu_item(key, None, effort.name(), None, thread.effort() == effort)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.set_effort(id, effort, cx);
-                    })),
+                    .when(self.highlighted(&picks, &pick), |d| d.bg(self.theme.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.apply_pick(pick.clone(), window, cx))),
             );
         }
+        let menu = self.picker_keys(menu, cx);
         self.footer_picker(button, Some(menu), window, cx)
     }
 
@@ -286,12 +311,7 @@ impl Workspace {
             .rounded_md().text_xs().cursor_pointer()
             .when(open, |d| d.bg(theme.selected).text_color(theme.text))
             .when(!open, |d| d.text_color(theme.muted).hover(|h| h.bg(theme.hover).text_color(theme.text)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_menu(menu, cx);
-                if matches!(menu, Menu::Model { .. }) && this.menu == Some(menu) {
-                    this.model_menu_opened(window, cx);
-                }
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_picker(menu, window, cx)))
     }
 
     /// Finish a footer dropdown, showing `menu` above its button when open.
@@ -316,7 +336,7 @@ impl Workspace {
             ))
     }
 
-    fn set_permission_mode(&mut self, id: u64, mode: PermissionMode) {
+    pub(super) fn set_permission_mode(&mut self, id: u64, mode: PermissionMode) {
         let Some(thread) = self.store.thread_mut(id) else { return };
         if thread.status == Status::Running
             || thread.permission_mode == mode
@@ -328,7 +348,7 @@ impl Workspace {
         self.save();
     }
 
-    fn set_policy(&mut self, id: u64, rule: Rule, decision: Decision) {
+    pub(super) fn set_policy(&mut self, id: u64, rule: Rule, decision: Decision) {
         let Some(thread) = self.store.thread_mut(id) else { return };
         if thread.status == Status::Running || thread.permission_mode != PermissionMode::Manual {
             return;
@@ -347,12 +367,14 @@ impl Workspace {
         let (icon, color) = permission_icon(mode, theme);
         let label = div().font_weight(FontWeight::MEDIUM).child(permission_label(mode));
         let button = self.footer_button("permission-picker", Menu::Permissions, cx)
+            .tooltip(tip(format!("Permissions · {}", hint("shift-a")), theme))
             .child(assets::icon(icon, 13.).text_color(color))
             .child(label);
         if self.menu != Some(Menu::Permissions) {
             return self.footer_picker(button, None, window, cx).into_any_element();
         }
         let id = thread.id;
+        let picks = self.menu_choices();
         let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(300.));
         for &choice in thread.agent.permission_modes() {
             let (key, detail) = match choice {
@@ -361,39 +383,21 @@ impl Workspace {
                 PermissionMode::FullAccess => ("permissions-full", "Run tools without asking"),
             };
             let (icon, color) = permission_icon(choice, theme);
+            let pick = Pick::Permission(choice);
             menu = menu.child(
                 self.icon_menu_item(key, icon, color, permission_label(choice), Some(detail), mode == choice)
+                    .when(self.highlighted(&picks, &pick), |d| d.bg(theme.hover))
                     // The mode applies from the next turn, so it stays put while one runs.
                     .when(running, |d| d.opacity(0.5))
                     .when(!running, |d| d.cursor_pointer().hover(|h| h.bg(theme.hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.set_permission_mode(id, choice);
-                            cx.notify();
-                        }))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.apply_pick(pick.clone(), window, cx)))),
             );
         }
         if mode == PermissionMode::Manual {
-            let codex = thread.agent == Agent::Codex;
             menu = menu.child(self.menu_heading("Ask before"));
-            let web = if codex { "Web search" } else { "Web search and fetch" };
-            // Codex cannot ask about web search, so asking means no search.
-            let network = match thread.policy.network {
-                Decision::Ask if codex => Decision::Deny,
-                network => network,
-            };
-            let web_choices: &[Decision] =
-                if codex { &[Decision::Allow, Decision::Deny] } else { &[Decision::Ask, Decision::Allow, Decision::Deny] };
-            let all = [Decision::Ask, Decision::Allow, Decision::Deny];
-            let rows: [(&'static str, &'static str, Decision, &[Decision], Rule); 4] = [
-                ("policy-exec", "Commands", thread.policy.exec, &all, |p| &mut p.exec),
-                ("policy-project", "Project files", thread.policy.project_files,
-                    &[Decision::Ask, Decision::Allow], |p| &mut p.project_files),
-                ("policy-outside", "Outside the project", thread.policy.outside_files, &all, |p| &mut p.outside_files),
-                ("policy-web", web, network, web_choices, |p| &mut p.network),
-            ];
-            for (key, label, current, choices, rule) in rows {
-                menu = menu.child(self.policy_row(id, key, label, current, choices, rule, !running, cx));
+            for (row, (key, label, current, choices, rule)) in policy_rows(thread).into_iter().enumerate() {
+                menu = menu.child(self.policy_row(id, key, label, current, choices, rule, !running, cx)
+                    .when(self.highlighted(&picks, &Pick::Policy(row)), |d| d.bg(theme.hover)));
             }
         }
         if !thread.grants.is_empty() {
@@ -401,7 +405,8 @@ impl Workspace {
             for (n, grant) in thread.grants.iter().enumerate() {
                 let revoked = grant.clone();
                 menu = menu.child(
-                    div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().text_sm().text_color(theme.text)
+                    div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().rounded_md().text_sm().text_color(theme.text)
+                        .when(self.highlighted(&picks, &Pick::Revoke(n)), |d| d.bg(theme.hover))
                         .child(div().flex_1().min_w_0().truncate().child(grant.tool.clone()))
                         .child(div().text_xs().text_color(theme.muted).child(grant.capability.label()))
                         .child(
@@ -417,6 +422,7 @@ impl Workspace {
         }
         let note = if running { "Settings change after this turn." } else { "Changes apply to the next turn." };
         menu = menu.child(div().px_2().pt_1p5().pb_1().text_xs().text_color(theme.muted).child(note));
+        let menu = self.picker_keys(menu, cx);
         self.footer_picker(button, Some(menu), window, cx).into_any_element()
     }
 
@@ -462,7 +468,7 @@ impl Workspace {
                     .child(text),
             );
         }
-        div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().text_sm().text_color(theme.text)
+        div().flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT)).px_2().rounded_md().text_sm().text_color(theme.text)
             .when(!enabled, |d| d.opacity(0.6))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(chips)
@@ -557,7 +563,7 @@ impl Workspace {
                 )
                 .when(running || i == 0, |d| {
                     let label = if running && i == 0 {
-                        format!("Send now ({})", crate::commands::hint("shift-enter")).into()
+                        format!("Send now ({})", hint("shift-enter")).into()
                     } else {
                         "Send now".into()
                     };

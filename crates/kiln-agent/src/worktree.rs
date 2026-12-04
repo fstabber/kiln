@@ -357,6 +357,23 @@ fn canonical(path: PathBuf) -> PathBuf {
     }
 }
 
+/// The local branches of the repository at `dir`, most recently committed first.
+pub fn branches(dir: &Path) -> io::Result<Vec<String>> {
+    let out = run(git(dir).args([
+        "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads",
+    ]))?;
+    Ok(out.lines().map(str::to_owned).collect())
+}
+
+/// Check out the local `branch` in the working tree at `dir`. Git refuses when
+/// that would overwrite uncommitted work or the branch is checked out elsewhere.
+pub fn switch(dir: &Path, branch: &str) -> io::Result<()> {
+    if branch.starts_with('-') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a branch name"));
+    }
+    run(git(dir).args(["switch", "-q", branch])).map(drop)
+}
+
 /// Where Kiln keeps the worktrees of the project named `project`.
 pub fn root(data_dir: &Path, project: &str) -> PathBuf {
     let name: String = project
@@ -481,6 +498,34 @@ mod tests {
         remove(&repo, b).unwrap();
         assert!(list(&repo, &root).unwrap().is_empty());
         let _ = fs::remove_dir_all(repo.parent().unwrap());
+    }
+
+    #[test]
+    fn switches_branches_without_losing_work() {
+        let repo = repo("switch");
+        let root = repo.parent().unwrap().join("trees");
+        run(git(&repo).args(["branch", "topic"])).unwrap();
+        let mut listed = branches(&repo).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["main", "topic"]);
+
+        switch(&repo, "topic").unwrap();
+        assert_eq!(crate::project::branch(&repo).as_deref(), Some("topic"));
+        assert!(switch(&repo, "missing").is_err());
+        assert_eq!(switch(&repo, "-f").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        // A branch checked out in a worktree cannot be checked out again.
+        create(&repo, &root, &plan("busy", Base::Head, false)).unwrap();
+        assert!(switch(&repo, "busy").is_err());
+
+        // Uncommitted work that the other branch would overwrite stays put.
+        run(git(&repo).args(["switch", "-q", "main"])).unwrap();
+        fs::write(repo.join("a.txt"), "changed on main").unwrap();
+        run(git(&repo).args(["commit", "-q", "-am", "main"])).unwrap();
+        fs::write(repo.join("a.txt"), "uncommitted").unwrap();
+        assert!(switch(&repo, "topic").is_err());
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "uncommitted");
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
     }
 
     #[test]

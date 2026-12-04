@@ -61,6 +61,12 @@ pub(crate) enum Action {
     Always,
     /// Open the shown thread's Permissions menu.
     Permissions,
+    /// Open the shown thread's reasoning effort menu, with the highlight
+    /// moved `down` rows from the current effort as the arrow keys do.
+    Effort {
+        #[serde(default)]
+        down: usize,
+    },
     /// Open the model picker on sample OpenCode models, optionally searching.
     Models {
         #[serde(default)]

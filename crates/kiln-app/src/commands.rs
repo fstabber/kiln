@@ -1,6 +1,6 @@
 //! Keyboard shortcuts, the application menu, and the command palette.
 use crate::workspace::sidebar::{Row, NO_PROJECT};
-use crate::workspace::Workspace;
+use crate::workspace::{self, Workspace};
 use gpui::{
     actions, div, prelude::*, px, relative, rgba, App, Context, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, Menu, MenuItem, OsAction, ScrollHandle, SharedString, Window,
@@ -31,6 +31,27 @@ actions!(
         FindInConversation,
         FindNext,
         FindPrevious,
+        PickModel,
+        PickEffort,
+        PickPermissions,
+        PickCheckout,
+        PickBranch,
+        NewThreadWithoutProject,
+        NavigateBack,
+        NavigateForward,
+        CloseTab,
+        ReopenClosedTab,
+        RenameThread,
+        RegenerateTitle,
+        GoToThread1,
+        GoToThread2,
+        GoToThread3,
+        GoToThread4,
+        GoToThread5,
+        GoToThread6,
+        GoToThread7,
+        GoToThread8,
+        GoToThread9,
     ]
 );
 
@@ -54,6 +75,20 @@ pub(crate) enum Command {
     ThreadDetails,
     RenameThread,
     Find,
+    RegenerateTitle,
+    PickModel,
+    PickEffort,
+    PickPermissions,
+    PickCheckout,
+    PickBranch,
+    NewThreadWithoutProject,
+    /// The thread at this place in the sidebar, counting from 0.
+    GoToThread(usize),
+    Back,
+    Forward,
+    CloseTab,
+    ReopenClosedTab,
+    SteerQueued,
 }
 
 /// A command as the palette lists it. `chord` is the shortcut after the
@@ -67,16 +102,28 @@ struct Entry {
 const ENTRIES: &[Entry] = &[
     Entry { command: Command::GoTo, label: "Go to…", chord: None },
     Entry { command: Command::NewThread, label: "New thread", chord: Some("n") },
+    Entry { command: Command::NewThreadWithoutProject, label: "New thread without a project", chord: Some("alt-n") },
     Entry { command: Command::NextThread, label: "Next thread", chord: Some("alt-down") },
     Entry { command: Command::PreviousThread, label: "Previous thread", chord: Some("alt-up") },
+    Entry { command: Command::Back, label: "Back to the previous thread shown", chord: Some("[") },
+    Entry { command: Command::Forward, label: "Forward to the next thread shown", chord: Some("]") },
     Entry { command: Command::FocusComposer, label: "Focus the composer", chord: Some("l") },
+    Entry { command: Command::PickModel, label: "Choose model…", chord: Some("shift-m") },
+    Entry { command: Command::PickEffort, label: "Choose reasoning effort…", chord: Some("shift-e") },
+    Entry { command: Command::PickPermissions, label: "Choose permissions…", chord: Some("shift-a") },
+    Entry { command: Command::PickCheckout, label: "Choose checkout or worktree…", chord: Some("shift-x") },
+    Entry { command: Command::PickBranch, label: "Switch Git branch…", chord: Some("shift-b") },
+    Entry { command: Command::SteerQueued, label: "Send the first queued message now", chord: Some("shift-enter") },
     Entry { command: Command::StopTurn, label: "Stop the running turn", chord: None },
     Entry { command: Command::AddProject, label: "Add project", chord: Some("o") },
     Entry { command: Command::TogglePanel, label: "Show or hide the side panel", chord: Some("b") },
     Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
+    Entry { command: Command::CloseTab, label: "Close the panel tab", chord: Some("w") },
+    Entry { command: Command::ReopenClosedTab, label: "Reopen the closed panel tab", chord: Some("shift-t") },
     Entry { command: Command::ThreadDetails, label: "Thread details", chord: Some("i") },
     Entry { command: Command::Find, label: "Find in conversation", chord: Some("f") },
     Entry { command: Command::RenameThread, label: "Rename thread", chord: None },
+    Entry { command: Command::RegenerateTitle, label: "Regenerate thread title", chord: None },
     Entry { command: Command::OpenSettings, label: "Open settings", chord: Some(",") },
     Entry { command: Command::ShowUsage, label: "Show usage limits", chord: None },
     Entry { command: Command::Minimize, label: "Minimize window", chord: Some("m") },
@@ -95,9 +142,11 @@ pub(crate) fn hint(chord: &str) -> String {
             ("alt", false) => "Alt+",
             ("up", _) => "↑",
             ("down", _) => "↓",
+            ("enter", true) => "↩",
+            ("enter", false) => "Enter",
             _ => "",
         });
-        if !matches!(part, "shift" | "alt" | "up" | "down") {
+        if !matches!(part, "shift" | "alt" | "up" | "down" | "enter") {
             text.push_str(&part.to_uppercase());
         }
     }
@@ -129,6 +178,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("f"), FindInConversation, Some("Thread")),
         KeyBinding::new(key("g"), FindNext, Some("Thread")),
         KeyBinding::new(key("shift-g"), FindPrevious, Some("Thread")),
+        KeyBinding::new(key("shift-m"), PickModel, None),
+        KeyBinding::new(key("shift-e"), PickEffort, None),
+        KeyBinding::new(key("shift-a"), PickPermissions, None),
+        KeyBinding::new(key("shift-x"), PickCheckout, None),
+        KeyBinding::new(key("shift-b"), PickBranch, None),
+        KeyBinding::new(key("alt-n"), NewThreadWithoutProject, None),
+        KeyBinding::new(key("["), NavigateBack, None),
+        KeyBinding::new(key("]"), NavigateForward, None),
+        KeyBinding::new(key("w"), CloseTab, None),
+        KeyBinding::new(key("shift-t"), ReopenClosedTab, None),
+        KeyBinding::new(key("1"), GoToThread1, None),
+        KeyBinding::new(key("2"), GoToThread2, None),
+        KeyBinding::new(key("3"), GoToThread3, None),
+        KeyBinding::new(key("4"), GoToThread4, None),
+        KeyBinding::new(key("5"), GoToThread5, None),
+        KeyBinding::new(key("6"), GoToThread6, None),
+        KeyBinding::new(key("7"), GoToThread7, None),
+        KeyBinding::new(key("8"), GoToThread8, None),
+        KeyBinding::new(key("9"), GoToThread9, None),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
@@ -168,7 +236,11 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Thread", NewThread),
+            MenuItem::action("New Thread Without a Project", NewThreadWithoutProject),
             MenuItem::action("Add Project…", AddProject),
+            MenuItem::separator(),
+            MenuItem::action("Close Panel Tab", CloseTab),
+            MenuItem::action("Reopen Closed Panel Tab", ReopenClosedTab),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Cut", crate::text_input::Cut, OsAction::Cut),
@@ -179,9 +251,25 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("Go").items([
             MenuItem::action("Command Palette…", OpenCommandPalette),
             MenuItem::separator(),
+            MenuItem::action("Back", NavigateBack),
+            MenuItem::action("Forward", NavigateForward),
+            MenuItem::separator(),
             MenuItem::action("Next Thread", NextThread),
             MenuItem::action("Previous Thread", PreviousThread),
             MenuItem::action("Focus the Composer", FocusComposer),
+        ]),
+        Menu::new("Thread").items([
+            MenuItem::action("Choose Model…", PickModel),
+            MenuItem::action("Choose Reasoning Effort…", PickEffort),
+            MenuItem::action("Choose Permissions…", PickPermissions),
+            MenuItem::action("Choose Checkout or Worktree…", PickCheckout),
+            MenuItem::action("Switch Git Branch…", PickBranch),
+            MenuItem::separator(),
+            MenuItem::action("Send the First Queued Message Now", SteerOldestQueued),
+            MenuItem::action("Stop the Running Turn", StopTurn),
+            MenuItem::separator(),
+            MenuItem::action("Rename Thread", RenameThread),
+            MenuItem::action("Regenerate Title", RegenerateTitle),
         ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
     ]);
@@ -276,6 +364,55 @@ impl Workspace {
                 }
             }
             Command::Find => self.open_find(window, cx),
+            Command::RegenerateTitle => {
+                if let Some(id) = self.selected {
+                    self.regenerate_title(id, cx);
+                }
+            }
+            Command::PickModel => {
+                if let Some(thread) = self.selected.and_then(|id| self.store.thread(id)) {
+                    let agent = thread.agent;
+                    self.open_picker(workspace::Menu::Model { agent }, window, cx);
+                }
+            }
+            Command::PickEffort => self.open_picker(workspace::Menu::Effort, window, cx),
+            Command::PickPermissions => self.open_picker(workspace::Menu::Permissions, window, cx),
+            Command::PickCheckout => self.open_picker(workspace::Menu::Checkout, window, cx),
+            Command::PickBranch => self.open_picker(workspace::Menu::Branch, window, cx),
+            Command::NewThreadWithoutProject => {
+                self.new_thread(None, cx);
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
+            Command::GoToThread(index) => {
+                if let Some(&id) = self.sidebar_thread_ids().get(index) {
+                    self.select(Some(id), cx);
+                }
+            }
+            Command::Back => self.navigate(true, cx),
+            Command::Forward => self.navigate(false, cx),
+            Command::CloseTab => self.close_active_tab(window, cx),
+            Command::ReopenClosedTab => self.reopen_closed_tab(cx),
+            Command::SteerQueued => self.steer_oldest_queued(cx),
+        }
+    }
+
+    /// Whether the palette offers `command` for what is shown now.
+    fn command_available(&self, command: Command) -> bool {
+        let thread = self.selected.and_then(|id| self.store.thread(id));
+        let running = thread.is_some_and(|t| t.status == Status::Running);
+        match command {
+            Command::StopTurn => running,
+            Command::SteerQueued => running && thread.is_some_and(|t| !t.queue.is_empty()),
+            Command::RenameThread | Command::RegenerateTitle | Command::PickModel | Command::PickEffort
+            | Command::PickPermissions | Command::ThreadDetails | Command::NewBrowserTab
+            | Command::TogglePanel => thread.is_some(),
+            Command::PickCheckout | Command::PickBranch => {
+                !running && self.selected.and_then(|id| self.store.checkout_dir_of(id))
+                    .is_some_and(|dir| self.branches.contains_key(&dir))
+            }
+            Command::CloseTab => self.can_close_tab(),
+            Command::ReopenClosedTab => self.can_reopen_tab(),
+            _ => true,
         }
     }
 
@@ -298,16 +435,20 @@ impl Workspace {
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
-    /// Show the thread `by` places down the sidebar, wrapping around.
-    fn step_thread(&mut self, by: isize, cx: &mut Context<Self>) {
-        let ids: Vec<u64> = self
-            .rows
+    /// The threads in the sidebar, top to bottom.
+    fn sidebar_thread_ids(&self) -> Vec<u64> {
+        self.rows
             .iter()
             .filter_map(|row| match row {
                 Row::Thread { id, .. } => Some(*id),
                 Row::Header { .. } => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Show the thread `by` places down the sidebar, wrapping around.
+    fn step_thread(&mut self, by: isize, cx: &mut Context<Self>) {
+        let ids = self.sidebar_thread_ids();
         if ids.is_empty() {
             return;
         }
@@ -337,10 +478,6 @@ impl Workspace {
             let label = label.to_lowercase();
             words.iter().all(|word| label.contains(word))
         };
-        let running = self
-            .selected
-            .and_then(|id| self.store.thread(id))
-            .is_some_and(|t| t.status == Status::Running);
         let mut choices = Vec::new();
         let Some(palette) = &self.palette else { return choices };
         if palette.step == PaletteStep::Projects {
@@ -359,18 +496,20 @@ impl Workspace {
         }
         if palette.step == PaletteStep::Commands {
             for entry in ENTRIES {
-                if entry.command == Command::StopTurn && !running {
-                    continue;
-                }
-                if entry.command == Command::RenameThread && self.selected.is_none() {
-                    continue;
-                }
-                if matches(entry.label) {
+                if self.command_available(entry.command) && matches(entry.label) {
                     choices.push((
                         Choice::Command(entry.command),
                         entry.label.into(),
                         entry.chord.map(hint),
                     ));
+                }
+            }
+            for (index, id) in self.sidebar_thread_ids().into_iter().take(9).enumerate() {
+                let Some(thread) = self.store.thread(id) else { continue };
+                let label = format!("Go to thread {}: {}", index + 1, thread.title);
+                if matches(&label) {
+                    let chord = (index + 1).to_string();
+                    choices.push((Choice::Command(Command::GoToThread(index)), label.into(), Some(hint(&chord))));
                 }
             }
         }
@@ -483,6 +622,27 @@ impl Workspace {
         on!(root, ThreadDetails, Command::ThreadDetails);
         on!(root, FindInConversation, Command::Find);
         on!(root, crate::settings::OpenSettings, Command::OpenSettings);
+        on!(root, PickModel, Command::PickModel);
+        on!(root, PickEffort, Command::PickEffort);
+        on!(root, PickPermissions, Command::PickPermissions);
+        on!(root, PickCheckout, Command::PickCheckout);
+        on!(root, PickBranch, Command::PickBranch);
+        on!(root, NewThreadWithoutProject, Command::NewThreadWithoutProject);
+        on!(root, NavigateBack, Command::Back);
+        on!(root, NavigateForward, Command::Forward);
+        on!(root, CloseTab, Command::CloseTab);
+        on!(root, ReopenClosedTab, Command::ReopenClosedTab);
+        on!(root, RenameThread, Command::RenameThread);
+        on!(root, RegenerateTitle, Command::RegenerateTitle);
+        on!(root, GoToThread1, Command::GoToThread(0));
+        on!(root, GoToThread2, Command::GoToThread(1));
+        on!(root, GoToThread3, Command::GoToThread(2));
+        on!(root, GoToThread4, Command::GoToThread(3));
+        on!(root, GoToThread5, Command::GoToThread(4));
+        on!(root, GoToThread6, Command::GoToThread(5));
+        on!(root, GoToThread7, Command::GoToThread(6));
+        on!(root, GoToThread8, Command::GoToThread(7));
+        on!(root, GoToThread9, Command::GoToThread(8));
         root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
             this.open_palette(window, cx);
         }))
@@ -605,5 +765,32 @@ impl Workspace {
                         .child(list),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_use_the_platform_modifier_symbols() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(hint("shift-m"), "⌘⇧M");
+            assert_eq!(hint("alt-n"), "⌘⌥N");
+            assert_eq!(hint("shift-enter"), "⌘⇧↩");
+        } else {
+            assert_eq!(hint("shift-m"), "Ctrl+Shift+M");
+            assert_eq!(hint("alt-n"), "Ctrl+Alt+N");
+            assert_eq!(hint("shift-enter"), "Ctrl+Shift+Enter");
+        }
+        assert!(hint("[").ends_with('['));
+    }
+
+    #[test]
+    fn no_two_palette_commands_share_a_shortcut() {
+        let chords: Vec<_> = ENTRIES.iter().filter_map(|entry| entry.chord).collect();
+        for (i, chord) in chords.iter().enumerate() {
+            assert!(!chords[i + 1..].contains(chord), "{chord} is listed twice");
+        }
     }
 }
