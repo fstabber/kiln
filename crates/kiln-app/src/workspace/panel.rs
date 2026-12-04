@@ -40,7 +40,7 @@ pub(super) struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Self { open: true, tabs: vec![Tab::Changes], active: Some(0) }
+        Self { open: false, tabs: Vec::new(), active: None }
     }
 }
 
@@ -108,9 +108,9 @@ impl Workspace {
         self.panels.entry(id).or_default()
     }
 
-    /// Whether `id`'s panel shows, by default with the changes overview.
+    /// Whether `id`'s panel shows; new threads start with it closed.
     pub(super) fn panel_open(&self, id: u64) -> bool {
-        self.panel(id).is_none_or(|panel| panel.open)
+        self.panel(id).is_some_and(|panel| panel.open)
     }
 
     pub(crate) fn toggle_panel(&mut self, cx: &mut Context<Self>) {

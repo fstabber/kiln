@@ -20,7 +20,7 @@ impl Workspace {
     pub(super) fn corner_buttons(&self, thread: &Thread, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let details = self.store.settings.thread_details;
-        let panel = self.panel(thread.id).is_none_or(|panel| panel.open);
+        let panel = self.panel(thread.id).is_some_and(|panel| panel.open);
         let button = |key: &'static str, icon: Icon, on: bool, label: &'static str| {
             div().id(key).flex().items_center().justify_center().size(px(26.)).rounded_md().cursor_pointer()
                 .text_color(if on { theme.text } else { theme.muted })
