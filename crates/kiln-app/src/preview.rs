@@ -64,6 +64,12 @@ pub(crate) enum Action {
     Settle,
     /// Pin the shown thread.
     Pin,
+    /// Open the shown thread's context menu in the sidebar.
+    ThreadMenu,
+    /// Edit the shown thread's title in the sidebar, starting from `text`.
+    Rename {
+        text: String,
+    },
     /// Ask to delete the shown thread, or delete it when it has no messages.
     Delete,
     /// Answer the delete question with Delete.

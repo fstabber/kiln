@@ -36,7 +36,7 @@ use gpui::{
     anchored, deferred, div, img, list, point, prelude::*, px, rgb, svg, AnchoredPositionMode,
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, ListAlignment,
     ListState, MouseButton, PathPromptOptions, Pixels, Point, Render, RenderImage,
-    SharedString, Task, WeakEntity, Window,
+    SharedString, Subscription, Task, WeakEntity, Window,
 };
 use kiln_agent::{
     claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
@@ -80,6 +80,8 @@ enum Run {
     Compact,
     /// Change the thread's goal.
     Goal(goals::Command),
+    /// Have the agent name the thread again, outside the conversation.
+    Retitle,
 }
 
 /// A turn in progress.
@@ -99,6 +101,8 @@ pub(crate) struct RunningTurn {
     stream: Stream,
     /// The agent is compacting its context.
     compacting: bool,
+    /// The turn only renames the thread, so its end is not worth a notification.
+    retitle: bool,
     /// The agent has written a message or called a tool this turn, so a quiet
     /// moment is it running something rather than thinking.
     produced: bool,
@@ -193,6 +197,11 @@ pub struct Workspace {
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
     pub(crate) palette_input: Entity<TextInput>,
+    /// The thread whose title is being edited in the sidebar.
+    pub(crate) renaming: Option<u64>,
+    /// The sidebar's title field.
+    pub(crate) rename_input: Entity<TextInput>,
+    _rename_blur: Subscription,
     /// An answer of the user's own to the agent's question in front.
     answer_input: Entity<TextInput>,
     /// Thread, request and question whose typed answer `answer_input` shows.
@@ -467,6 +476,15 @@ impl Workspace {
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
+        let rename_input = cx.new(|cx| TextInput::new("Thread title", window, cx));
+        cx.subscribe_in(&rename_input, window, |this, _, ev, window, cx| match ev {
+            InputEvent::Submit => this.finish_rename(true, window, cx),
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::Changed | InputEvent::Recall(_) => {}
+        })
+        .detach();
+        let rename_blur = cx.on_blur(&rename_input.focus_handle(cx), window, |this, window, cx| {
+            this.finish_rename(true, window, cx)
+        });
         let answer_input = cx.new(|cx| TextInput::new("Type your own answer", window, cx));
         cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
             InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
@@ -523,6 +541,9 @@ impl Workspace {
             image_lightbox: None,
             palette: None,
             palette_input,
+            renaming: None,
+            rename_input,
+            _rename_blur: rename_blur,
             answer_input,
             answer_shown: None,
             rows: Vec::new(),
@@ -955,7 +976,10 @@ impl Workspace {
         if ev.keystroke.key != "escape" || ev.is_held {
             return;
         }
-        if let Some(menu) = self.menu.take() {
+        if self.renaming.is_some() {
+            cx.stop_propagation();
+            self.finish_rename(false, window, cx);
+        } else if let Some(menu) = self.menu.take() {
             if matches!(menu, Menu::Model { .. }) {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
@@ -1318,6 +1342,35 @@ impl Workspace {
         self.launch(id, dir.map(|dir| (dir, Prompt::default())), Run::Compact, cx);
     }
 
+    /// Have the agent name the thread again from the conversation, and let it
+    /// name the thread from now on. Nothing is sent for a thread with no
+    /// messages. A thread whose provider session cannot be resumed is named
+    /// from its first message instead.
+    pub(crate) fn regenerate_title(&mut self, id: u64, cx: &mut Context<Self>) {
+        let project_dir = self.store.project_dir_of(id);
+        let scratch_dir = self.scratch_dir(id);
+        let Some(thread) = self.store.thread_mut(id) else { return };
+        if thread.status == Status::Running || thread.messages.is_empty() {
+            return;
+        }
+        thread.title_locked = false;
+        if thread.session_id.is_none() || thread.handoff {
+            thread.reset_title();
+            self.save();
+            cx.notify();
+            return;
+        }
+        let dir = match project_dir {
+            Some(project) => Ok(thread.checkout.dir(&project).to_path_buf()),
+            None => media::scratch_root(&scratch_dir).ok_or_else(|| format!(
+                "Could not open the thread's scratch directory at {}.", scratch_dir.display()
+            )),
+        };
+        thread.status = Status::Running;
+        let prompt = Prompt { body: title::retitle_prompt(), attachments: vec![] };
+        self.launch(id, dir.map(|dir| (dir, prompt)), Run::Retitle, cx);
+    }
+
     /// Start the agent process of a turn once its checkout has been checked.
     fn launch(
         &mut self,
@@ -1346,6 +1399,7 @@ impl Workspace {
             }
         };
         let compact = run == Run::Compact;
+        let retitle = run == Run::Retitle;
         let agent = thread.agent;
         let policy = thread.policy.clone();
         let resume = thread.session_id.clone();
@@ -1394,7 +1448,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
-            stream: Stream::default(), compacting: compact, produced: false,
+            stream: Stream::default(), compacting: compact, retitle, produced: false,
             recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
             queued_steer: None,
         });
@@ -1447,8 +1501,9 @@ impl Workspace {
                     let mut move_request = None;
                     let mut steer_unconfirmed = false;
                     let canceled = this.turns.get(&id).is_some_and(|turn| turn.process.stop_requested());
+                    let retitle = this.turns.get(&id).is_some_and(|turn| turn.retitle);
                     let notification = crate::notifications::for_event(
-                        &ev, this.store.settings.system_notifications, canceled,
+                        &ev, this.store.settings.system_notifications && !retitle, canceled,
                     );
                     // What the agent asked, when the event carries it.
                     let asked = match &ev {
@@ -1862,7 +1917,7 @@ impl Workspace {
             AgentEvent::Text(text) => {
                 let (text, title) = title::take_title(&text);
                 if let Some(title) = title {
-                    thread.title = title;
+                    thread.name_by_agent(title);
                 }
                 let (text, switch) = checkout::take_switch_request(&text);
                 let (text, request) = if let Some(request) = switch {
@@ -2298,7 +2353,7 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search] {
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input] {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),

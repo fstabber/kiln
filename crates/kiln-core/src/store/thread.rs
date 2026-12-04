@@ -27,6 +27,9 @@ pub struct Thread {
     #[serde(default)]
     pub id: u64,
     pub title: String,
+    /// The user chose the title, so the agent does not rename the thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_locked: bool,
     #[serde(default)]
     pub agent: Agent,
     /// Model requested for the next turn; `None` means the agent's default model.
@@ -129,6 +132,7 @@ impl Thread {
         Self {
             id,
             title: NEW_THREAD_TITLE.into(),
+            title_locked: false,
             agent,
             model: None,
             effort: None,
@@ -151,6 +155,32 @@ impl Thread {
             pin: None,
             context: None,
             goal: None,
+        }
+    }
+
+    /// Give the thread a title of the user's choosing, which automatic naming
+    /// then leaves alone. An empty title is refused.
+    pub fn rename(&mut self, title: &str) -> bool {
+        let Some(title) = crate::title::clean(title) else { return false };
+        self.title = title;
+        self.title_locked = true;
+        true
+    }
+
+    /// Take the agent's title, unless the user chose one.
+    pub fn name_by_agent(&mut self, title: String) {
+        if !self.title_locked {
+            self.title = title;
+        }
+    }
+
+    /// Name the thread from its first message, as a thread is named before its
+    /// agent answers, and hand naming back to the agent.
+    pub fn reset_title(&mut self) {
+        self.title_locked = false;
+        let first = self.messages.iter().find(|m| m.role == Role::User);
+        if let Some(label) = first.and_then(|m| crate::title::clean(&m.body)) {
+            self.title = label.chars().take(40).collect();
         }
     }
 
@@ -268,7 +298,7 @@ impl Thread {
 
 #[cfg(test)]
 mod tests {
-    use super::ContextUsage;
+    use super::{Agent, ContextUsage, Message, Thread};
 
     #[test]
     fn warns_within_a_tenth_of_the_compaction_point() {
@@ -279,5 +309,21 @@ mod tests {
         assert_eq!(usage(180_000).percent(), Some(90));
         let manual = ContextUsage { compact_at: None, ..usage(199_000) };
         assert!(!manual.compacts_next_turn());
+    }
+
+    #[test]
+    fn a_chosen_title_is_kept_until_naming_is_reset() {
+        let mut thread = Thread::new(1, Agent::Claude, 0);
+        thread.messages.push(Message::user("Fix the login redirect"));
+        assert!(!thread.rename("   "));
+        assert_eq!((thread.title.as_str(), thread.title_locked), ("New thread", false));
+        assert!(thread.rename("  My   title "));
+        assert_eq!(thread.title, "My title");
+        thread.name_by_agent("Agent title".into());
+        assert_eq!(thread.title, "My title");
+        thread.reset_title();
+        assert_eq!((thread.title.as_str(), thread.title_locked), ("Fix the login redirect", false));
+        thread.name_by_agent("Agent title".into());
+        assert_eq!(thread.title, "Agent title");
     }
 }

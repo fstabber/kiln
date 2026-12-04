@@ -22,6 +22,20 @@ pub fn title_note() -> String {
     )
 }
 
+/// The prompt that has the agent name an existing thread again, in a turn that
+/// is not part of the conversation.
+pub fn retitle_prompt() -> String {
+    format!(
+        "<kiln-context>\n\
+         This message comes from Kiln, the app running you, not from the user.\n\
+         Give this thread a new title for the sidebar, based on the conversation so far. Reply with \
+         only a line of its own with {TITLE_REQUEST} followed by a short title of the task, for example:\n\
+         {TITLE_REQUEST} Fix the login redirect\n\
+         Use at most six words, plain text, no quotes and no ending period. Do not use any tools.\n\
+         </kiln-context>"
+    )
+}
+
 /// Split an agent's reply into the text to show and the title it gave, if
 /// any. Only a line of its own counts, and the last title given wins.
 pub fn take_title(text: &str) -> (String, Option<String>) {
@@ -44,7 +58,7 @@ pub fn take_title(text: &str) -> (String, Option<String>) {
 
 /// The title without surrounding quotes, markup, or a final period, cut to
 /// [`MAX_TITLE_CHARS`]. `None` when nothing is left.
-fn clean(raw: &str) -> Option<String> {
+pub fn clean(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*')).trim();
     let trimmed = trimmed.strip_suffix('.').unwrap_or(trimmed).trim();
     let title: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -62,6 +76,20 @@ mod tests {
         let note = title_note();
         assert!(note.starts_with("<kiln-context>") && note.ends_with("</kiln-context>"));
         assert!(note.contains("KILN_THREAD_TITLE Fix the login redirect"));
+    }
+
+    #[test]
+    fn the_retitle_prompt_asks_for_the_title_line_only() {
+        let prompt = retitle_prompt();
+        assert!(prompt.starts_with("<kiln-context>") && prompt.ends_with("</kiln-context>"));
+        assert!(prompt.contains("KILN_THREAD_TITLE Fix the login redirect"));
+    }
+
+    #[test]
+    fn a_title_is_trimmed_and_cut() {
+        assert_eq!(clean("  Fix   the build. ").as_deref(), Some("Fix the build"));
+        assert_eq!(clean("   "), None);
+        assert_eq!(clean(&"x".repeat(100)).map(|t| t.chars().count()), Some(MAX_TITLE_CHARS));
     }
 
     #[test]

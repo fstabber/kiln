@@ -49,6 +49,7 @@ pub(crate) enum Command {
     TogglePanel,
     NewBrowserTab,
     ThreadDetails,
+    RenameThread,
 }
 
 /// A command as the palette lists it. `chord` is the shortcut after the
@@ -70,6 +71,7 @@ const ENTRIES: &[Entry] = &[
     Entry { command: Command::TogglePanel, label: "Show or hide the side panel", chord: Some("b") },
     Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
     Entry { command: Command::ThreadDetails, label: "Thread details", chord: Some("i") },
+    Entry { command: Command::RenameThread, label: "Rename thread", chord: None },
     Entry { command: Command::OpenSettings, label: "Open settings", chord: Some(",") },
     Entry { command: Command::ShowUsage, label: "Show usage limits", chord: None },
     Entry { command: Command::Minimize, label: "Minimize window", chord: Some("m") },
@@ -258,6 +260,11 @@ impl Workspace {
             Command::TogglePanel => self.toggle_panel(cx),
             Command::NewBrowserTab => self.new_browser_tab(cx),
             Command::ThreadDetails => self.toggle_details(cx),
+            Command::RenameThread => {
+                if let Some(id) = self.selected {
+                    self.start_rename(id, window, cx);
+                }
+            }
         }
     }
 
@@ -342,6 +349,9 @@ impl Workspace {
         if palette.step == PaletteStep::Commands {
             for entry in ENTRIES {
                 if entry.command == Command::StopTurn && !running {
+                    continue;
+                }
+                if entry.command == Command::RenameThread && self.selected.is_none() {
                     continue;
                 }
                 if matches(entry.label) {

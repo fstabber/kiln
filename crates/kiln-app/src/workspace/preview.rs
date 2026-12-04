@@ -112,6 +112,18 @@ impl Workspace {
                 let id = self.selected.ok_or("pin needs a shown thread")?;
                 self.pin(id, None, cx);
             }
+            Action::ThreadMenu => {
+                let id = self.selected.ok_or("thread_menu needs a shown thread")?;
+                self.menu = Some(Menu::Thread { id });
+                self.menu_at = gpui::point(gpui::px(120.), gpui::px(150.));
+                cx.notify();
+            }
+            Action::Rename { text } => {
+                let id = self.selected.ok_or("rename needs a shown thread")?;
+                self.renaming = Some(id);
+                self.rename_input.update(cx, |input, cx| input.set_text(text, cx));
+                cx.notify();
+            }
             Action::Delete => {
                 let id = self.selected.ok_or("delete needs a shown thread")?;
                 self.preview_delete(id, cx);
@@ -221,7 +233,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             _browser: None,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
-            stream: Stream::default(), compacting: false, produced: false,
+            stream: Stream::default(), compacting: false, retitle: false, produced: false,
             recovery: Default::default(), checkpoint: 0, background: Vec::new(), idle: false,
             queued_steer: None,
         });

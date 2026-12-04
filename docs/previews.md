@@ -86,6 +86,8 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `models` | optional `search` | Open the model picker on sample OpenCode models, optionally filtered. |
 | `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `pin` | — | Pin the shown thread, with its Undo notice. |
+| `thread_menu` | — | Open the shown thread's context menu in the sidebar. |
+| `rename` | `text` | Edit the shown thread's title in the sidebar, starting from `text`. |
 | `delete` | — | Ask to delete the shown thread, or delete it straight away when it has no messages. |
 | `confirm_delete` | — | Answer the delete question with Delete, leaving the Undo notice. |
 | `hold` | — | Keep the current frame for its duration. |

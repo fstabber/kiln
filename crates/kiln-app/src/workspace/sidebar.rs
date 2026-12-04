@@ -179,18 +179,37 @@ impl Workspace {
     fn thread_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let Some(Menu::Thread { id }) = self.menu else { return None };
         let thread = self.store.thread(id)?;
-        let item = |key, label: &'static str| self.menu_item(format!("{key}-{id}"), None, label, None, false);
+        let theme = self.theme;
+        let item = |key, icon, label: &'static str| {
+            div().id(SharedString::from(format!("{key}-{id}"))).flex().items_center().gap_2()
+                .h(px(24.)).px_2().rounded_md().text_xs().text_color(theme.text).cursor_pointer()
+                .hover(|h| h.bg(theme.hover))
+                .child(assets::icon(icon, 13.).text_color(theme.muted))
+                .child(label)
+        };
         let pinned = thread.pin.is_some();
-        let mut menu = self.menu_surface("thread-menu").w(px(180.))
-            .child(item("thread-pin", if pinned { "Unpin" } else { "Pin" }).on_click(
+        let mut menu = self.menu_surface("thread-menu").w(px(156.))
+            .child(item("thread-pin", if pinned { Icon::PinOff } else { Icon::Pin }, if pinned { "Unpin" } else { "Pin" }).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     if pinned { this.unpin(id, cx) } else { this.pin(id, None, cx) }
                 }),
+            ))
+            .child(item("thread-rename", Icon::Pencil, "Rename").on_click(
+                cx.listener(move |this, _, window, cx| this.start_rename(id, window, cx)),
             ));
+        if thread.status != Status::Running && !thread.messages.is_empty() {
+            menu = menu.child(item("thread-retitle", Icon::Sparkles, "Regenerate title").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.regenerate_title(id, cx);
+                }),
+            ));
+        }
         let unread = thread.unread;
         menu = menu.child(
-            item("thread-unread", if unread { "Mark as read" } else { "Mark as unread" })
+            item("thread-unread", if unread { Icon::Circle } else { Icon::CircleDot },
+                if unread { "Mark as read" } else { "Mark as unread" })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.set_unread(id, !unread, cx);
@@ -198,14 +217,15 @@ impl Workspace {
         );
         let settled = thread.settled;
         if settled || thread.can_settle() {
-            menu = menu.child(item("thread-settle", if settled { "Unsettle" } else { "Settle" })
+            menu = menu.child(item("thread-settle", if settled { Icon::Undo2 } else { Icon::Check },
+                if settled { "Unsettle" } else { "Settle" })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.set_settled(id, !settled, cx);
                 })));
         }
         if thread.status != Status::Running {
-            menu = menu.child(item("thread-delete", "Delete thread")
+            menu = menu.child(item("thread-delete", Icon::Trash2, "Delete thread")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
                     this.delete_thread(id, window, cx);
@@ -240,6 +260,38 @@ impl Workspace {
             self.save();
             cx.notify();
         }
+    }
+
+    /// Edit a thread's title in its sidebar row.
+    pub(crate) fn start_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.store.thread(id) else { return };
+        self.menu = None;
+        self.renaming = Some(id);
+        let title = thread.title.clone();
+        self.rename_input.update(cx, |input, cx| input.set_text(&title, cx));
+        window.focus(&self.rename_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Stop editing a title, keeping the new one when `save` and it is not
+    /// empty. An empty title leaves the field open.
+    pub(crate) fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming else { return };
+        if save {
+            let text = self.rename_input.read(cx).text().to_string();
+            let unchanged = self.store.thread(id).is_none_or(|thread| thread.title == text.trim());
+            if !unchanged {
+                if !self.store.thread_mut(id).is_some_and(|thread| thread.rename(&text)) {
+                    return;
+                }
+                self.save();
+            }
+        }
+        self.renaming = None;
+        if self.rename_input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     fn set_unread(&mut self, id: u64, unread: bool, cx: &mut Context<Self>) {
@@ -427,8 +479,7 @@ impl Workspace {
         let row = if thread.settled {
             base.flex().items_center().gap_2().h(px(30.))
                 .child(mark)
-                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme.muted)
-                    .child(thread.title.clone()))
+                .child(self.title_label(thread, div().text_color(theme.muted)))
                 .child(self.row_end(thread, status(theme.muted).child(age), cx))
         } else {
             let state = match thread.status {
@@ -464,8 +515,9 @@ impl Workspace {
                             .child(project.map_or_else(|| NO_PROJECT.to_string(), |p| p.name.clone())))
                         .child(self.row_end(thread, state, cx)),
                 )
-                .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text).child(thread.title.clone()))
+                .child(self.title_label(
+                    thread, div().font_weight(FontWeight::MEDIUM).text_color(theme.text),
+                ))
                 .child(
                     div().flex().items_center().gap_1p5().h(px(16.)).text_xs()
                         .text_color(theme.muted)
@@ -478,6 +530,24 @@ impl Workspace {
                 )
         };
         div().px_2p5().pb_0p5().child(row).into_any_element()
+    }
+
+    /// A thread's title in its row, cut to the row's width with the whole title
+    /// in a tooltip, or the field it is edited in.
+    fn title_label(&self, thread: &Thread, style: Div) -> impl IntoElement {
+        let id = thread.id;
+        let theme = self.theme;
+        let label = style.flex_1().min_w_0().text_sm();
+        if self.renaming == Some(id) {
+            // Clicks and drags inside the field must not select or move the row.
+            return label.id(("rename", id))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .cursor_text().text_color(theme.text).child(self.rename_input.clone())
+                .into_any_element();
+        }
+        label.id(("title", id)).truncate().tooltip(tip(thread.title.clone(), theme))
+            .child(thread.title.clone()).into_any_element()
     }
 
     /// The end of a row: `label`, which gives way to the thread's actions while
