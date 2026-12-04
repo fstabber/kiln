@@ -161,6 +161,7 @@ pub fn close_thread(thread: u64) {
 }
 
 /// What the native browser reports to the tab strip.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Event {
     /// A tab's page title, or its host while the page has none.
     Title { tab: u64, title: String },

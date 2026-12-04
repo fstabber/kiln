@@ -3,6 +3,27 @@
 
 typedef bool (*KilnVideoFrame)(void *, const unsigned char *, size_t, unsigned, unsigned, unsigned);
 
+// The generator's asynchronous API replaces the synchronous one from macOS 13;
+// wait for it so callers still decode on their own thread.
+static CGImageRef copy_frame(AVAssetImageGenerator *generator, CMTime time) {
+    if (@available(macOS 13, *)) {
+        __block CGImageRef result = NULL;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [generator generateCGImageAsynchronouslyForTime:time
+            completionHandler:^(CGImageRef image, CMTime actual, NSError *error) {
+                (void)actual; (void)error;
+                result = CGImageRetain(image);
+                dispatch_semaphore_signal(done);
+            }];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        return result;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return [generator copyCGImageAtTime:time actualTime:NULL error:NULL];
+#pragma clang diagnostic pop
+}
+
 // Decode only local files, with bounded dimensions, duration, and retained frames.
 bool kiln_video_preview(const char *path, void *context, KilnVideoFrame frame) {
     @autoreleasepool {
@@ -19,8 +40,7 @@ bool kiln_video_preview(const char *path, void *context, KilnVideoFrame frame) {
         unsigned delay = MAX(1, (unsigned)round(duration * 1000 / count));
         for (unsigned i = 0; i < count; i++) {
             @autoreleasepool {
-                CGImageRef image = [generator copyCGImageAtTime:CMTimeMakeWithSeconds(duration * i / count, 600)
-                    actualTime:NULL error:NULL];
+                CGImageRef image = copy_frame(generator, CMTimeMakeWithSeconds(duration * i / count, 600));
                 if (!image) return false;
                 size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
                 if (!width || !height || width > 384 || height > 384) { CGImageRelease(image); return false; }

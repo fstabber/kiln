@@ -32,16 +32,11 @@ pub(super) enum Tab {
     Browser { id: u64, title: SharedString },
 }
 
+#[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
-}
-
-impl Default for Panel {
-    fn default() -> Self {
-        Self { open: false, tabs: Vec::new(), active: None }
-    }
 }
 
 impl Panel {
