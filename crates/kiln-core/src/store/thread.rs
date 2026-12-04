@@ -229,6 +229,21 @@ impl Thread {
         self.settled = false;
     }
 
+    /// What the transcript shows where `/clear` started a fresh session.
+    pub const CLEARED: &str = "New session. The agent does not see the messages above.";
+
+    /// Leave the provider session, so the next turn starts a fresh one with
+    /// none of the conversation. The transcript keeps it, below a divider.
+    /// What the old session held, its goal and how full it was, goes with it.
+    pub fn clear_session(&mut self, now: u64) {
+        self.session_id = None;
+        self.handoff = false;
+        self.context = None;
+        self.goal = None;
+        self.messages.push(Message::notice(Self::CLEARED).at(now));
+        self.touch(now);
+    }
+
     /// Whether nothing is running, so nothing can be waiting for the user.
     pub fn can_settle(&self) -> bool {
         self.status != Status::Running
@@ -309,6 +324,21 @@ mod tests {
         assert_eq!(usage(180_000).percent(), Some(90));
         let manual = ContextUsage { compact_at: None, ..usage(199_000) };
         assert!(!manual.compacts_next_turn());
+    }
+
+    #[test]
+    fn clearing_starts_a_fresh_session_below_a_divider() {
+        let mut thread = Thread::new(1, Agent::Codex, 0);
+        thread.messages.push(Message::user("Hello"));
+        thread.session_id = Some("session".into());
+        thread.handoff = true;
+        thread.context = Some(ContextUsage { used: 10, ..Default::default() });
+        thread.goal = Some(crate::goal::Goal::new("Ship it".into()));
+        thread.clear_session(5);
+        assert_eq!((thread.session_id.as_deref(), thread.handoff), (None, false));
+        assert!(thread.context.is_none() && thread.goal.is_none());
+        assert_eq!(thread.messages.len(), 2);
+        assert_eq!(thread.messages[1].body, Thread::CLEARED);
     }
 
     #[test]

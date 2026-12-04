@@ -278,6 +278,17 @@ impl TextInput {
         self.edited(cx);
     }
 
+    /// Where the caret is, while nothing is selected or being composed.
+    pub fn caret(&self) -> Option<usize> {
+        (self.buffer.selection().is_empty() && self.buffer.marked().is_none()).then(|| self.buffer.cursor())
+    }
+
+    /// Replace `range` with `text` as one edit, leaving the caret after it.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.buffer.replace(Some(range), text);
+        self.edited(cx);
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.buffer.clear();
         self.edited(cx);

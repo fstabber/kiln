@@ -162,7 +162,7 @@ fn settle_steer(thread: &mut Thread, index: usize, result: Result<(), String>) -
     }
 }
 
-fn is_slash_command(body: &str) -> bool {
+pub(super) fn is_slash_command(body: &str) -> bool {
     body.split_whitespace()
         .next()
         .and_then(|word| word.strip_prefix('/'))

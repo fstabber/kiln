@@ -10,6 +10,7 @@ pub(crate) use details::app_icon;
 mod panel;
 use panel::{Panel, Tab};
 mod checkout_menu;
+mod command_menu;
 mod composer;
 mod model_picker;
 mod pickers;
@@ -269,8 +270,12 @@ pub struct Workspace {
     file_index: Option<FileIndex>,
     file_index_load: Task<()>,
     file_suggestions: Vec<String>,
-    /// The composer text whose command suggestions the user closed.
+    /// The composer text whose command or skill menu the user closed.
     dismissed_slash: Option<String>,
+    /// What each provider offers, by thread agent and checkout.
+    command_lists: HashMap<(Agent, PathBuf), command_menu::CommandList>,
+    /// The row chosen in the composer's command menu.
+    command_row: usize,
     dismissed_file_query: Option<file_reference::Query>,
     attachment_jobs: HashSet<u64>,
     attachment_errors: HashMap<u64, String>,
@@ -462,9 +467,13 @@ impl Workspace {
             InputEvent::Changed => {
                 this.forget_edited_recall(cx);
                 this.keep_draft(cx);
+                this.discover_commands(cx);
             }
             InputEvent::Recall(direction) => this.recall_prompt(*direction, window, cx),
-            InputEvent::CaretMoved => this.suggest_files(cx),
+            InputEvent::CaretMoved => {
+                this.suggest_files(cx);
+                this.discover_commands(cx);
+            }
             InputEvent::Images(images) => {
                 if let Some(id) = this.selected {
                     let images = images.clone();
@@ -606,6 +615,8 @@ impl Workspace {
             file_index_load: Task::ready(()),
             file_suggestions: vec![],
             dismissed_slash: None,
+            command_lists: HashMap::new(),
+            command_row: 0,
             dismissed_file_query: None,
             attachment_jobs: HashSet::new(),
             attachment_errors: HashMap::new(),
@@ -974,20 +985,18 @@ impl Workspace {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let slash = self.slash_suggestions(window, cx);
-        if let Some((text, _)) = slash.first().copied().filter(|_| ev.keystroke.modifiers == Default::default()) {
+        if ev.keystroke.modifiers == Default::default() && self.command_menu(window, cx).is_some() {
             match ev.keystroke.key.as_str() {
                 "tab" => {
                     cx.stop_propagation();
                     if !ev.is_held {
-                        self.choose_slash(text, window, cx);
+                        self.accept_command_row(window, cx);
                     }
                     return;
                 }
                 "escape" => {
                     if !ev.is_held {
-                        self.dismissed_slash = Some(self.input.read(cx).text().to_string());
-                        cx.notify();
+                        self.dismiss_command_menu(window, cx);
                     }
                     return;
                 }
@@ -1124,7 +1133,21 @@ impl Workspace {
             self.goal_command(id, command, cx);
             return;
         }
-        if self.store.thread(id).is_some_and(|thread| thread.status == Status::Running) {
+        let running = self.store.thread(id).is_some_and(|thread| thread.status == Status::Running);
+        // Other commands wait for the turn to finish; one would not make sense as guidance.
+        if running && queue::is_slash_command(&prompt.body) {
+            if let Some(thread) = self.store.thread_mut(id) {
+                thread.enqueue(prompt);
+            }
+            self.save();
+            cx.notify();
+            return;
+        }
+        if let Some(command) = kiln_core::commands::parse(&prompt.body) {
+            self.kiln_command(id, command, cx);
+            return;
+        }
+        if running {
             match self.follow_up_mode(alternate) {
                 FollowUp::Steer => self.steer(id, prompt, cx),
                 FollowUp::Queue => {
@@ -1174,11 +1197,18 @@ impl Workspace {
 
     /// Start the oldest queued follow-up if the last turn ended well.
     fn send_queued(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
-        let Some(body) = self.store.thread_mut(id).and_then(Thread::next_queued) else {
-            return false;
-        };
-        self.send(id, body, cx);
-        true
+        while let Some(prompt) = self.store.thread_mut(id).and_then(Thread::next_queued) {
+            match kiln_core::commands::parse(&prompt.body) {
+                Some(command) if self.kiln_command(id, command, cx) => return true,
+                // A command that started nothing lets the next follow-up go.
+                Some(_) => {}
+                None => {
+                    self.send(id, prompt, cx);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Put a queued follow-up back in the composer to be changed.
@@ -1379,12 +1409,12 @@ impl Workspace {
 
     /// Have the agent compact the thread's context now, in a turn of its own.
     /// Only a session that already holds the conversation can be compacted.
-    pub(super) fn compact(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn compact(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let project_dir = self.store.project_dir_of(id);
         let scratch_dir = self.scratch_dir(id);
-        let Some(thread) = self.store.thread_mut(id) else { return };
+        let Some(thread) = self.store.thread_mut(id) else { return false };
         if thread.status == Status::Running || thread.session_id.is_none() || thread.handoff {
-            return;
+            return false;
         }
         let dir = match project_dir {
             Some(project) => Ok(thread.checkout.dir(&project).to_path_buf()),
@@ -1396,6 +1426,7 @@ impl Workspace {
         thread.touch(now());
         self.transcript_thread = None;
         self.launch(id, dir.map(|dir| (dir, Prompt::default())), Run::Compact, cx);
+        true
     }
 
     /// Have the agent name the thread again from the conversation, and let it
@@ -1941,6 +1972,10 @@ impl Workspace {
 
     /// Fold one event of a running turn into its thread.
     fn apply(&mut self, id: u64, ev: AgentEvent, permission_mode: PermissionMode) {
+        if let AgentEvent::Commands(commands) = ev {
+            self.provider_commands(id, commands);
+            return;
+        }
         let root = if matches!(ev, AgentEvent::Text(_)) {
             self.checkout_dir(id)
         } else {
@@ -2062,6 +2097,8 @@ impl Workspace {
                 }
             }
             AgentEvent::Context(usage) => thread.context = Some(usage),
+            // Taken above, as they belong to the checkout rather than the thread.
+            AgentEvent::Commands(_) => {}
             AgentEvent::Background { tasks, idle } => {
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.background = tasks;
@@ -2342,6 +2379,22 @@ impl Workspace {
         .py(px(TRANSCRIPT_PADDING));
         div().flex().flex_col().flex_1().min_w_0().h_full().bg(self.theme.window)
             .key_context("Thread")
+            // The composer's command menu takes the arrow keys and Enter while it is open.
+            .capture_action(cx.listener(|this, _: &text_input::Up, window, cx| {
+                if this.move_command_row(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &text_input::Down, window, cx| {
+                if this.move_command_row(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &text_input::Submit, window, cx| {
+                if this.accept_command_row(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::commands::SteerOldestQueued, _, cx| {
                 this.steer_oldest_queued(cx);
             }))

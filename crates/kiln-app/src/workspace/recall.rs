@@ -54,7 +54,7 @@ impl Workspace {
         if shown.is_none()
             && (!text.is_empty()
                 || self.suggestions_visible(window, cx)
-                || !self.slash_suggestions(window, cx).is_empty())
+                || self.command_menu(window, cx).is_some())
         {
             return;
         }

@@ -82,6 +82,9 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |
 | `approval` | — | Have a stand-in agent ask to run a sample command on the shown thread. |
 | `background` | — | Leave two sample commands running in the background of the shown thread, with the turn waiting on them. |
+| `commands` | — | Give the shown thread's agent sample commands and skills for the composer's `/` and `$` menus. |
+| `menu_down` | — | Choose the next row of the composer's command menu. |
+| `clear` | — | Start a fresh agent session in the shown thread, as `/clear` does. |
 | `always` | — | Always allow the approval request in front for the rest of the thread. |
 | `permissions` | — | Open the shown thread's Permissions menu. |
 | `effort` | optional `down` | Open the shown thread's reasoning effort menu, moving the keyboard highlight `down` rows. |

@@ -21,6 +21,30 @@ pub(super) fn turn_input(text: &str, attachments: &[Attachment]) -> Vec<Value> {
     input
 }
 
+/// The skills `text` mentions as `$name`, the way Codex's own composer writes them.
+pub(super) fn skill_mentions(text: &str) -> Vec<&str> {
+    let skill_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('$'))
+        .map(|word| word[..word.find(|c| !skill_char(c)).unwrap_or(word.len())].trim_end_matches(['.', ':']))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// The `skills/list` entries of the skills `mentioned`, as turn input.
+pub(super) fn skill_input(list: &Value, mentioned: &[&str]) -> Vec<Value> {
+    let mut input: Vec<Value> = Vec::new();
+    let skills = list["data"].as_array().into_iter().flatten()
+        .flat_map(|entry| entry["skills"].as_array().into_iter().flatten());
+    for skill in skills.filter(|skill| skill["enabled"] != false) {
+        let (Some(name), Some(path)) = (skill["name"].as_str(), skill["path"].as_str()) else { continue };
+        if mentioned.contains(&name) && !input.iter().any(|known| known["name"] == name) {
+            input.push(json!({ "type": "skill", "name": name, "path": path }));
+        }
+    }
+    input
+}
+
 pub(super) fn response(request: &ApprovalRequest, allow: bool) -> Value {
     let result = match &request.reply {
         Reply::Permissions(permissions) => json!({
@@ -404,6 +428,18 @@ fn permission_capabilities(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mentioned_skills_join_the_turn_input() {
+        let mentioned = skill_mentions("Use $review, then $docs:write. Costs $5 and a$b");
+        assert_eq!(mentioned, ["review", "docs:write", "5"]);
+        let list = json!({ "data": [{ "skills": [
+            { "name": "review", "path": "/s/review/SKILL.md", "enabled": true },
+            { "name": "docs:write", "path": "/s/docs/SKILL.md", "enabled": false },
+            { "name": "other", "path": "/s/other/SKILL.md" },
+        ]}]});
+        assert_eq!(skill_input(&list, &mentioned), [json!({ "type": "skill", "name": "review", "path": "/s/review/SKILL.md" })]);
+    }
+
     use super::*;
     use crate::codex::tests::turn;
 

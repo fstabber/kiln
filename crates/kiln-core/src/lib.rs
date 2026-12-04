@@ -2,6 +2,7 @@
 //! so the privacy policy can be tested without a window.
 
 pub mod checkout;
+pub mod commands;
 pub mod goal;
 pub mod policy;
 pub mod settings;

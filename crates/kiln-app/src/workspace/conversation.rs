@@ -482,6 +482,8 @@ fn notice_icon(body: &str) -> assets::Icon {
         Icon::Check
     } else if text.starts_with("goal") {
         Icon::Target
+    } else if body == kiln_core::Thread::CLEARED {
+        Icon::MessageSquarePlus
     } else if text.starts_with("error:") || text.starts_with("could not ") || text.contains("unavailable") {
         Icon::TriangleAlert
     } else if text.contains("usage") || text.contains("rate limit") || text.contains("quota") {

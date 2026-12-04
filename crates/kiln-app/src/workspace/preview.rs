@@ -164,6 +164,26 @@ impl Workspace {
                 thread.goal = Some(goal);
                 self.transcript_built = None;
             }
+            Action::Commands => {
+                let id = self.selected.ok_or("commands needs a conversation scene")?;
+                let command = |name: &str, hint: &str, description: &str, skill| kiln_core::commands::ProviderCommand {
+                    name: name.into(), description: description.into(), hint: hint.into(), skill,
+                };
+                self.provider_commands(id, vec![
+                    command("context", "", "Show current context usage", false),
+                    command("code-review", "[low|medium|high]", "Review the current diff for correctness bugs", false),
+                    command("init", "", "Initialize a new CLAUDE.md file with codebase documentation", false),
+                    command("usage", "", "Show session cost, plan usage, and what's contributing to it", false),
+                    command("release-notes", "", "Draft release notes from the merged pull requests", true),
+                    command("frontend-design", "", "Guidance for distinctive, intentional visual design", true),
+                ]);
+            }
+            Action::MenuDown => self.command_row += 1,
+            Action::Clear => {
+                let id = self.selected.ok_or("clear needs a conversation scene")?;
+                self.store.thread_mut(id).unwrap().clear_session(0);
+                self.transcript_built = None;
+            }
             Action::Interrupted | Action::Paused => {
                 let id = self.selected.ok_or("interrupted needs a conversation scene")?;
                 let thread = self.store.thread_mut(id).unwrap();

@@ -629,7 +629,7 @@ impl Workspace {
             .child(assets::icon(assets::Icon::FoldVertical, 13.).text_color(theme.warn))
             .child("Compact")
             .child(div().text_color(theme.muted).child(crate::transcript::tokens(usage.used)))
-            .on_click(cx.listener(move |this, _, _, cx| this.compact(id, cx))))
+            .on_click(cx.listener(move |this, _, _, cx| { this.compact(id, cx); })))
     }
 
     fn composer_ready(&self, thread: &Thread, cx: &Context<Self>) -> bool {
@@ -703,7 +703,7 @@ impl Workspace {
                     d.child(div().px_2().text_xs().text_color(theme.warn).child(error.clone()))
                 })
                 .children(self.file_menu(id, window, cx))
-                .children(self.slash_menu(window, cx))
+                .children(self.render_command_menu(window, cx))
                 .child(
                     div().id("composer")
                         .on_click(cx.listener(|this, _, window, cx| {

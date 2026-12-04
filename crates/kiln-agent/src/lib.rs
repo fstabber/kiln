@@ -4,6 +4,7 @@ pub mod browser;
 pub mod changes;
 pub mod claude;
 pub mod codex;
+pub mod commands;
 pub mod opencode;
 pub mod process;
 pub mod project;
@@ -62,6 +63,8 @@ pub enum AgentEvent {
     Compacted { auto: bool, before: Option<u64>, after: Option<u64> },
     /// How full the session's context is now.
     Context(kiln_core::ContextUsage),
+    /// The commands the provider offers in this session.
+    Commands(Vec<kiln_core::commands::ProviderCommand>),
     /// The commands the agent has running in the background, now. `idle` is
     /// set while nothing else is happening and the turn only waits for them.
     Background { tasks: Vec<BackgroundTask>, idle: bool },

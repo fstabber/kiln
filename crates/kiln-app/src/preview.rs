@@ -57,6 +57,12 @@ pub(crate) enum Action {
     Approval,
     /// Leave sample commands running in the background of the shown thread.
     Background,
+    /// Give the shown thread's provider sample commands and skills.
+    Commands,
+    /// Choose the next row of the composer's command menu.
+    MenuDown,
+    /// Start a fresh provider session in the shown thread, as `/clear` does.
+    Clear,
     /// Always allow the approval request in front for the rest of the thread.
     Always,
     /// Open the shown thread's Permissions menu.

@@ -4,7 +4,7 @@ mod protocol;
 
 use protocol::{
     answers_response, approval, goal, goal_event, goal_request, notification, questions, response, thread_request,
-    turn_input, turn_result, ASK_METHOD,
+    skill_input, skill_mentions, turn_input, turn_result, ASK_METHOD,
 };
 use crate::{
     process::{self, Process},
@@ -35,6 +35,8 @@ const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 })
 const GOAL_ID: u64 = 8;
 const QUEUED_STEER_ID: u64 = 9;
 const QUEUED_GOAL_ID: u64 = 10;
+/// The request that finds the skills a prompt mentions, before it is sent.
+const SKILLS_ID: u64 = 11;
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
@@ -305,6 +307,13 @@ fn background_tasks(terminals: &Value, outputs: &HashMap<String, String>) -> Vec
     }).collect()
 }
 
+/// The turn's prompt, with the skills it mentions.
+fn start_request(thread_id: &str, turn: &Turn, skills: Vec<Value>) -> Value {
+    let mut input = turn_input(&turn.prompt, &turn.attachments);
+    input.extend(skills);
+    json!({ "id": 3, "method": "turn/start", "params": { "threadId": thread_id, "input": input, "effort": turn.effort } })
+}
+
 fn terminals_request(thread_id: &str) -> Value {
     json!({ "id": TERMINALS_ID, "method": "thread/backgroundTerminals/list", "params": { "threadId": thread_id } })
 }
@@ -545,13 +554,15 @@ fn drive(
                     wire.send(request)?;
                 } else if turn.compact {
                     wire.send(json!({ "id": 3, "method": "thread/compact/start", "params": { "threadId": id } }))?;
+                } else if !skill_mentions(&turn.prompt).is_empty() {
+                    wire.send(json!({ "id": SKILLS_ID, "method": "skills/list", "params": { "cwds": [turn.dir] } }))?;
                 } else {
-                    wire.send(json!({ "id": 3, "method": "turn/start", "params": {
-                        "threadId": id,
-                        "input": turn_input(&turn.prompt, &turn.attachments),
-                        "effort": turn.effort,
-                    }}))?;
+                    wire.send(start_request(&thread_id, &turn, vec![]))?;
                 }
+            }
+            Some(SKILLS_ID) => {
+                let skills = skill_input(&message["result"], &skill_mentions(&turn.prompt));
+                wire.send(start_request(&thread_id, &turn, skills))?;
             }
             Some(3) if turn.goal.is_some() => {
                 // Setting or resuming a goal starts a turn on its own; the other
@@ -903,6 +914,31 @@ mod tests {
             AgentEvent::Compacted { auto: false, before: None, after: None },
             AgentEvent::Done { error: None },
         ]);
+    }
+
+    #[test]
+    fn a_mentioned_skill_is_sent_with_the_prompt() {
+        let mut turn = turn();
+        turn.resume = Some("session".into());
+        turn.prompt = "Use $review on this".into();
+        let handshake = FIXTURE_HANDSHAKE.replace(
+            r#"            case "$line" in *'"method":"turn/start"'*'"threadId":"session"'*) ;; *) exit 1 ;; esac"#,
+            r#"            case "$line" in *'"method":"skills/list"'*) ;; *) exit 1 ;; esac
+            echo '{"id":11,"result":{"data":[{"skills":[{"name":"review","path":"/s/review/SKILL.md","enabled":true}]}]}}'
+            IFS= read -r line
+            case "$line" in *'"method":"turn/start"'*'"type":"skill"'*) ;; *) exit 1 ;; esac
+            case "$line" in *'"path":"/s/review/SKILL.md"'*) ;; *) exit 1 ;; esac"#,
+        );
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!(r#"{handshake}
+            echo '{{"method":"turn/completed","params":{{"threadId":"session","turn":{{"status":"completed"}}}}}}'
+            IFS= read -r line; case "$line" in *backgroundTerminals/list*) ;; *) exit 1 ;; esac
+            echo '{{"id":6,"result":{{"data":[]}}}}'
+            if IFS= read -r line; then exit 1; fi
+        "#)]);
+        let (_, _, events) = run_command(cmd, turn).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| events.recv_blocking().ok()).skip(2).collect();
+        assert_eq!(events, [AgentEvent::Done { error: None }]);
     }
 
     /// Run a goal command against a script that plays Codex after the handshake.

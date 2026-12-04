@@ -422,6 +422,7 @@ mod tests {
             branch_prefix: kiln_core::checkout::BranchPrefix::Custom("me".into()),
             fetch: kiln_core::Fetch::Always,
             follow_up: kiln_core::FollowUp::Steer,
+            slash_skills: false,
             new_project_root: Some("/projects".into()),
             spelling: kiln_core::settings::SpellingSettings {
                 english: false,

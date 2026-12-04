@@ -505,6 +505,9 @@ fn drive(
                             emit(AgentEvent::TextDelta(delta.to_owned()))?;
                         }
                     }
+                    if update["sessionUpdate"] == "available_commands_update" {
+                        emit(AgentEvent::Commands(crate::commands::acp_commands(update)))?;
+                    }
                     if update["sessionUpdate"] == "config_option_update" {
                         if let Some(options) = update["configOptions"].as_array() {
                             state.options = options.clone();
@@ -1023,6 +1026,23 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Compacted {
             auto: true, before: None, after: None
         });
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn the_session_reports_its_commands() {
+        let (_, _, events) = session_fixture(
+            r#"
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"init","description":"Create AGENTS.md"}]}}}'
+            echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        "#,
+            turn(),
+        );
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Session("session".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Model("test/model".into()));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Commands(vec![kiln_core::commands::ProviderCommand {
+            name: "init".into(), description: "Create AGENTS.md".into(), hint: String::new(), skill: false,
+        }]));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
     }
 

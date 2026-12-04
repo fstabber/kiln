@@ -2,7 +2,7 @@ use crate::policy::PermissionMode;
 use serde::{Deserialize, Serialize};
 
 /// Which provider runs a thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Agent {
     #[default]
     Claude,

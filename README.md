@@ -50,6 +50,14 @@ to choose a replacement. US English is built in. Open **Settings → Spell check
 languages** to download additional dictionaries. You can enable several
 languages at once, and checking runs offline.
 
+Type `/` in the composer for commands and `$` for skills. Arrow keys choose,
+Tab or Enter accepts, and Escape closes the menu. Kiln's own `/goal`,
+`/compact` and `/clear` work with every agent; `/clear` starts a fresh agent
+session in the same thread. The other commands and the skills come from the
+agent, which Kiln asks locally. Commands typed while a turn runs wait for it to
+finish, except `/goal`. To keep skills out of the `/` menu, open **Settings →
+Composer**.
+
 ## Development
 
 | Crate | Contents |

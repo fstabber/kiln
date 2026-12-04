@@ -302,6 +302,18 @@ impl Workspace {
                 cx,
             ),
         );
+        let slash_skills = setting_row(
+            Some(row_icon(theme, Icon::SquareSlash)),
+            "Skills in the / menu",
+            Some(hint(theme, "Skills are always listed after $.")),
+            self.segmented(
+                "slash-skills",
+                settings.slash_skills,
+                [(true, "Shown", None), (false, "Hidden", None)],
+                |s, value| s.slash_skills = value,
+                cx,
+            ),
+        );
 
         let permissions = setting_row(
             Some(row_icon(theme, Icon::ShieldCheck)),
@@ -596,7 +608,7 @@ impl Workspace {
                                         .child(settings_section(theme, "Version", self.update_settings(cx))),
                                     Page::Composer => d.child(settings_card(
                                         theme,
-                                        [follow_up, context_meter, self.spelling_settings(cx)],
+                                        [follow_up, slash_skills, context_meter, self.spelling_settings(cx)],
                                     )),
                                     Page::Agents => d.child(settings_section(
                                         theme,

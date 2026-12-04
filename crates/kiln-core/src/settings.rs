@@ -125,6 +125,8 @@ pub struct Settings {
     pub fetch: Fetch,
     /// What Enter does with a message typed while a turn runs.
     pub follow_up: FollowUp,
+    /// The composer's `/` menu lists skills along with commands.
+    pub slash_skills: bool,
     /// Preferred parent folder for new projects. When unset, ask where to put each project.
     pub new_project_root: Option<PathBuf>,
     pub spelling: SpellingSettings,
@@ -175,6 +177,7 @@ impl Default for Settings {
             branch_prefix: BranchPrefix::default(),
             fetch: Fetch::default(),
             follow_up: FollowUp::default(),
+            slash_skills: true,
             new_project_root: None,
             spelling: SpellingSettings::default(),
             context_meter: true,

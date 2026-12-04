@@ -1,11 +1,11 @@
 //! The thread's standing goal. It lives in the provider: `/goal` goes to the
 //! agent's own goal feature, and the goal shown above the composer is the state
 //! the provider reports.
-use super::{centered, Run, Workspace, MENU_ROW_HEIGHT};
+use super::{centered, Run, Workspace};
 use crate::tooltip::tip;
 use crate::{assets, media, workspace::sidebar::now};
-use gpui::{anchored, deferred, div, prelude::*, px, Anchor, Context, Focusable, FontWeight, IntoElement, Window};
-use kiln_core::goal::{self, Command, Goal, GoalState};
+use gpui::{div, prelude::*, px, Context, FontWeight, IntoElement};
+use kiln_core::goal::{Command, Goal, GoalState};
 use kiln_core::{Agent, Message, Prompt, Status, Thread, NEW_THREAD_TITLE};
 
 impl Workspace {
@@ -163,55 +163,6 @@ impl Workspace {
             goal.state = GoalState::Paused;
             thread.messages.push(Message::notice("Goal paused").at(now()));
         }
-    }
-
-    /// The commands that complete what the composer holds, when it holds a
-    /// slash command and the user has not dismissed them.
-    pub(super) fn slash_suggestions(&self, window: &Window, cx: &Context<Self>) -> Vec<(&'static str, &'static str)> {
-        let input = self.input.read(cx);
-        // The hidden preview window is never focused.
-        let focused = cfg!(feature = "preview") || input.focus_handle(cx).is_focused(window);
-        if self.menu.is_some() || !focused
-            || self.dismissed_slash.as_deref() == Some(input.text())
-        {
-            return vec![];
-        }
-        goal::suggestions(input.text())
-    }
-
-    /// Put a suggested command in the composer.
-    pub(super) fn choose_slash(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| input.replace_text(text, cx));
-        window.focus(&self.input.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    pub(super) fn slash_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let suggestions = self.slash_suggestions(window, cx);
-        if suggestions.is_empty() {
-            return None;
-        }
-        let theme = self.theme;
-        let width = (window.viewport_size().width - px(328.)).clamp(px(160.), px(440.));
-        let menu = self.menu_surface("slash-suggestions").w(width).children(
-            suggestions.into_iter().enumerate().map(|(i, (text, about))| {
-                div().id(("slash-suggestion", i)).flex().items_center().gap_2().h(px(MENU_ROW_HEIGHT))
-                    .px_2().rounded_md().text_sm().cursor_pointer()
-                    .hover(|d| d.bg(theme.hover))
-                    .child(div().flex_shrink_0().child(text.trim_end().to_string()))
-                    .child(div().min_w_0().truncate().text_xs().text_color(theme.muted).child(about))
-                    .when(i == 0, |row| {
-                        row.bg(theme.hover).child(
-                            div().ml_auto().flex_shrink_0().text_xs().text_color(theme.muted).child("Tab"),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.choose_slash(text, window, cx)))
-            }),
-        );
-        Some(div().absolute().top_0().left_0().child(
-            deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window().child(menu.mb_2()))
-                .with_priority(2),
-        ))
     }
 
     /// The goal, shown above the composer with the ways to change it.
