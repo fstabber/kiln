@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.3](https://github.com/szpolny/kiln/compare/v0.1.2...v0.1.3) (2026-12-04)
+
+
+### Features
+
+* **app:** add hover copy buttons to messages ([64eadd1](https://github.com/szpolny/kiln/commit/64eadd1acee45b47f0ecb6d4d07853a5cff7c022))
+* **app:** rename threads and regenerate a thread's title ([de5a0c8](https://github.com/szpolny/kiln/commit/de5a0c82beb40d9b10b7c2a1e260d124ee42e761))
+* **app:** soften the Kiln palette and add Graphite and Sage themes ([24cc616](https://github.com/szpolny/kiln/commit/24cc6161b71d17f009b640622227eed47fa9cd64))
+* **app:** steer queued follow-ups ([8f8a547](https://github.com/szpolny/kiln/commit/8f8a547510a58f8a226efda7f1d631e9cec9b374))
+* **app:** undo thread delete, settle and pin, and confirm deleting threads with messages ([485d0c7](https://github.com/szpolny/kiln/commit/485d0c770175231f866024d036d2b8297d4fc521))
+* **app:** undo, redo and prompt recall in the composer ([8fe2087](https://github.com/szpolny/kiln/commit/8fe2087381e6629b1cb9784aebcf5455c381ec56))
+
+
+### Fixes
+
+* **app:** drop the window-button gap above the sidebar logo in macOS fullscreen ([290ce1b](https://github.com/szpolny/kiln/commit/290ce1bb8ff43d2f9924f0a6defbd2c51f6c3b90))
+* **app:** preserve history across state file changes ([75e0efb](https://github.com/szpolny/kiln/commit/75e0efba77d6a7a0c090bcd94e30f10210900cba))
+* **app:** return keyboard focus to threads after using the browser ([509b2da](https://github.com/szpolny/kiln/commit/509b2da004a45df3035b095f98eeac26ffeb4b34))
+* **app:** show Kiln branding in Windows Task Manager ([419c965](https://github.com/szpolny/kiln/commit/419c96504d46b88b56e416c932ab69cf6213c100))
+* **app:** start new threads with the right panel closed ([95051a7](https://github.com/szpolny/kiln/commit/95051a7451f7e320beaf083a46d0de376017b420))
+
 ## [0.1.2](https://github.com/szpolny/kiln/compare/v0.1.1...v0.1.2) (2026-12-03)
 
 
