@@ -432,7 +432,7 @@ impl Workspace {
         let panel_width = store.settings.panel_width.map_or(panel::DEFAULT_WIDTH, |w| w as f32);
         let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
         let font = ui_font(&cx.text_system().all_font_names());
-        let theme = Theme::new(window.appearance(), store.settings.appearance, font);
+        let theme = Theme::new(window.appearance(), store.settings.appearance, store.settings.palette, font);
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Ask the agent to do something", window, cx).with_tab_stop();
             input.paste_images = true;
@@ -1464,9 +1464,10 @@ impl Workspace {
                     slice = Instant::now();
                 }
                 if let AgentEvent::Visualization(visual) = ev {
-                    let preview = visualization::snapshot(&visual.html, false).await;
+                    let palette = this.update(cx, |this, _| this.store.settings.palette).unwrap_or_default();
+                    let preview = visualization::snapshot(&visual.html, palette, false).await;
                     let dark_preview = if preview.is_ok() {
-                        visualization::snapshot(&visual.html, true).await.ok()
+                        visualization::snapshot(&visual.html, palette, true).await.ok()
                     } else {
                         None
                     };
@@ -2344,7 +2345,9 @@ impl Render for Workspace {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         crate::browser::hide(window);
-        self.theme = Theme::new(window.appearance(), self.store.settings.appearance, self.theme.font);
+        self.theme = Theme::new(
+            window.appearance(), self.store.settings.appearance, self.store.settings.palette, self.theme.font,
+        );
         let theme = self.theme;
         let selection = gpui::Rgba { a: 0.3, ..theme.accent };
         let checkout = self.selected.and_then(|id| self.checkout_dir(id));

@@ -1,6 +1,6 @@
 //! Isolated native UI capture for development.
 use gpui::{point, px, size, AppContext, Bounds, WindowBounds, WindowOptions};
-use kiln_core::{Agent, Appearance, Message, Status, Store};
+use kiln_core::{Agent, Appearance, Message, Palette, Status, Store};
 use serde::Deserialize;
 use std::{path::PathBuf, time::Instant};
 
@@ -114,6 +114,7 @@ impl Step {
 struct Options {
     scene: String,
     appearance: Appearance,
+    palette: Palette,
     width: u32,
     height: u32,
     output: PathBuf,
@@ -127,6 +128,7 @@ impl Options {
         let mut options = Self {
             scene: "conversation".into(),
             appearance: Appearance::Dark,
+            palette: Palette::Kiln,
             width: 1280,
             height: 800,
             output: "preview.png".into(),
@@ -149,6 +151,12 @@ impl Options {
                         "light" => Appearance::Light,
                         _ => return Err("theme must be dark or light".into()),
                     }
+                }
+                "--palette" => {
+                    options.palette = Palette::ALL
+                        .into_iter()
+                        .find(|palette| palette.label().eq_ignore_ascii_case(&value))
+                        .ok_or("palette must be kiln, graphite or sage")?
                 }
                 "--size" => {
                     let (w, h) = value.split_once('x').ok_or("size must be WIDTHxHEIGHT")?;
@@ -218,6 +226,7 @@ impl Options {
     fn store(&self) -> Store {
         let mut store = Store::default();
         store.settings.appearance = self.appearance;
+        store.settings.palette = self.palette;
         if self.scene == "home" {
             store.settled_collapsed = true;
             for (title, agent, at, status, unread, settled) in [
@@ -263,7 +272,7 @@ impl Options {
 pub(crate) fn run() {
     let args: Vec<_> = std::env::args().skip(2).collect();
     if args.iter().any(|arg| arg == "--help") {
-        println!("kiln preview [--scene conversation|empty|home] [--theme dark|light] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
+        println!("kiln preview [--scene conversation|empty|home] [--theme dark|light] [--palette kiln|graphite|sage] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
         return;
     }
     let options = Options::parse(args.into_iter()).unwrap_or_else(|error| {

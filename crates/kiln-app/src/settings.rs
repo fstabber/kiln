@@ -19,7 +19,7 @@ use gpui::{
     Window,
 };
 use kiln_core::{
-    checkout::BranchPrefix, policy::Decision, Agent, Appearance, Fetch, FollowUp, Settings,
+    checkout::BranchPrefix, policy::Decision, Agent, Appearance, Fetch, FollowUp, Palette, Settings,
 };
 use std::time::Duration;
 
@@ -214,6 +214,12 @@ impl Workspace {
                 |s, value| s.appearance = value,
                 cx,
             ),
+        );
+        let palette = setting_row(
+            Some(row_icon(theme, Icon::Palette)),
+            "Theme",
+            None,
+            self.palette_picker(settings.palette, cx),
         );
         let notifications = setting_row(
             Some(row_icon(theme, Icon::Bell)),
@@ -585,7 +591,7 @@ impl Workspace {
                                     Page::General => d
                                         .child(settings_card(
                                             theme,
-                                            [appearance, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
+                                            [appearance, palette, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
                                         ))
                                         .child(settings_section(theme, "Version", self.update_settings(cx))),
                                     Page::Composer => d.child(settings_card(
@@ -655,6 +661,68 @@ impl Workspace {
     }
 
     /// A segmented control that writes the chosen value to the settings.
+    /// A swatch of each palette, drawn as a tiny window in the current light or dark mode.
+    fn palette_picker(&self, current: Palette, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        div().flex().gap_2().children(Palette::ALL.map(|palette| {
+            let look = Theme::of(palette, theme.dark, theme.font);
+            let on = current == palette;
+            let line = |width: f32, color| div().h(px(3.)).w(px(width)).rounded_full().bg(color);
+            let swatch = div()
+                .flex()
+                .w(px(64.))
+                .h(px(40.))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(look.border)
+                .bg(look.window)
+                .child(div().w(px(16.)).h_full().bg(look.sidebar).border_r_1().border_color(look.border))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .justify_end()
+                        .gap(px(4.))
+                        .p(px(6.))
+                        .child(line(28., look.muted))
+                        .child(line(20., look.text))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(div().size(px(8.)).rounded_full().bg(look.accent)),
+                        ),
+                );
+            div()
+                .id(palette.label())
+                .tab_index(0)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .p(px(3.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(if on { theme.accent.into() } else { transparent_black() })
+                .cursor_pointer()
+                .focus_visible(|d| d.border_color(theme.accent))
+                .child(swatch)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if on { theme.text } else { theme.muted })
+                        .child(palette.label()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.settings.palette = palette;
+                    this.save();
+                    cx.notify();
+                }))
+        }))
+    }
+
     fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,

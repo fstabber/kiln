@@ -416,6 +416,7 @@ mod tests {
             system_notifications: false,
             keep_awake: true,
             appearance: Appearance::Dark,
+            palette: kiln_core::Palette::Sage,
             permission_mode: PermissionMode::FullAccess,
             web: Decision::Deny,
             branch_prefix: kiln_core::checkout::BranchPrefix::Custom("me".into()),

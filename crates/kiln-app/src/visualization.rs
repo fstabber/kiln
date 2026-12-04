@@ -58,9 +58,8 @@ mod platform {
         ) -> bool;
     }
 
-    pub async fn snapshot(html: &str, dark: bool) -> Preview {
-        let appearance = if dark { kiln_core::Appearance::Dark } else { kiln_core::Appearance::Light };
-        let html = themed_html(html, Theme::new(gpui::WindowAppearance::Light, appearance, ".SystemUIFont"), false);
+    pub async fn snapshot(html: &str, palette: kiln_core::Palette, dark: bool) -> Preview {
+        let html = themed_html(html, Theme::of(palette, dark, ".SystemUIFont"), false);
         let (sender, receiver) = async_channel::bounded::<Preview>(1);
         unsafe extern "C" fn complete(
             context: *mut c_void, png: *const u8, len: usize, error: *const c_char,
@@ -97,7 +96,7 @@ mod platform {
 
     const UNAVAILABLE: &str = "Visualization rendering is currently available on macOS.";
 
-    pub async fn snapshot(_: &str, _: bool) -> Result<Arc<str>, String> {
+    pub async fn snapshot(_: &str, _: kiln_core::Palette, _: bool) -> Result<Arc<str>, String> {
         Err(UNAVAILABLE.into())
     }
 

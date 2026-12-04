@@ -16,6 +16,42 @@ pub enum Appearance {
     Dark,
 }
 
+/// The named color palette, shown in light or dark per [`Appearance`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Palette {
+    /// Warm stone neutrals and a clay accent, drawn from the Kiln mark.
+    #[default]
+    Kiln,
+    /// Cool gray neutrals and a slate blue accent.
+    Graphite,
+    /// Green-gray neutrals and a sage accent.
+    Sage,
+}
+
+impl Palette {
+    pub const ALL: [Palette; 3] = [Palette::Kiln, Palette::Graphite, Palette::Sage];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Palette::Kiln => "Kiln",
+            Palette::Graphite => "Graphite",
+            Palette::Sage => "Sage",
+        }
+    }
+}
+
+/// A palette this Kiln does not know loads as Kiln rather than failing the settings.
+impl<'de> Deserialize<'de> for Palette {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(Palette::ALL
+            .into_iter()
+            .find(|palette| palette.label().eq_ignore_ascii_case(&name))
+            .unwrap_or_default())
+    }
+}
+
 /// Whether `origin` is fetched before a new worktree is made, which reaches
 /// the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,6 +110,7 @@ impl Default for SpellingSettings {
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub palette: Palette,
     /// Show system notifications for agent completion and requests for attention.
     pub system_notifications: bool,
     /// Keep the computer from idle sleep while any thread is working.
@@ -130,6 +167,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            palette: Palette::default(),
             system_notifications: true,
             keep_awake: false,
             permission_mode: PermissionMode::default(),
@@ -159,6 +197,7 @@ mod tests {
     fn defaults_follow_the_system_and_use_manual_permissions() {
         let s = Settings::default();
         assert_eq!(s.appearance, Appearance::System);
+        assert_eq!(s.palette, Palette::Kiln);
         assert!(s.system_notifications);
         assert!(!s.keep_awake);
         assert_eq!(s.permission_mode, PermissionMode::Manual);
@@ -188,5 +227,19 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn palettes_round_trip_and_unknown_ones_fall_back_to_kiln() {
+        for palette in Palette::ALL {
+            let settings = Settings { palette, ..Settings::default() };
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.palette, palette);
+        }
+        let s: Settings =
+            serde_json::from_value(serde_json::json!({"palette": "neon", "appearance": "dark"})).unwrap();
+        assert_eq!(s.palette, Palette::Kiln);
+        assert_eq!(s.appearance, Appearance::Dark);
     }
 }

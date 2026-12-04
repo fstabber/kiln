@@ -13,7 +13,7 @@ binary lives there instead of `target`. The command prints capture time.
 
 Scenes are `conversation` (sample messages), `empty`, and `home` (several
 threads, some settled, with the settled group collapsed); themes are `dark` and
-`light`. The default is a dark conversation at 1280x800. Sizes are logical pixels;
+`light`, and `--palette kiln|graphite|sage` picks the palette. The default is a dark conversation at 1280x800. Sizes are logical pixels;
 the PNG uses the display scale. Use `preview --help` for options. The output parent
 directory must exist.
 
