@@ -160,7 +160,7 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("missing value for {flag}"))?;
             match flag.as_str() {
-                "--scene" if matches!(value.as_str(), "empty" | "conversation" | "home") => {
+                "--scene" if matches!(value.as_str(), "empty" | "conversation" | "home" | "readme") => {
                     options.scene = value
                 }
                 "--theme" => {
@@ -268,6 +268,29 @@ impl Options {
             let shown = store.thread_ids(false)[0];
             store.workspace.selected = Some(shown);
         }
+        if self.scene == "readme" {
+            let now = crate::workspace::sidebar::now();
+            for (name, agent, at, status, unread, settled, title) in README_THREADS {
+                let p = store.add_project(&readme_dir(name));
+                let id = store.add_thread(p, agent, now.saturating_sub(at * 60)).unwrap();
+                let thread = store.thread_mut(id).unwrap();
+                thread.title = title.into();
+                thread.messages = vec![Message::user(title)];
+                (thread.status, thread.unread) = (status, unread);
+                if settled {
+                    thread.settle();
+                }
+            }
+            let shown = store.thread_ids(false)[0];
+            store.workspace.selected = Some(shown);
+            let asked = now.saturating_sub(5 * 60);
+            let thread = store.thread_mut(shown).unwrap();
+            thread.messages = vec![
+                Message::user("Group sessions by day and make the next race easier to spot. Keep the calendar compact on smaller screens.").at(asked),
+                Message::agent("I'll keep the schedule in local time, add clear day separators, and give the next session a subtle highlight.").at(asked + 10),
+                Message::agent("The calendar now groups sessions by day, with the next session highlighted and finished sessions dimmed.\n\n- Added sticky day labels while scrolling.\n- Kept series colors and local start times visible.\n- Tightened spacing on mobile without hiding session details.\n\n```text\n✓ Calendar grouping and timezone checks\n✓ Keyboard navigation\n✓ Mobile layout at 375px and 768px\n```\n\nAll checks passed. The changes are ready to review.").at(asked + 60),
+            ];
+        }
         if self.scene == "conversation" {
             let id = store.add_projectless_thread(Agent::Codex, 0);
             store.workspace.panels.insert(
@@ -287,10 +310,32 @@ impl Options {
     }
 }
 
+/// The README screenshot: fictional projects, newest thread first.
+const README_THREADS: [(&str, Agent, u64, Status, bool, bool, &str); 7] = [
+    ("Outlap", Agent::Codex, 4, Status::Idle, false, false, "Make race weekends easier to scan"),
+    ("Outlap", Agent::Claude, 7, Status::Running, false, false, "Add series filters"),
+    ("Mulsanne", Agent::Claude, 12, Status::Idle, true, false, "Compare lap consistency"),
+    ("Mulsanne", Agent::Codex, 14, Status::Idle, false, false, "Simplify the stint summary"),
+    ("Kiln", Agent::Codex, 19, Status::Idle, false, false, "Improve keyboard navigation"),
+    ("Kiln", Agent::Claude, 22, Status::Idle, false, false, "Keep project search fast"),
+    ("Kiln", Agent::Claude, 24, Status::Idle, false, true, "Refine the empty state"),
+];
+
+/// Each README project's branch and icon. The folders are never read.
+const README_PROJECTS: [(&str, &str, &[u8]); 3] = [
+    ("Outlap", "master", br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g stroke="#E5322D" stroke-width="2"><path d="M1 14 5 2M5 14 9 2M9 14 13 2M13 14 17 2"/></g></svg>"##),
+    ("Mulsanne", "master", br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#F5EFE6"/><path d="M3 13 8 3h2L5 13z" fill="#D81E2C"/><path d="M7 13l5-10h2L9 13z" fill="#1C1917"/></svg>"##),
+    ("Kiln", "main", include_bytes!("../assets/brand/kiln-icon.svg")),
+];
+
+fn readme_dir(name: &str) -> PathBuf {
+    PathBuf::from("/preview").join(name)
+}
+
 pub(crate) fn run() {
     let args: Vec<_> = std::env::args().skip(2).collect();
     if args.iter().any(|arg| arg == "--help") {
-        println!("kiln preview [--scene conversation|empty|home] [--theme dark|light] [--palette kiln|graphite|sage] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
+        println!("kiln preview [--scene conversation|empty|home|readme] [--theme dark|light] [--palette kiln|graphite|sage] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
         return;
     }
     let options = Options::parse(args.into_iter()).unwrap_or_else(|error| {
@@ -301,6 +346,29 @@ pub(crate) fn run() {
     gpui_platform::application()
         .with_assets(crate::assets::Assets)
         .run(move |cx| {
+            // Images such as the sidebar's lockup load in the background, so
+            // wait for the bundled ones before drawing the first frame.
+            let bundled = [crate::assets::LOCKUP_DARK, crate::assets::LOCKUP_LIGHT].map(|path| {
+                match gpui::ImageSource::from(path) {
+                    gpui::ImageSource::Resource(resource) => resource,
+                    _ => unreachable!("bundled images are resources"),
+                }
+            });
+            let loaded = move |cx: &mut gpui::App| {
+                bundled.iter().all(|resource| cx.fetch_asset::<gpui::ImgResourceLoader>(resource).is_some())
+            };
+            loaded(cx);
+            cx.spawn(async move |cx| {
+                while !cx.update(&loaded) {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
+                }
+                cx.update(move |cx| render(cx, options, started));
+            })
+            .detach();
+        });
+}
+
+fn render(cx: &mut gpui::App, options: Options, started: Instant) {
             let result = (|| -> Result<(), String> {
                 crate::assets::load_icon_font(cx).map_err(|e| e.to_string())?;
                 let store = options.store();
@@ -321,6 +389,12 @@ pub(crate) fn run() {
                         },
                     )
                     .map_err(|e| e.to_string())?;
+                if options.scene == "readme" {
+                    let projects = README_PROJECTS.map(|(name, branch, icon)| (readme_dir(name), branch, icon));
+                    window
+                        .update(cx, |workspace, _, _| workspace.preview_projects(&projects))
+                        .map_err(|e| e.to_string())?;
+                }
                 window
                     .update(cx, |workspace, _, cx| {
                         workspace.preview_step(&Action::View { view: options.view }, 1., true, cx)
@@ -374,7 +448,6 @@ pub(crate) fn run() {
                 std::process::exit(1);
             }
             cx.quit();
-        });
 }
 
 fn capture(

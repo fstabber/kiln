@@ -12,7 +12,8 @@ after editing UI code to rebuild incrementally. If `CARGO_TARGET_DIR` is set, th
 binary lives there instead of `target`. The command prints capture time.
 
 Scenes are `conversation` (sample messages), `empty`, and `home` (several
-threads, some settled, with the settled group collapsed); themes are `dark` and
+threads, some settled, with the settled group collapsed), and `readme` (the
+README screenshot, with fictional projects); themes are `dark` and
 `light`, and `--palette kiln|graphite|sage` picks the palette. The default is a dark conversation at 1280x800. Sizes are logical pixels;
 the PNG uses the display scale. Use `preview --help` for options. The output parent
 directory must exist.

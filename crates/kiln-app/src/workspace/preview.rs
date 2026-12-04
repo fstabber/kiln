@@ -3,6 +3,16 @@ use super::*;
 use crate::preview::{Action, View};
 
 impl Workspace {
+    /// Give fixture projects a branch and an icon without reading their folders.
+    pub(crate) fn preview_projects(&mut self, projects: &[(PathBuf, &str, &[u8])]) {
+        for (dir, branch, icon) in projects {
+            self.branches.insert(dir.clone(), (*branch).into());
+            if let Some(icon) = project_icon::picture(icon) {
+                self.icons.insert(dir.clone(), icon);
+            }
+        }
+    }
+
     pub(crate) fn preview_step(
         &mut self,
         action: &Action,

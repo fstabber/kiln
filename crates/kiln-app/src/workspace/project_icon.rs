@@ -25,7 +25,7 @@ pub fn from_file(file: &Path) -> Option<Arc<RenderImage>> {
     project::icon_file(file, picture)
 }
 
-fn picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub(super) fn picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut pixels = match image::guess_format(bytes) {
         Ok(_) => raster(bytes)?,
         Err(_) => svg(bytes, SIDE)?,
