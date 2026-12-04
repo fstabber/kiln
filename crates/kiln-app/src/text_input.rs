@@ -3,7 +3,7 @@
 
 mod buffer;
 
-use self::buffer::Buffer;
+use self::buffer::{Buffer, Edit};
 use crate::file_reference::{self, ChipColors, Reference};
 use crate::spelling::Dictionaries;
 use crate::theme::Theme;
@@ -52,6 +52,8 @@ actions!(
         Copy,
         Cut,
         Paste,
+        UndoEdit,
+        RedoEdit,
         Newline,
         Submit,
         SubmitAlternate,
@@ -97,6 +99,8 @@ fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("cmd-c", Copy, c),
             KeyBinding::new("cmd-x", Cut, c),
             KeyBinding::new("cmd-v", Paste, c),
+            KeyBinding::new("cmd-z", UndoEdit, c),
+            KeyBinding::new("cmd-shift-z", RedoEdit, c),
             KeyBinding::new("alt-left", WordLeft, c),
             KeyBinding::new("alt-right", WordRight, c),
             KeyBinding::new("alt-shift-left", SelectWordLeft, c),
@@ -121,6 +125,9 @@ fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-c", Copy, c),
             KeyBinding::new("ctrl-x", Cut, c),
             KeyBinding::new("ctrl-v", Paste, c),
+            KeyBinding::new("ctrl-z", UndoEdit, c),
+            KeyBinding::new("ctrl-shift-z", RedoEdit, c),
+            KeyBinding::new("ctrl-y", RedoEdit, c),
             KeyBinding::new("ctrl-left", WordLeft, c),
             KeyBinding::new("ctrl-right", WordRight, c),
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
@@ -143,11 +150,20 @@ pub enum InputEvent {
     /// The text changed.
     Changed,
     CaretMoved,
+    /// ArrowUp or ArrowDown was pressed with the caret already on the first or
+    /// last row, so it could not move any further that way.
+    Recall(Recall),
     /// Enter was pressed.
     Submit,
     /// Ctrl+Enter was pressed.
     SubmitAlternate,
     Images(std::sync::Arc<[gpui::Image]>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Recall {
+    Older,
+    Newer,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -267,8 +283,15 @@ impl TextInput {
         self.edited(cx);
     }
 
-    /// Show `text` with the caret at its end. This is not an edit, so it emits
-    /// no [`InputEvent::Changed`].
+    /// Replace everything with `text` as one edit that Undo can take back.
+    pub fn replace_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let all = 0..self.buffer.len();
+        self.buffer.replace(Some(all), text);
+        self.edited(cx);
+    }
+
+    /// Show `text` with the caret at its end, and forget the undo history.
+    /// This is not an edit, so it emits no [`InputEvent::Changed`].
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer.clear();
         self.buffer.replace(None, text);
@@ -466,12 +489,14 @@ impl TextInput {
 
     /// Delete the selection, or from the caret to `to` when nothing is selected.
     fn delete_to(&mut self, to: impl Fn(&Buffer, usize) -> usize, cx: &mut Context<Self>) {
+        let mut edit = Edit::Other;
         if self.buffer.selection().is_empty() {
             let cursor = self.buffer.cursor();
             self.buffer.select_to(self.chip_edge(to(&self.buffer, cursor)));
+            edit = Edit::Delete;
         }
         if !self.buffer.selection().is_empty() {
-            self.buffer.replace(None, "");
+            self.buffer.replace_as(edit, None, "");
             self.edited(cx);
         }
     }
@@ -479,6 +504,33 @@ impl TextInput {
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer.replace(None, text);
         self.edited(cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        let done = self.buffer.undo();
+        if done {
+            self.edited(cx);
+        }
+        done
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) -> bool {
+        let done = self.buffer.redo();
+        if done {
+            self.edited(cx);
+        }
+        done
+    }
+
+    /// Whether the caret sits on the first or last visual row.
+    fn on_edge_row(&self, down: bool) -> bool {
+        match &self.layout {
+            Some(l) if !self.buffer.is_empty() => {
+                let top = l.position(self.buffer.cursor()).y - l.origin.y;
+                if down { top + l.line_height * 1.5 > l.height } else { top < l.line_height / 2. }
+            }
+            _ => true,
+        }
     }
 
     /// Start or end of the visual row holding the caret, falling back to the paragraph.
@@ -606,10 +658,18 @@ impl TextInput {
         self.step(true, cx);
     }
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        let edge = self.buffer.selection().is_empty() && self.buffer.marked().is_none() && self.on_edge_row(false);
         self.vertical(false, false, cx);
+        if edge {
+            cx.emit(InputEvent::Recall(Recall::Older));
+        }
     }
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        let edge = self.buffer.selection().is_empty() && self.buffer.marked().is_none() && self.on_edge_row(true);
         self.vertical(true, false, cx);
+        if edge {
+            cx.emit(InputEvent::Recall(Recall::Newer));
+        }
     }
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.buffer.prev_grapheme(self.buffer.cursor()), cx);
@@ -687,6 +747,15 @@ impl TextInput {
             self.insert(&text.replace("\r\n", "\n"), cx);
         }
     }
+    fn undo_edit(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        // With nothing of its own to take back, the field leaves Undo to the app.
+        if !self.undo(cx) && !self.buffer.can_undo() {
+            window.dispatch_action(Box::new(crate::commands::UndoThreadAction), cx);
+        }
+    }
+    fn redo_edit(&mut self, _: &RedoEdit, _: &mut Window, cx: &mut Context<Self>) {
+        self.redo(cx);
+    }
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         self.insert("\n", cx);
     }
@@ -740,7 +809,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.whole_chips(self.buffer.range_from_utf16(&r)));
-        self.buffer.replace(range, text);
+        self.buffer.replace_as(Edit::Type, range, text);
         self.edited(cx);
     }
 
@@ -843,6 +912,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::undo_edit))
+            .on_action(cx.listener(Self::redo_edit))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::submit_alternate))

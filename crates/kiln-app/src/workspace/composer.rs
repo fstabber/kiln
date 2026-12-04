@@ -239,6 +239,7 @@ impl Workspace {
             thread.draft_attachments.clear();
         }
         self.attachment_errors.remove(&id);
+        self.recalled = None;
         self.input.update(cx, |input, cx| input.clear(cx));
     }
 

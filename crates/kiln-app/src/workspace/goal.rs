@@ -181,7 +181,7 @@ impl Workspace {
 
     /// Put a suggested command in the composer.
     pub(super) fn choose_slash(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        self.input.update(cx, |input, cx| input.replace_text(text, cx));
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }

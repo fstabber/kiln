@@ -4,6 +4,27 @@
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// How many edit groups Undo can step back through.
+const HISTORY_LIMIT: usize = 200;
+
+/// What kind of edit this is, which decides whether it joins the one before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// Characters typed at the caret: a burst of them is one step.
+    Type,
+    /// Characters deleted one at a time: a run of them is one step.
+    Delete,
+    /// Paste, cut, a replaced selection or an accepted suggestion: always its own step.
+    Other,
+}
+
+/// The text and selection as they were before an edit.
+struct Snapshot {
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
+}
+
 #[derive(Default)]
 pub struct Buffer {
     text: String,
@@ -12,6 +33,10 @@ pub struct Buffer {
     reversed: bool,
     /// Text the input method is still composing.
     marked: Option<Range<usize>>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The kind of the latest edit while the next one may still join it.
+    open_group: Option<Edit>,
 }
 
 impl Buffer {
@@ -52,12 +77,18 @@ impl Buffer {
         }
     }
 
+    /// Empty the text and forget its history.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 
     /// Collapse the selection to `offset`.
     pub fn move_to(&mut self, offset: usize) {
+        self.open_group = None;
+        self.place(offset);
+    }
+
+    fn place(&mut self, offset: usize) {
         let offset = self.floor(offset);
         self.selection = offset..offset;
         self.reversed = false;
@@ -65,6 +96,7 @@ impl Buffer {
 
     /// Move the caret to `offset`, keeping the other end of the selection.
     pub fn select_to(&mut self, offset: usize) {
+        self.open_group = None;
         let offset = self.floor(offset);
         let anchor = if self.reversed { self.selection.end } else { self.selection.start };
         self.reversed = offset < anchor;
@@ -72,6 +104,11 @@ impl Buffer {
     }
 
     pub fn select(&mut self, range: Range<usize>) {
+        self.open_group = None;
+        self.set_selection(range);
+    }
+
+    fn set_selection(&mut self, range: Range<usize>) {
         self.selection = self.floor(range.start)..self.floor(range.end);
         self.reversed = false;
     }
@@ -87,9 +124,26 @@ impl Buffer {
     /// Replace `range` (else the marked text, else the selection) and put the
     /// caret after the new text.
     pub fn replace(&mut self, range: Option<Range<usize>>, new: &str) {
+        self.replace_as(Edit::Other, range, new);
+    }
+
+    /// Replace like [`Self::replace`], recorded for Undo as `edit`. Finishing
+    /// a composition belongs to the step the composition began.
+    pub fn replace_as(&mut self, edit: Edit, range: Option<Range<usize>>, new: &str) {
         let range = self.target(range);
+        if self.marked.is_some() {
+            self.open_group = None;
+        } else {
+            // Typing over a selection, or deleting nothing, is not a burst.
+            let edit = if (edit == Edit::Type && !range.is_empty()) || (range.is_empty() && new.is_empty()) {
+                Edit::Other
+            } else {
+                edit
+            };
+            self.record(edit);
+        }
         self.text.replace_range(range.clone(), new);
-        self.move_to(range.start + new.len());
+        self.place(range.start + new.len());
         self.marked = None;
     }
 
@@ -102,13 +156,74 @@ impl Buffer {
         selected: Option<Range<usize>>,
     ) {
         let range = self.target(range);
+        // The whole composition is one step, taken when it begins.
+        if self.marked.is_none() {
+            self.record(Edit::Other);
+        }
+        self.open_group = None;
         self.text.replace_range(range.clone(), new);
         let start = range.start;
         self.marked = (!new.is_empty()).then(|| start..start + new.len());
         match selected {
-            Some(s) => self.select(start + s.start.min(new.len())..start + s.end.min(new.len())),
-            None => self.move_to(start + new.len()),
+            Some(s) => self.set_selection(start + s.start.min(new.len())..start + s.end.min(new.len())),
+            None => self.place(start + new.len()),
         }
+    }
+
+    /// Keep the state before an edit, unless the edit joins the previous step.
+    fn record(&mut self, edit: Edit) {
+        self.redo.clear();
+        if edit != Edit::Other && self.open_group == Some(edit) {
+            return;
+        }
+        if self.undo.len() == HISTORY_LIMIT {
+            self.undo.remove(0);
+        }
+        let snapshot = self.snapshot();
+        self.undo.push(snapshot);
+        self.open_group = (edit != Edit::Other).then_some(edit);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.text.clone(), selection: self.selection.clone(), reversed: self.reversed }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.text = snapshot.text;
+        self.selection = snapshot.selection;
+        self.reversed = snapshot.reversed;
+        self.marked = None;
+        self.open_group = None;
+    }
+
+    /// Whether Undo has a step to take back.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Take back the latest step. Nothing changes while the input method is
+    /// composing, so a composition is never split.
+    pub fn undo(&mut self) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let Some(snapshot) = self.undo.pop() else { return false };
+        let current = self.snapshot();
+        self.redo.push(current);
+        self.restore(snapshot);
+        true
+    }
+
+    /// Put back the step Undo took back.
+    pub fn redo(&mut self) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let Some(snapshot) = self.redo.pop() else { return false };
+        let current = self.snapshot();
+        self.undo.push(current);
+        self.restore(snapshot);
+        true
     }
 
     fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
@@ -337,5 +452,134 @@ mod tests {
         assert_eq!((b.text(), b.marked(), b.selection()), ("anib", Some(1..3), 3..3));
         b.replace(None, "你");
         assert_eq!((b.text(), b.marked(), b.cursor()), ("a你b", None, 4));
+    }
+
+    #[test]
+    fn a_burst_of_typing_is_one_undo_step() {
+        let mut b = Buffer::default();
+        for c in ["h", "e", "l", "l", "o"] {
+            b.replace_as(Edit::Type, None, c);
+        }
+        assert!(b.undo());
+        assert_eq!(b.text(), "");
+        assert!(!b.undo());
+        assert!(b.redo());
+        assert_eq!((b.text(), b.cursor()), ("hello", 5));
+    }
+
+    #[test]
+    fn moving_the_caret_ends_a_typing_burst() {
+        let mut b = Buffer::default();
+        b.replace_as(Edit::Type, None, "ab");
+        b.move_to(1);
+        b.replace_as(Edit::Type, None, "X");
+        b.replace_as(Edit::Type, None, "Y");
+        assert_eq!(b.text(), "aXYb");
+        b.undo();
+        assert_eq!((b.text(), b.selection()), ("ab", 1..1));
+        b.undo();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn deleting_and_typing_are_separate_steps() {
+        let mut b = buffer_typed("abcd");
+        b.replace_as(Edit::Delete, Some(3..4), "");
+        b.replace_as(Edit::Delete, Some(2..3), "");
+        b.replace_as(Edit::Type, None, "Z");
+        assert_eq!(b.text(), "abZ");
+        b.undo();
+        assert_eq!(b.text(), "ab");
+        b.undo();
+        assert_eq!(b.text(), "abcd");
+    }
+
+    #[test]
+    fn paste_and_cut_are_each_their_own_step() {
+        let mut b = buffer_typed("one");
+        b.replace(None, " two");
+        b.replace(None, " three");
+        b.select(0..3);
+        b.replace(None, "");
+        assert_eq!(b.text(), " two three");
+        b.undo();
+        assert_eq!((b.text(), b.selection()), ("one two three", 0..3));
+        b.undo();
+        assert_eq!(b.text(), "one two");
+        b.undo();
+        assert_eq!(b.text(), "one");
+    }
+
+    #[test]
+    fn typing_over_a_selection_does_not_join_the_burst() {
+        let mut b = buffer_typed("hello");
+        b.select(0..5);
+        b.replace_as(Edit::Type, None, "j");
+        b.replace_as(Edit::Type, None, "i");
+        assert_eq!(b.text(), "ji");
+        b.undo();
+        assert_eq!(b.text(), "j");
+        b.undo();
+        assert_eq!(b.text(), "hello");
+    }
+
+    #[test]
+    fn a_new_edit_discards_what_could_be_redone() {
+        let mut b = buffer_typed("one");
+        b.replace(None, " two");
+        b.undo();
+        b.replace(None, " three");
+        assert!(!b.redo());
+        assert_eq!(b.text(), "one three");
+        b.undo();
+        b.undo();
+        assert!(b.redo());
+        assert!(b.redo());
+        assert!(!b.redo());
+        assert_eq!(b.text(), "one three");
+    }
+
+    #[test]
+    fn a_composition_is_never_split() {
+        let mut b = buffer_typed("ab");
+        b.move_to(1);
+        b.replace_and_mark(None, "n", Some(1..1));
+        b.replace_and_mark(None, "ni", Some(2..2));
+        assert!(!b.undo(), "nothing to undo while composing");
+        assert_eq!(b.text(), "anib");
+        b.replace(None, "你");
+        assert_eq!(b.text(), "a你b");
+        assert!(b.undo());
+        assert_eq!((b.text(), b.selection(), b.marked()), ("ab", 1..1, None));
+        assert!(b.redo());
+        assert_eq!(b.text(), "a你b");
+    }
+
+    #[test]
+    fn clearing_forgets_the_history() {
+        let mut b = buffer_typed("sent");
+        b.clear();
+        assert!(!b.can_undo());
+        assert!(!b.undo());
+    }
+
+    #[test]
+    fn history_keeps_only_the_latest_steps() {
+        let mut b = Buffer::default();
+        for _ in 0..HISTORY_LIMIT + 10 {
+            b.replace(None, "x");
+        }
+        let mut steps = 0;
+        while b.undo() {
+            steps += 1;
+        }
+        assert_eq!(steps, HISTORY_LIMIT);
+        assert_eq!(b.len(), 10);
+    }
+
+    fn buffer_typed(text: &str) -> Buffer {
+        let mut b = Buffer::default();
+        b.replace_as(Edit::Type, None, text);
+        b
     }
 }

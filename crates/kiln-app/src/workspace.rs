@@ -16,6 +16,7 @@ mod project_icon;
 mod project_menu;
 mod questions;
 mod queue;
+mod recall;
 mod undo;
 pub(crate) mod sidebar;
 mod window_controls;
@@ -26,6 +27,7 @@ use crate::frame;
 use crate::persist::{self, Loaded};
 use crate::settings::SettingsModal;
 use crate::text_input::{self, InputEvent, TextInput};
+use self::recall::Recalled;
 use crate::theme::{ui_font, Theme, MONO};
 use crate::transcript::{self, markdown, selection, shell, Entry};
 use crate::{assets, file_reference, media, visualization};
@@ -249,6 +251,8 @@ pub struct Workspace {
     dismissed_file_query: Option<file_reference::Query>,
     attachment_jobs: HashSet<u64>,
     attachment_errors: HashMap<u64, String>,
+    /// The earlier prompt ArrowUp brought into the composer, until it is edited.
+    recalled: Option<Recalled>,
     reply_images: HashMap<usize, Vec<(String, media::Picture)>>,
     /// The pending write of a typed branch prefix.
     pub(crate) prefix_save: Task<()>,
@@ -427,10 +431,14 @@ impl Workspace {
             input.spelling_theme = Some(theme);
             input
         });
-        cx.subscribe(&input, |this, _, ev, cx| match ev {
+        cx.subscribe_in(&input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.submit(false, cx),
             InputEvent::SubmitAlternate => this.submit(true, cx),
-            InputEvent::Changed => this.keep_draft(cx),
+            InputEvent::Changed => {
+                this.forget_edited_recall(cx);
+                this.keep_draft(cx);
+            }
+            InputEvent::Recall(direction) => this.recall_prompt(*direction, window, cx),
             InputEvent::CaretMoved => this.suggest_files(cx),
             InputEvent::Images(images) => {
                 if let Some(id) = this.selected {
@@ -455,7 +463,7 @@ impl Workspace {
             cx.new(|cx| TextInput::new("Type a command or a thread", window, cx));
         cx.subscribe_in(&palette_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.pick_selected(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
@@ -463,7 +471,7 @@ impl Workspace {
         cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
             InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
             InputEvent::Changed => this.keep_typed_answer(cx),
-            InputEvent::CaretMoved | InputEvent::Images(_) => {}
+            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
         })
         .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
@@ -476,7 +484,7 @@ impl Workspace {
                 cx.notify();
             }
             InputEvent::Submit => this.choose_highlighted_model(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
         })
         .detach();
         let mut this = Self {
@@ -548,6 +556,7 @@ impl Workspace {
             dismissed_file_query: None,
             attachment_jobs: HashSet::new(),
             attachment_errors: HashMap::new(),
+            recalled: None,
             reply_images: HashMap::new(),
             prefix_save: Task::ready(()),
             undo: None,
@@ -784,6 +793,7 @@ impl Workspace {
     fn show_draft(&mut self, cx: &mut Context<Self>) {
         self.file_suggestions.clear();
         self.dismissed_file_query = None;
+        self.recalled = None;
         let draft = self.selected.and_then(|id| self.store.thread(id)).map_or("", |t| &t.draft);
         let draft = draft.to_owned();
         let checkout = self.selected.and_then(|id| self.checkout_dir(id));
@@ -1116,7 +1126,7 @@ impl Workspace {
         let text = if draft.trim().is_empty() { queued } else { format!("{queued}\n\n{draft}") };
         thread.draft.clone_from(&text);
         self.queued_entry_removed(id, i);
-        self.input.update(cx, |input, cx| input.set_text(&text, cx));
+        self.input.update(cx, |input, cx| input.replace_text(&text, cx));
         self.save();
         cx.notify();
     }
