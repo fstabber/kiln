@@ -92,8 +92,9 @@ impl Workspace {
 
     pub(crate) fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        // macOS draws its window buttons over the top of the sidebar.
-        let top = if cfg!(target_os = "macos") { TOOLBAR } else { 12. };
+        // macOS draws its window buttons over the top of the sidebar, except in
+        // fullscreen, where they hide with the menu bar.
+        let top = if cfg!(target_os = "macos") && !window.is_fullscreen() { TOOLBAR } else { 12. };
         let (width, height) = assets::LOCKUP_SIZE;
         let brand = div().flex().flex_shrink_0().items_center().justify_between()
             // Lines up with the thread cards below.
