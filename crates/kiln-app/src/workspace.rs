@@ -249,6 +249,10 @@ pub struct Workspace {
     open_tool_groups: HashSet<(u64, usize)>,
     /// Expanded tool calls, by thread id and message index.
     open_tools: HashSet<(u64, usize)>,
+    /// Background commands whose output is shown, by thread and task.
+    open_background: HashSet<(u64, String)>,
+    /// Reads the output files of those commands while any is shown.
+    background_poll: Option<Task<()>>,
     /// Parsed replies of that thread by message index, so frames do not reparse.
     parsed: HashMap<usize, Rc<[markdown::Block]>>,
     /// Syntax spans for expanded shell commands in the selected thread.
@@ -601,6 +605,8 @@ impl Workspace {
             open_work: HashSet::new(),
             open_tool_groups: HashSet::new(),
             open_tools: HashSet::new(),
+            open_background: HashSet::new(),
+            background_poll: None,
             parsed: HashMap::new(),
             shell_highlights: HashMap::new(),
             menu: None,
@@ -967,6 +973,7 @@ impl Workspace {
         self.panels.remove(&id);
         self.open_work.retain(|&(thread, _)| thread != id);
         self.open_tools.retain(|&(thread, _)| thread != id);
+        self.open_background.retain(|(thread, _)| *thread != id);
         self.open_tool_groups.retain(|&(thread, _)| thread != id);
         self.attachment_errors.remove(&id);
     }
@@ -1056,6 +1063,59 @@ impl Workspace {
         } else if let Some(id) = self.selected {
             self.stop(id, cx);
         }
+    }
+
+    /// Show or hide what one background command has printed.
+    fn toggle_background(&mut self, id: u64, task: &str, cx: &mut Context<Self>) {
+        let key = (id, task.to_owned());
+        if !self.open_background.remove(&key) {
+            self.open_background.insert(key);
+            self.poll_background(cx);
+        }
+        self.remeasure_activity(id);
+        cx.notify();
+    }
+
+    /// While a command's output is shown, read the file it is written to once
+    /// a second, off the main thread. Providers that report output themselves
+    /// need no reading.
+    fn poll_background(&mut self, cx: &mut Context<Self>) {
+        if self.background_poll.is_some() {
+            return;
+        }
+        self.background_poll = Some(cx.spawn(async move |this, cx| loop {
+            let Ok(files) = this.update(cx, |this, _| {
+                // Commands that finished no longer keep their output open.
+                let turns = &this.turns;
+                this.open_background.retain(|(id, task)| {
+                    turns.get(id).is_some_and(|turn| turn.background.iter().any(|t| &t.id == task))
+                });
+                this.open_background.iter().filter_map(|(id, task)| {
+                    let path = this.turns.get(id)?.background.iter().find(|t| &t.id == task)?.output_file.clone()?;
+                    Some((*id, task.clone(), path))
+                }).collect::<Vec<_>>()
+            }) else { break };
+            let read = cx.background_executor().spawn(async move {
+                files.into_iter().map(|(id, task, path)| (id, task, kiln_agent::tail_file(&path, 16 * 1024))).collect::<Vec<_>>()
+            }).await;
+            let open = this.update(cx, |this, cx| {
+                for (id, task, text) in read {
+                    let changed = this.turns.get_mut(&id)
+                        .and_then(|turn| turn.background.iter_mut().find(|t| t.id == task))
+                        .is_some_and(|t| t.output != text && { t.output = text; true });
+                    if changed {
+                        this.remeasure_activity(id);
+                        cx.notify();
+                    }
+                }
+                if this.open_background.is_empty() {
+                    this.background_poll = None;
+                }
+                !this.open_background.is_empty()
+            });
+            if !open.unwrap_or(false) { break }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }));
     }
 
     /// Stop one command the agent left running, without ending the turn.
@@ -2101,6 +2161,13 @@ impl Workspace {
             AgentEvent::Commands(_) => {}
             AgentEvent::Background { tasks, idle } => {
                 if let Some(turn) = self.turns.get_mut(&id) {
+                    let mut tasks = tasks;
+                    // Output read from a file stays until the next read.
+                    for task in tasks.iter_mut().filter(|task| task.output.is_empty()) {
+                        if let Some(old) = turn.background.iter().find(|old| old.id == task.id) {
+                            task.output.clone_from(&old.output);
+                        }
+                    }
                     turn.background = tasks;
                     turn.idle = idle;
                 }

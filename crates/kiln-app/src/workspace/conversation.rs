@@ -411,32 +411,48 @@ impl Workspace {
             div().child(super::sidebar::activity_label(id, theme, turn.map(|turn| turn.started), thinking))
         };
         let tasks = self.turns.get(&id).map_or(&[][..], |turn| &turn.background[..]);
-        let list = div().flex().flex_col().gap_1().mt_1p5().children(tasks.iter().enumerate().map(|(ix, task)| {
-            let task_id = task.id.clone();
-            // The last few lines it printed, so a server or watcher can be seen working.
-            let tail = task.output.trim_end().lines().rev().take(4).collect::<Vec<_>>();
-            let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-            div().flex().flex_col().gap_0p5()
-                .child(
-                    div().flex().items_center().gap_2()
-                        .child(assets::icon(assets::Icon::Terminal, 12.))
-                        .child(div().flex_1().min_w_0().truncate().font_family(MONO).child(task.description.clone()))
-                        .when(task.stoppable, |row| {
-                            row.child(
-                                div().id(("stop-background", ix)).flex().items_center().gap_1().px_1p5().py_0p5()
-                                    .rounded_md().cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text))
-                                    .child(assets::icon(assets::Icon::CircleStop, 12.))
-                                    .child("Stop")
-                                    .on_click(cx.listener(move |this, _, _, cx| this.stop_background(id, &task_id, cx))),
+        let list = div().flex().flex_col().mt_2().rounded(px(6.)).border_1().border_color(theme.border)
+            .children(tasks.iter().enumerate().map(|(ix, task)| {
+                let toggle_id = task.id.clone();
+                let stop_id = task.id.clone();
+                let open = self.open_background.contains(&(id, task.id.clone()));
+                let chevron = if open { assets::Icon::ChevronDown } else { assets::Icon::ChevronRight };
+                // What it has printed lately, so a server or watcher can be seen working.
+                let mut shown = task.output.trim_end().lines().rev().take(60).collect::<Vec<_>>();
+                shown.reverse();
+                let shown = shown.join("\n");
+                div().flex().flex_col()
+                    .when(ix > 0, |row| row.border_t_1().border_color(theme.border))
+                    .child(
+                        div().flex().items_center().gap_2().px_2().py_1p5()
+                            .child(
+                                div().id(("background-task", ix)).flex_1().min_w_0().flex().items_center().gap_2()
+                                    .cursor_pointer().hover(|h| h.text_color(theme.text))
+                                    .child(assets::icon(chevron, 12.))
+                                    .child(assets::icon(assets::Icon::Terminal, 12.))
+                                    .child(div().flex_1().min_w_0().truncate().font_family(MONO).child(task.description.clone()))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_background(id, &toggle_id, cx))),
                             )
-                        }),
-                )
-                .when(!tail.is_empty(), |column| {
-                    column.child(
-                        div().ml(px(20.)).font_family(MONO).text_color(theme.muted.opacity(0.8)).child(tail),
+                            .when(task.stoppable, |row| {
+                                row.child(
+                                    div().id(("stop-background", ix)).flex().items_center().gap_1().px_1p5().py_0p5()
+                                        .rounded_md().cursor_pointer().hover(|h| h.bg(theme.hover).text_color(theme.text))
+                                        .child(assets::icon(assets::Icon::CircleStop, 12.))
+                                        .child("Stop")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(id, &stop_id, cx))),
+                                )
+                            }),
                     )
-                })
-        }));
+                    .when(open, |column| {
+                        column.child(
+                            div().id(("background-output", ix)).max_h(px(220.)).overflow_y_scroll()
+                                .border_t_1().border_color(theme.border).px_3().py_2()
+                                .font_family(MONO).line_height(relative(1.5))
+                                .when(shown.is_empty(), |d| d.italic().child("No output yet"))
+                                .when(!shown.is_empty(), |d| d.text_color(theme.text).child(shown)),
+                        )
+                    })
+            }));
         centered(div().text_xs().text_color(theme.muted).child(label).child(list)).px_6().py_1p5()
     }
 

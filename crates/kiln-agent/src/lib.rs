@@ -83,14 +83,31 @@ pub struct BackgroundTask {
     pub description: String,
     /// The end of what it has printed, when the provider reports it.
     pub output: String,
+    /// A file the provider writes the output to, for providers that do not
+    /// report it. Read it with [`tail_file`].
+    pub output_file: Option<std::path::PathBuf>,
     /// The provider can stop it alone.
     pub stoppable: bool,
 }
 
 impl BackgroundTask {
     pub fn new(id: impl Into<String>, description: impl Into<String>) -> Self {
-        Self { id: id.into(), description: description.into(), output: String::new(), stoppable: true }
+        Self { id: id.into(), description: description.into(), output: String::new(), output_file: None, stoppable: true }
     }
+}
+
+/// The end of a file, at most `max` bytes, or nothing when it cannot be read.
+pub fn tail_file(path: &std::path::Path, max: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+        let mut bytes = Vec::new();
+        file.take(max).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    read().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
 
 /// Names a live request within its turn.

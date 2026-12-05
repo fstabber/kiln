@@ -254,6 +254,8 @@ fn drive(
     // and whether it has finished its reply and only waits for them.
     let mut tasks: Vec<BackgroundTask> = Vec::new();
     let mut held = false;
+    // The files those commands write their output to, by task.
+    let mut files: HashMap<String, std::path::PathBuf> = HashMap::new();
     // The goal Claude holds in this session. Claude ends the turn once it is met.
     let mut goal: Option<kiln_core::goal::Goal> = None;
     let mut lines = output.lines();
@@ -310,6 +312,9 @@ fn drive(
             }
             Some("system") if message["subtype"] == "background_tasks_changed" => {
                 tasks = background_tasks(&message["tasks"]);
+                for task in &mut tasks {
+                    task.output_file = files.get(&task.id).cloned();
+                }
                 emit(AgentEvent::Background { tasks: tasks.clone(), idle: held })?;
             }
             Some("control_cancel_request") => {
@@ -372,6 +377,13 @@ fn drive(
                                 }
                             }
                             (Some("user"), Some("tool_result")) => {
+                                if let Some((id, path)) = output_file(&result_text(&block["content"])) {
+                                    if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+                                        task.output_file = Some(path.clone());
+                                        emit(AgentEvent::Background { tasks: tasks.clone(), idle: held })?;
+                                    }
+                                    files.insert(id, path);
+                                }
                                 if let Some(visual) = block["tool_use_id"].as_str().and_then(|id| visualizations.remove(id)) {
                                     let accepted = match &block["content"] {
                                         Value::String(text) => text == visualization::ACCEPTED,
@@ -397,6 +409,24 @@ fn drive(
         }
     }
     Err(io::Error::other("claude exited without a result"))
+}
+
+/// Where Claude says a background command writes its output: the result of
+/// the call that started it reads "ID: b1. Output is being written to: /x/b1.output."
+fn output_file(result: &str) -> Option<(String, std::path::PathBuf)> {
+    let id: String = result.split_once("ID: ")?.1.chars().take_while(char::is_ascii_alphanumeric).collect();
+    let after = result.split_once("written to: ")?.1;
+    let path = &after[..after.find(".output")? + ".output".len()];
+    (!id.is_empty()).then(|| (id, path.into()))
+}
+
+/// The text of a tool result block.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().filter_map(|item| item["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
 }
 
 /// The tasks of a `background_tasks_changed` message.
@@ -604,6 +634,15 @@ mod tests {
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Text("done".into()));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
         assert!(events.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn background_output_file_is_read_from_the_start_result() {
+        let started = "Command running in background with ID: b56a1odpp. Output is being written to: C:\\Temp\\tasks\\b56a1odpp.output. You will be notified when it completes.";
+        assert_eq!(output_file(started), Some(("b56a1odpp".into(), "C:\\Temp\\tasks\\b56a1odpp.output".into())));
+        let moved = "Command did not complete within its 600s timeout and was moved to the background (ID: b38f4l1w8). Output is being written to: /tmp/tasks/b38f4l1w8.output. You will be";
+        assert_eq!(output_file(moved), Some(("b38f4l1w8".into(), "/tmp/tasks/b38f4l1w8.output".into())));
+        assert_eq!(output_file("ok"), None);
     }
 
     #[test]
