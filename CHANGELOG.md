@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.4](https://github.com/szpolny/kiln/compare/v0.1.3...v0.1.4) (2026-12-05)
+
+
+### Features
+
+* **app:** add shortcuts for pickers, thread navigation and panel tabs ([6852e94](https://github.com/szpolny/kiln/commit/6852e9414e666b9a82ac65a58de6713ccdaacc6e))
+* **app:** compact a thread automatically at 400k tokens ([36f30b0](https://github.com/szpolny/kiln/commit/36f30b0f9c82b57548ed9148c9404413d4ab6c9a))
+* **app:** find text within a conversation ([99b5d15](https://github.com/szpolny/kiln/commit/99b5d15f35a1b42589ffbeb0a8c85a27ac8a6c16))
+* **app:** list agent commands and skills in the composer, with /compact and /clear ([5955c3d](https://github.com/szpolny/kiln/commit/5955c3dc2d44305f80c94d68b81ff96eb68b3efe))
+* **app:** show a background command's live output ([7b0bffd](https://github.com/szpolny/kiln/commit/7b0bffd14102ba269b02fedb8061caeb40c59a7c))
+
+
+### Fixes
+
+* clear build warnings on every platform ([708cbd7](https://github.com/szpolny/kiln/commit/708cbd718c935169565391627c0fa581812a99fe))
+
 ## [0.1.3](https://github.com/szpolny/kiln/compare/v0.1.2...v0.1.3) (2026-12-04)
 
 
