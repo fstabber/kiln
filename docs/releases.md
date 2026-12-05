@@ -1,7 +1,7 @@
 # Installing and updating Kiln
 
 Kiln is **alpha**. Releases are numbered `0.N.P` from `0.1.0` and published as
-pre-releases on [GitHub Releases](https://github.com/szpolny/kiln/releases).
+pre-releases on [GitHub Releases](https://github.com/fstabber/kiln/releases).
 Expect breaking changes between releases. See [versions and
 maturity](#versions-and-maturity) for how that changes.
 
@@ -12,7 +12,7 @@ maturity](#versions-and-maturity) for how that changes.
 | macOS 11 or later | `Kiln-<version>-macos-aarch64.dmg` (Apple silicon) or `-x86_64.dmg` (Intel) | In the app |
 | Windows 10 or later | `Kiln-<version>-windows-x86_64-setup.exe` | In the app |
 | Linux | `Kiln-<version>-linux-<arch>.AppImage` | In the app |
-| Nix | `nix run github:szpolny/kiln` | Update the flake input |
+| Nix | `nix run github:fstabber/kiln` | Update the flake input |
 
 The AppImage is built for `x86_64` and `aarch64` and needs glibc 2.35 or later
 (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
@@ -47,7 +47,7 @@ chmod +x Kiln-*.AppImage
 
 ### Nix
 
-Run it once with `nix run github:szpolny/kiln`, or add the flake as an input
+Run it once with `nix run github:fstabber/kiln`, or add the flake as an input
 and install `packages.<system>.default`, or apply `overlays.default` and use
 `pkgs.kiln`. On macOS the package also contains `Applications/Kiln.app`.
 

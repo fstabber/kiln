@@ -11,10 +11,10 @@ Kiln runs agents as local processes and gives you one place to start, watch, app
 
 ## Installing
 
-Download Kiln for macOS, Windows, or Linux from [Releases](https://github.com/szpolny/kiln/releases), or run it with Nix:
+Download Kiln for macOS, Windows, or Linux from [Releases](https://github.com/fstabber/kiln/releases), or run it with Nix:
 
 ```sh
-nix run github:szpolny/kiln
+nix run github:fstabber/kiln
 ```
 
 See [installing and updating](docs/releases.md) for each platform's package and how updates work.

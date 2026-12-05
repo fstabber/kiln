@@ -85,7 +85,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "A privacy-first control plane for coding agents";
-    homepage = "https://github.com/szpolny/kiln";
+    homepage = "https://github.com/fstabber/kiln";
     license = lib.licenses.asl20;
     mainProgram = "kiln";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;

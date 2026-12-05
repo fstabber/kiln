@@ -6,7 +6,7 @@ use semver::Version;
 use serde::Deserialize;
 
 /// Where releases are published.
-pub const REPOSITORY: &str = "szpolny/kiln";
+pub const REPOSITORY: &str = "fstabber/kiln";
 /// Signs each release's `SHA256SUMS`; the secret half stays with the release workflow.
 const PUBLIC_KEY: &str = "RWT/np2KTzbTPWyT3sQE3YsjMRp2wPPT/sxs4n3r+qK2kXe06OUtP+ZF";
 pub const CHECKSUMS: &str = "SHA256SUMS";
