@@ -429,6 +429,7 @@ mod tests {
                 languages: vec!["pl_PL".into()],
             },
             context_meter: false,
+            auto_compact_tokens: Some(250_000),
             thread_details: true,
             open_in: Some("dev.zed.Zed".into()),
             sidebar_width: Some(300),

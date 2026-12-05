@@ -182,6 +182,8 @@ pub struct Workspace {
     pub(crate) selected: Option<u64>,
     /// Each running turn, by thread id.
     pub(crate) turns: HashMap<u64, RunningTurn>,
+    /// Threads whose running turn is a compaction Kiln started on its own.
+    auto_compacting: HashSet<u64>,
     pub(crate) input: Entity<TextInput>,
     /// The custom branch prefix in the settings dialog.
     pub(crate) prefix_input: Entity<TextInput>,
@@ -552,6 +554,7 @@ impl Workspace {
             data_dir,
             selected,
             turns: HashMap::new(),
+            auto_compacting: HashSet::new(),
             changes: changes::Changes::new(),
             comparison_input,
             model_search,
@@ -1467,6 +1470,25 @@ impl Workspace {
         .detach();
     }
 
+    /// Compact the thread after a turn left its context at or past the
+    /// configured size. Any queued follow-up waits and goes out once the
+    /// compaction ends. A compaction Kiln started is never followed by another
+    /// at once, so a provider that cannot shrink the context does not loop.
+    fn auto_compact(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        if self.auto_compacting.remove(&id) {
+            return false;
+        }
+        let Some(limit) = self.store.settings.auto_compact_tokens else { return false };
+        let full = self.store.thread(id).is_some_and(|thread| {
+            thread.status == Status::Idle && thread.context.as_ref().is_some_and(|usage| usage.used >= limit)
+        });
+        if full && self.compact(id, cx) {
+            self.auto_compacting.insert(id);
+            return true;
+        }
+        false
+    }
+
     /// Have the agent compact the thread's context now, in a turn of its own.
     /// Only a session that already holds the conversation can be compacted.
     pub(super) fn compact(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
@@ -1729,7 +1751,7 @@ impl Workspace {
                             this.switch_context(id, request, true, cx);
                         }
                         Some(ThreadMove::Project(request)) => this.create_thread_project(id, request, cx),
-                        None if done && !this.send_queued(id, cx) && this.selected != Some(id) => {
+                        None if done && !this.auto_compact(id, cx) && !this.send_queued(id, cx) && this.selected != Some(id) => {
                             // The result waits for the user in a thread out of view.
                             if let Some(thread) = this.store.thread_mut(id) {
                                 thread.unread = true;
@@ -2141,6 +2163,7 @@ impl Workspace {
                 }
             }
             AgentEvent::Compacted { auto, before, after } => {
+                let auto = auto || self.auto_compacting.contains(&id);
                 let mut note = String::from(if auto { "Context compacted automatically" } else { "Context compacted" });
                 match (before, after) {
                     (Some(before), Some(after)) => note.push_str(&format!(

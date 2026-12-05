@@ -277,6 +277,26 @@ impl Workspace {
                 cx,
             ),
         );
+        let auto_compact = setting_row(
+            Some(row_icon(theme, Icon::FoldVertical)),
+            "Compact long threads",
+            Some(hint(
+                theme,
+                "Compact a thread's context automatically once it holds this many tokens.",
+            )),
+            self.segmented(
+                "auto-compact",
+                settings.auto_compact_tokens,
+                [
+                    (None, "Never", None),
+                    (Some(200_000), "200k", None),
+                    (Some(400_000), "400k", None),
+                    (Some(800_000), "800k", None),
+                ],
+                |s, value| s.auto_compact_tokens = value,
+                cx,
+            ),
+        );
         let follow_up = setting_row(
             Some(row_icon(theme, Icon::CornerDownLeft)),
             "While an agent works, Enter",
@@ -608,7 +628,7 @@ impl Workspace {
                                         .child(settings_section(theme, "Version", self.update_settings(cx))),
                                     Page::Composer => d.child(settings_card(
                                         theme,
-                                        [follow_up, slash_skills, context_meter, self.spelling_settings(cx)],
+                                        [follow_up, slash_skills, context_meter, auto_compact, self.spelling_settings(cx)],
                                     )),
                                     Page::Agents => d.child(settings_section(
                                         theme,

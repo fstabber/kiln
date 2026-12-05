@@ -106,6 +106,9 @@ impl Default for SpellingSettings {
     }
 }
 
+/// Where a thread's context is compacted unless the user says otherwise.
+pub const DEFAULT_AUTO_COMPACT_TOKENS: u64 = 400_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -132,6 +135,8 @@ pub struct Settings {
     pub spelling: SpellingSettings,
     /// Show how full the thread's context is in the composer.
     pub context_meter: bool,
+    /// Compact a thread's context once it holds this many tokens; unset never does.
+    pub auto_compact_tokens: Option<u64>,
     /// The thread details card floats over the conversation.
     pub thread_details: bool,
     /// Bundle id of the app folders open in; unset picks the first installed editor.
@@ -181,6 +186,7 @@ impl Default for Settings {
             new_project_root: None,
             spelling: SpellingSettings::default(),
             context_meter: true,
+            auto_compact_tokens: Some(DEFAULT_AUTO_COMPACT_TOKENS),
             thread_details: false,
             open_in: None,
             sidebar_width: None,
