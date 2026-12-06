@@ -188,6 +188,10 @@ impl Workspace {
                     command("frontend-design", "", "Guidance for distinctive, intentional visual design", true),
                 ]);
             }
+            Action::Paste { text } => {
+                let id = self.selected.ok_or("paste needs a conversation scene")?;
+                self.store.thread_mut(id).unwrap().draft_attachments.push(media::pasted_text(text));
+            }
             Action::MenuDown => self.command_row += 1,
             Action::Clear => {
                 let id = self.selected.ok_or("clear needs a conversation scene")?;

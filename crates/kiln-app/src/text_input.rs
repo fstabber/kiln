@@ -52,6 +52,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PasteInline,
         UndoEdit,
         RedoEdit,
         Newline,
@@ -99,6 +100,7 @@ fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("cmd-c", Copy, c),
             KeyBinding::new("cmd-x", Cut, c),
             KeyBinding::new("cmd-v", Paste, c),
+            KeyBinding::new("cmd-shift-v", PasteInline, c),
             KeyBinding::new("cmd-z", UndoEdit, c),
             KeyBinding::new("cmd-shift-z", RedoEdit, c),
             KeyBinding::new("alt-left", WordLeft, c),
@@ -125,6 +127,7 @@ fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-c", Copy, c),
             KeyBinding::new("ctrl-x", Cut, c),
             KeyBinding::new("ctrl-v", Paste, c),
+            KeyBinding::new("ctrl-shift-v", PasteInline, c),
             KeyBinding::new("ctrl-z", UndoEdit, c),
             KeyBinding::new("ctrl-shift-z", RedoEdit, c),
             KeyBinding::new("ctrl-y", RedoEdit, c),
@@ -158,6 +161,10 @@ pub enum InputEvent {
     /// Ctrl+Enter was pressed.
     SubmitAlternate,
     Images(std::sync::Arc<[gpui::Image]>),
+    /// Pasted text at or over `large_paste`, left out of the field.
+    LargePaste(String),
+    /// A paste that would take the text past `max_len`, left out of the field.
+    TooLong,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,6 +186,10 @@ pub struct TextInput {
     focus: FocusHandle,
     buffer: Buffer,
     pub paste_images: bool,
+    /// Pastes of at least this many bytes are emitted instead of inserted.
+    pub large_paste: Option<usize>,
+    /// Pastes that would take the text past this many bytes are refused.
+    pub max_len: Option<usize>,
     pub file_references: bool,
     pub spelling_theme: Option<Theme>,
     dictionaries: Dictionaries,
@@ -229,6 +240,8 @@ impl TextInput {
             focus,
             buffer: Buffer::default(),
             paste_images: false,
+            large_paste: None,
+            max_len: None,
             file_references: false,
             spelling_theme: None,
             dictionaries: Dictionaries::default(),
@@ -749,8 +762,15 @@ impl TextInput {
         }
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(false, cx);
+    }
+    /// Pastes as text however large it is.
+    fn paste_inline(&mut self, _: &PasteInline, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(true, cx);
+    }
+    fn paste_clipboard(&mut self, inline: bool, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else { return };
-        if self.paste_images && clipboard.entries().iter().any(|entry| {
+        if !inline && self.paste_images && clipboard.entries().iter().any(|entry| {
             matches!(entry, gpui::ClipboardEntry::Image(_))
         }) {
             let images = clipboard.into_entries().filter_map(|entry| match entry {
@@ -760,9 +780,18 @@ impl TextInput {
             cx.emit(InputEvent::Images(images));
             return;
         }
-        if let Some(text) = clipboard.text() {
-            self.insert(&text.replace("\r\n", "\n"), cx);
+        let Some(text) = clipboard.text() else { return };
+        let text = text.replace("\r\n", "\n");
+        if !inline && self.large_paste.is_some_and(|limit| text.len() >= limit) {
+            cx.emit(InputEvent::LargePaste(text));
+            return;
         }
+        let kept = self.buffer.len() - self.buffer.selection().len();
+        if self.max_len.is_some_and(|max| kept + text.len() > max) {
+            cx.emit(InputEvent::TooLong);
+            return;
+        }
+        self.insert(&text, cx);
     }
     fn undo_edit(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
         // With nothing of its own to take back, the field leaves Undo to the app.
@@ -929,6 +958,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_inline))
             .on_action(cx.listener(Self::undo_edit))
             .on_action(cx.listener(Self::redo_edit))
             .on_action(cx.listener(Self::newline))

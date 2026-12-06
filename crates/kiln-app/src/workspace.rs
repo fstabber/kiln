@@ -463,6 +463,8 @@ impl Workspace {
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Ask the agent to do something", window, cx).with_tab_stop();
             input.paste_images = true;
+            input.large_paste = Some(media::LARGE_PASTE);
+            input.max_len = Some(media::MESSAGE_LIMIT);
             input.file_references = true;
             input.spelling_theme = Some(theme);
             input
@@ -479,6 +481,29 @@ impl Workspace {
             InputEvent::CaretMoved => {
                 this.suggest_files(cx);
                 this.discover_commands(cx);
+            }
+            InputEvent::LargePaste(text) => {
+                if let Some(id) = this.selected {
+                    if text.len() > media::PASTED_TEXT_LIMIT {
+                        let message = format!(
+                            "That paste is over {} MiB. Attach it as a file, or paste less.",
+                            media::PASTED_TEXT_LIMIT / (1024 * 1024),
+                        );
+                        this.set_attachment_error(id, Some(message), cx);
+                    } else {
+                        let text = text.clone();
+                        this.load_attachments(id, move || vec![Ok(media::pasted_text(&text))], cx);
+                    }
+                }
+            }
+            InputEvent::TooLong => {
+                if let Some(id) = this.selected {
+                    let message = format!(
+                        "A message can be up to {} KiB. That paste would make it longer; attach the text as a file instead.",
+                        media::MESSAGE_LIMIT / 1024,
+                    );
+                    this.set_attachment_error(id, Some(message), cx);
+                }
             }
             InputEvent::Images(images) => {
                 if let Some(id) = this.selected {
@@ -503,7 +528,7 @@ impl Workspace {
             cx.new(|cx| TextInput::new("Type a command or a thread", window, cx));
         cx.subscribe_in(&palette_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.pick_selected(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
@@ -514,13 +539,13 @@ impl Workspace {
             InputEvent::SubmitAlternate => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Older) => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Newer) => this.step_find(1, cx),
-            InputEvent::CaretMoved | InputEvent::Images(_) => {}
+            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
         })
         .detach();
         let rename_input = cx.new(|cx| TextInput::new("Thread title", window, cx));
         cx.subscribe_in(&rename_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.finish_rename(true, window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::Changed | InputEvent::Recall(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) => {}
         })
         .detach();
         let rename_blur = cx.on_blur(&rename_input.focus_handle(cx), window, |this, window, cx| {
@@ -530,7 +555,7 @@ impl Workspace {
         cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
             InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
             InputEvent::Changed => this.keep_typed_answer(cx),
-            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
+            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
         })
         .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
@@ -543,7 +568,7 @@ impl Workspace {
                 cx.notify();
             }
             InputEvent::Submit => this.choose_highlighted_model(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
         })
         .detach();
         let mut this = Self {

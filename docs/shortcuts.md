@@ -35,6 +35,10 @@ palette, with no shortcut of their own.
 | `Mod+Shift+X` | Choose the checkout: the project checkout or a worktree |
 | `Mod+Shift+B` | Switch the Git branch of the thread's checkout |
 | `Mod+Shift+Enter` | Send the first queued message now, as a steer |
+| `Mod+Shift+V` | Paste as text, even when it is 32 KiB or more |
+
+Pasting 32 KiB or more of text adds it as a text attachment instead of filling
+the draft. The composer holds up to 128 KiB of text.
 
 Each menu opens with the keyboard in it. `Up` and `Down` (or `Tab` and
 `Shift+Tab`) move the highlight, `Enter` or `Space` picks, and `Esc` closes. In

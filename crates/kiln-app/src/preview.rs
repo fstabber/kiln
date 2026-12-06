@@ -59,6 +59,8 @@ pub(crate) enum Action {
     Background,
     /// Give the shown thread's provider sample commands and skills.
     Commands,
+    /// Paste `text` into the composer as a large paste does, as a text attachment.
+    Paste { text: String },
     /// Choose the next row of the composer's command menu.
     MenuDown,
     /// Start a fresh provider session in the shown thread, as `/clear` does.

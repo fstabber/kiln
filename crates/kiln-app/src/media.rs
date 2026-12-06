@@ -28,6 +28,11 @@ const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 const DOCUMENT_LIMIT: usize = 10 * 1024 * 1024;
 pub const TOTAL_LIMIT: usize = 20 * 1024 * 1024;
 pub const COUNT_LIMIT: usize = 8;
+/// Pasted text from this size on becomes an attachment instead of filling the draft.
+pub const LARGE_PASTE: usize = 32 * 1024;
+/// The longest message the composer holds.
+pub const MESSAGE_LIMIT: usize = 128 * 1024;
+pub const PASTED_TEXT_LIMIT: usize = 1024 * 1024;
 const PREVIEW_LIMIT: usize = 10 * 1024 * 1024;
 const THUMBNAIL_SIDE: u32 = 64;
 /// Draft tiles are 64 points wide, so they decode at twice that for Retina screens.
@@ -82,6 +87,17 @@ pub fn attach_file(path: &Path) -> Result<Attachment, String> {
         name,
         content: AttachmentContent::Text(text.into()),
     })
+}
+
+/// Pasted text as a text attachment, named from where it starts.
+pub fn pasted_text(text: &str) -> Attachment {
+    let start = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let name = match start.char_indices().nth(32) {
+        Some((end, _)) => format!("{}…", &start[..end]),
+        None if start.is_empty() => "Pasted text".into(),
+        None => start.to_owned(),
+    };
+    Attachment { name, content: AttachmentContent::Text(text.into()) }
 }
 
 /// Save PDF attachments in the thread's scratch directory and name their
@@ -626,6 +642,14 @@ pub(crate) fn attachment_button(id: String, attachment: &Attachment, theme: Them
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_text_is_named_from_its_start() {
+        assert_eq!(pasted_text("\n  error: boom\nmore").name, "error: boom");
+        assert_eq!(pasted_text("  \n").name, "Pasted text");
+        let long = pasted_text(&"é".repeat(50));
+        assert_eq!(long.name, format!("{}…", "é".repeat(32)));
+    }
 
     #[test]
     fn gif_previews_preserve_frames_timing_and_color() {
