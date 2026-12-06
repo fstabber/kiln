@@ -158,6 +158,24 @@ impl Workspace {
             Action::Hold => {}
             Action::Usage { tab, hover, confirm } => self.preview_usage(tab, *hover, *confirm, cx)?,
             Action::Update { state } => self.preview_update(state, cx)?,
+            Action::Detail { mode } => {
+                self.store.settings.detail = *mode;
+                self.transcript_built = None;
+            }
+            Action::Tools => {
+                let id = self.selected.ok_or("tools needs a conversation scene")?;
+                let thread = self.store.thread_mut(id).unwrap();
+                let at = thread.messages.len().saturating_sub(1).max(1);
+                let failed = Message { failed: true, ..Message::tool_call("Bash", "$ cargo test -p kiln-core\n") };
+                let calls = [
+                    Message::tool_call("Read", "file_path: src/calendar.rs"),
+                    failed,
+                    Message::tool_call("Edit", "file_path: src/calendar.rs"),
+                ];
+                thread.messages.splice(at..at, calls);
+                self.open_work.insert((id, 1));
+                self.transcript_built = None;
+            }
             Action::Providers => self.preview_providers(cx),
             Action::Goal { state } => {
                 use kiln_core::goal::{Goal, GoalState};

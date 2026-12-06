@@ -89,6 +89,13 @@ pub struct Message {
     /// Length of the shell source after the displayed `$ ` prompt, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_bytes: Option<usize>,
+    /// The provider's id for a tool call, so its outcome can be matched to it.
+    /// Only meaningful while the turn runs.
+    #[serde(skip)]
+    pub tool_id: Option<String>,
+    /// A tool call that ended in failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
     /// When it arrived, in Unix seconds; 0 when unknown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
@@ -104,7 +111,7 @@ fn is_zero(n: &u64) -> bool {
 
 impl Message {
     fn new(role: Role, body: impl Into<String>) -> Self {
-        Self { role, body: body.into(), attachments: vec![], checkout_dir: None, tool: None, command_bytes: None, at: 0, worked_ms: 0 }
+        Self { role, body: body.into(), attachments: vec![], checkout_dir: None, tool: None, command_bytes: None, tool_id: None, failed: false, at: 0, worked_ms: 0 }
     }
 
     pub fn user(body: impl Into<String>) -> Self {

@@ -19,7 +19,7 @@ use gpui::{
     Window,
 };
 use kiln_core::{
-    checkout::BranchPrefix, policy::Decision, Agent, Appearance, Fetch, FollowUp, Palette, Settings,
+    checkout::BranchPrefix, policy::Decision, Agent, Appearance, Fetch, FollowUp, Palette, Settings, Detail,
 };
 use std::time::Duration;
 
@@ -294,6 +294,31 @@ impl Workspace {
                     (Some(800_000), "800k", None),
                 ],
                 |s, value| s.auto_compact_tokens = value,
+                cx,
+            ),
+        );
+        let detail = setting_row(
+            Some(row_icon(theme, Icon::Wrench)),
+            "Agent activity",
+            Some(hint(
+                theme,
+                match settings.detail {
+                    Detail::Full => "Everything the agent does stays in the conversation.",
+                    Detail::Problems => "Tool calls show while they run and stay only if they fail.",
+                    Detail::Messages => "Tool calls are hidden; the agent's messages stay.",
+                    Detail::Answers => "Only your prompt and the agent's final reply stay.",
+                },
+            )),
+            self.segmented(
+                "agent-detail",
+                settings.detail,
+                [
+                    (Detail::Full, "Full", None),
+                    (Detail::Problems, "Problems", None),
+                    (Detail::Messages, "Messages", None),
+                    (Detail::Answers, "Answers", None),
+                ],
+                |s, value| s.detail = value,
                 cx,
             ),
         );
@@ -623,7 +648,7 @@ impl Workspace {
                                     Page::General => d
                                         .child(settings_card(
                                             theme,
-                                            [appearance, palette, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
+                                            [appearance, palette, detail, notifications].into_iter().chain(keep_awake).chain(open_in).chain([debug_logs]),
                                         ))
                                         .child(settings_section(theme, "Version", self.update_settings(cx))),
                                     Page::Composer => d.child(settings_card(

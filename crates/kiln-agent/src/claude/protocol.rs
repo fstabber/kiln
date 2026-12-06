@@ -85,6 +85,7 @@ pub(super) fn parse_line(line: &str) -> Vec<AgentEvent> {
                                 name: n.to_string(),
                                 input: describe_input(input),
                                 command_bytes: input.get("command").and_then(Value::as_str).map(str::len),
+                                id: block["id"].as_str().map(str::to_owned),
                             });
                         }
                     }
@@ -357,6 +358,7 @@ mod tests {
                     name: "Bash".into(),
                     input: "$ ls -la\ndescription: List files".into(),
                     command_bytes: Some(6),
+                    id: None,
                 }
             ]
         );

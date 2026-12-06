@@ -551,7 +551,11 @@ fn drive(
                                 name: description::tool_name(&call).into(),
                                 input: description::tool_input(&call),
                                 command_bytes: description::command_bytes(&call),
+                                id: Some(id.clone()),
                             })?;
+                        }
+                        if call["status"] == "failed" {
+                            emit(AgentEvent::ToolFailed(id.clone()))?;
                         }
                     }
                     if update["sessionUpdate"] == "session_info_update" {
@@ -933,6 +937,7 @@ mod tests {
             name: "Shell".into(),
             input: "$ cargo test".into(),
             command_bytes: Some(10),
+            id: Some("t1".into()),
         });
         for allow in [false, true] {
             let event = events.recv_blocking().unwrap();

@@ -377,6 +377,9 @@ fn drive(
                                 }
                             }
                             (Some("user"), Some("tool_result")) => {
+                                if let (true, Some(id)) = (block["is_error"] == true, block["tool_use_id"].as_str().filter(|id| !visualizations.contains_key(*id))) {
+                                    emit(AgentEvent::ToolFailed(id.to_owned()))?;
+                                }
                                 if let Some((id, path)) = output_file(&result_text(&block["content"])) {
                                     if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
                                         task.output_file = Some(path.clone());
@@ -582,6 +585,20 @@ mod tests {
             title: "Builds".into(), html: "<p>Chart</p>".into(),
         }));
         assert_eq!(events.recv_blocking().unwrap(), AgentEvent::Done { error: None });
+    }
+
+    #[test]
+    fn a_tool_result_that_errors_marks_its_call_failed() {
+        let (_, _, events) = fixture(
+            r#"
+            echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"false"}}]}}'
+            echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","is_error":true,"content":"exit 1"}]}}'
+            echo '{"type":"result","is_error":false}'
+        "#,
+            turn(PermissionMode::Manual),
+        );
+        assert!(matches!(events.recv_blocking().unwrap(), AgentEvent::Tool { id: Some(id), .. } if id == "c1"));
+        assert_eq!(events.recv_blocking().unwrap(), AgentEvent::ToolFailed("c1".into()));
     }
 
     #[test]

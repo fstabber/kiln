@@ -229,6 +229,7 @@ pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
                 name: "Shell".into(),
                 input: format!("$ {command}"),
                 command_bytes: Some(command.len()),
+                id: item["id"].as_str().map(str::to_owned),
             });
         }
         ("item/started", Some("fileChange")) => {
@@ -242,6 +243,10 @@ pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
                 .then(|| visualization::Visualization::parse(&item["arguments"]).ok())
                 .flatten()
                 .map(AgentEvent::Visualization);
+        }
+        ("item/completed", Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall")) => {
+            let failed = item["status"] == "failed" || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+            return failed.then(|| item["id"].as_str().map(|id| AgentEvent::ToolFailed(id.to_owned()))).flatten();
         }
         ("item/started", Some("mcpToolCall" | "dynamicToolCall")) => {
             (item["tool"].as_str()?, item["arguments"].to_string())
@@ -260,6 +265,7 @@ pub(super) fn notification(method: &str, params: &Value) -> Option<AgentEvent> {
         name: name.to_string(),
         input,
         command_bytes: None,
+        id: item["id"].as_str().map(str::to_owned),
     })
 }
 
@@ -477,6 +483,7 @@ mod tests {
                 name: "Shell".into(),
                 input: "$ pwd".into(),
                 command_bytes: Some(3),
+                id: None,
             })
         );
         assert_eq!(notification("item/completed", &shell), None);

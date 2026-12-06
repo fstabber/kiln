@@ -51,7 +51,7 @@ use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, 
 use kiln_core::policy::{self, PermissionMode};
 use kiln_core::settings::WindowFrame;
 use kiln_core::{
-    title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, ModelChoice, Prompt,
+    title, Agent, Attachment, AttachmentContent, Detail, Fetch, FollowUp, Message, ModelChoice, Prompt,
     Role, Status, Store, Thread, NEW_THREAD_TITLE,
 };
 use std::cell::Cell;
@@ -244,7 +244,7 @@ pub struct Workspace {
     transcript_thread: Option<u64>,
     /// Message count and whether a turn was running when `entries` was built;
     /// `None` forces a rebuild.
-    transcript_built: Option<(usize, bool)>,
+    transcript_built: Option<(usize, bool, Detail, bool)>,
     /// Expanded work, by thread id and the index of its first message.
     open_work: HashSet<(u64, usize)>,
     /// Expanded groups of consecutive tool calls, by thread and first message.
@@ -2170,12 +2170,18 @@ impl Workspace {
                     self.remeasure_activity(id);
                 }
             }
-            AgentEvent::Tool { name, input, command_bytes } => {
+            AgentEvent::Tool { name, input, command_bytes, id: call } => {
                 let mut message = Message::tool_call(name, input);
                 message.command_bytes = command_bytes;
+                message.tool_id = call;
                 thread.messages.push(message);
                 if let Some(turn) = self.turns.get_mut(&id) {
                     turn.produced = true;
+                }
+            }
+            AgentEvent::ToolFailed(call) => {
+                if let Some(message) = thread.messages.iter_mut().rev().find(|m| m.tool_id.as_deref() == Some(&call)) {
+                    message.failed = true;
                 }
             }
             AgentEvent::Notice(text) => thread.messages.push(Message::notice(text)),

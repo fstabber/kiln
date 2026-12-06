@@ -44,7 +44,11 @@ pub enum AgentEvent {
         input: String,
         /// Length of the shell source after the displayed `$ ` prompt.
         command_bytes: Option<usize>,
+        /// The provider's id for the call, which a later `ToolFailed` names.
+        id: Option<String>,
     },
+    /// The call with this id ended in failure.
+    ToolFailed(String),
     /// A live request that the provider is waiting for Kiln to answer.
     ApprovalRequested(ApprovalRequest),
     /// The provider cleared a live request, for example on interruption.

@@ -92,6 +92,21 @@ impl FollowUp {
     }
 }
 
+/// How much of the agent's activity the conversation shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// Everything.
+    #[default]
+    Full,
+    /// Tool calls while they run, and afterwards only the ones that failed.
+    Problems,
+    /// No tool calls; the agent's messages stay.
+    Messages,
+    /// Your prompt and the agent's final reply.
+    Answers,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpellingSettings {
@@ -128,6 +143,8 @@ pub struct Settings {
     pub fetch: Fetch,
     /// What Enter does with a message typed while a turn runs.
     pub follow_up: FollowUp,
+    /// How much tool activity the conversation shows.
+    pub detail: Detail,
     /// The composer's `/` menu lists skills along with commands.
     pub slash_skills: bool,
     /// Preferred parent folder for new projects. When unset, ask where to put each project.
@@ -182,6 +199,7 @@ impl Default for Settings {
             branch_prefix: BranchPrefix::default(),
             fetch: Fetch::default(),
             follow_up: FollowUp::default(),
+            detail: Detail::default(),
             slash_skills: true,
             new_project_root: None,
             spelling: SpellingSettings::default(),
@@ -214,6 +232,7 @@ mod tests {
         assert_eq!(s.branch_prefix.resolve(None), "kiln");
         assert_eq!(s.fetch, Fetch::Ask);
         assert_eq!(s.follow_up, FollowUp::Queue);
+        assert_eq!(s.detail, Detail::Full);
         assert_eq!(FollowUp::Queue.other(), FollowUp::Steer);
         assert_eq!(s.debug_logs(), cfg!(debug_assertions));
     }

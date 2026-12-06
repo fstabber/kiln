@@ -11,7 +11,7 @@ pub mod title;
 pub mod usage;
 
 pub use checkout::Checkout;
-pub use settings::{Appearance, Fetch, FollowUp, Palette, Settings};
+pub use settings::{Appearance, Detail, Fetch, FollowUp, Palette, Settings};
 pub use store::{
     Agent, Attachment, AttachmentContent, ContextUsage, Prompt, Effort, Message, ModelChoice, Project,
     Role, Status, Store, Thread, NEW_THREAD_TITLE, OPENCODE_DEFAULT_MODEL,

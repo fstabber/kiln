@@ -10,7 +10,7 @@ pub(crate) mod shell;
 use chrono::{DateTime, Datelike, TimeZone};
 use kiln_core::checkout::{MOVE_REQUEST, PROJECT_REQUEST, SWITCH_REQUEST};
 use kiln_core::title::TITLE_REQUEST;
-use kiln_core::{Message, Role};
+use kiln_core::{Detail, Message, Role};
 use std::fmt::Display;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,17 +81,44 @@ where
     at.format(format).to_string()
 }
 
-/// The rows for `messages`. `running` says a turn is in progress, which keeps
-/// the latest turn's work in view and adds an activity row at the end. The
-/// disclosure callbacks take the first message index of the work or tool group.
+/// What the conversation hides.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Filter {
+    pub detail: Detail,
+    /// Everything shown, as while searching the conversation.
+    pub reveal_all: bool,
+}
+
+/// The rows for `messages` with everything shown.
+#[cfg(test)]
 pub fn entries(
     messages: &[Message],
     running: bool,
     work_open: impl Fn(usize) -> bool,
     group_open: impl Fn(usize) -> bool,
 ) -> Vec<Entry> {
+    entries_with(messages, running, Filter::default(), work_open, group_open)
+}
+
+/// The rows for `messages`. `running` says a turn is in progress, which keeps
+/// the latest turn's work in view and adds an activity row at the end. The
+/// disclosure callbacks take the first message index of the work or tool group.
+/// Hidden messages keep their indexes; only their rows are left out.
+pub fn entries_with(
+    messages: &[Message],
+    running: bool,
+    filter: Filter,
+    work_open: impl Fn(usize) -> bool,
+    group_open: impl Fn(usize) -> bool,
+) -> Vec<Entry> {
     let mut out = Vec::with_capacity(messages.len() + usize::from(running));
     let mut start = 0;
+    // Calls at the very end of a running thread are the ones still running.
+    let live = if running {
+        messages.len() - messages.iter().rev().take_while(|m| m.tool.is_some()).count()
+    } else {
+        messages.len()
+    };
     // What the agent did between one user message and the next.
     for turn in messages.split_inclusive(|m| m.role == Role::User) {
         let end = start + turn.len();
@@ -101,9 +128,25 @@ pub fn entries(
             && end == messages.len()
             && turn.last().is_some_and(|m| m.role != Role::User);
         let reply = if unfinished { None } else { reply(turn) };
+        let final_reply = reply.map(|(first, last)| start + first..=start + last);
+        let visible = |i: usize| {
+            let m = &messages[i];
+            if filter.reveal_all || filter.detail == Detail::Full || m.role != Role::Agent
+                || !m.attachments.is_empty()
+            {
+                return true;
+            }
+            if m.tool.is_some() {
+                filter.detail == Detail::Problems && (m.failed || i >= live)
+            } else {
+                filter.detail != Detail::Answers || final_reply.as_ref().is_some_and(|r| r.contains(&i))
+            }
+        };
         let mut shown = start;
         if let Some((first, last)) = reply.filter(|&(first, _)| first > 0) {
-            out.push(Entry::Work { start, reply: start + last });
+            if (start..start + first).any(&visible) {
+                out.push(Entry::Work { start, reply: start + last });
+            }
             if !work_open(start) {
                 shown = start + first;
                 // Generated images and compactions remain visible when the work is folded.
@@ -113,9 +156,10 @@ pub fn entries(
                 }).map(Entry::Message));
             }
         }
-        let mut index = shown;
-        for run in messages[shown..end].chunk_by(|a, b| a.tool.is_some() && b.tool.is_some()) {
+        let rows: Vec<usize> = (shown..end).filter(|&i| visible(i)).collect();
+        for run in rows.chunk_by(|&a, &b| a + 1 == b && messages[a].tool.is_some() && messages[b].tool.is_some()) {
             let count = run.len();
+            let index = run[0];
             if count > 1 {
                 out.push(Entry::ToolGroup { start: index, count });
                 if group_open(index) {
@@ -124,7 +168,6 @@ pub fn entries(
             } else {
                 out.push(Entry::Message(index));
             }
-            index += count;
         }
         start = end;
     }
@@ -347,5 +390,65 @@ mod tests {
             entries(&messages, false, |_| false, |_| false),
             [M(0), work(1, 4), M(3), M(4), M(5), M(6)]
         );
+    }
+
+    fn shown(messages: &[Message], running: bool, detail: Detail) -> Vec<Entry> {
+        let filter = Filter { detail, reveal_all: false };
+        entries_with(messages, running, filter, |_| true, |_| false)
+    }
+
+    fn failed() -> Message {
+        Message { failed: true, ..tool() }
+    }
+
+    #[test]
+    fn failed_mode_keeps_failures_and_the_call_still_running() {
+        let messages = [Message::user("go"), tool(), failed(), Message::agent("Done.")];
+        assert_eq!(shown(&messages, false, Detail::Problems), [M(0), work(1, 3), M(2), M(3)]);
+        let ongoing = [Message::user("go"), tool(), Message::agent("Looking."), tool()];
+        assert_eq!(shown(&ongoing, true, Detail::Problems), [M(0), M(2), M(3), Entry::LiveReply, Activity]);
+        assert_eq!(shown(&messages[..2], true, Detail::Problems), [M(0), M(1), Entry::LiveReply, Activity]);
+        assert_eq!(
+            shown(&messages, false, Detail::Full),
+            [M(0), work(1, 3), Entry::ToolGroup { start: 1, count: 2 }, M(3)]
+        );
+    }
+
+    #[test]
+    fn failed_calls_separated_by_hidden_ones_do_not_share_a_group() {
+        let messages = [Message::user("go"), failed(), tool(), failed(), Message::agent("Done.")];
+        assert_eq!(shown(&messages, false, Detail::Problems), [M(0), work(1, 4), M(1), M(3), M(4)]);
+    }
+
+    #[test]
+    fn none_hides_calls_and_keeps_text_and_notices() {
+        let messages = [Message::user("go"), Message::agent("Looking."), failed(), Message::notice("Stopped")];
+        assert_eq!(shown(&messages, false, Detail::Messages), [M(0), M(1), M(3)]);
+    }
+
+    #[test]
+    fn zen_leaves_the_prompt_and_the_final_reply() {
+        let messages = [Message::user("go"), Message::agent("Looking."), tool(), Message::agent("Done."), Message::notice("Blocked")];
+        assert_eq!(shown(&messages, false, Detail::Answers), [M(0), M(3), M(4)]);
+    }
+
+    #[test]
+    fn searching_shows_what_is_hidden() {
+        let messages = [Message::user("go"), tool(), Message::agent("Done.")];
+        let filter = Filter { detail: Detail::Answers, reveal_all: true };
+        assert_eq!(entries_with(&messages, false, filter, |_| true, |_| false), [M(0), work(1, 2), M(1), M(2)]);
+    }
+
+    #[test]
+    fn answers_keeps_a_reply_that_finished_before_a_steer() {
+        let messages = [
+            Message::user("go"),
+            tool(),
+            Message::agent("First part done."),
+            Message::user("also the tests"),
+            tool(),
+            Message::agent("Tests done."),
+        ];
+        assert_eq!(shown(&messages, false, Detail::Answers), [M(0), M(2), M(3), M(5)]);
     }
 }

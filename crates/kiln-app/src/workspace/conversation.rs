@@ -13,15 +13,18 @@ use kiln_core::{title, Agent, AttachmentContent, Role, Status};
 impl Workspace {
     pub(super) fn sync_transcript(&mut self) {
         let thread = self.selected.and_then(|id| self.store.thread(id));
-        let built = thread.map_or((0, false), |t| (t.messages.len(), t.status == Status::Running));
+        let mode = self.store.settings.detail;
+        let searching = self.find.open;
+        let built = thread.map_or((0, false, mode, searching), |t| (t.messages.len(), t.status == Status::Running, mode, searching));
         let switched = self.transcript_thread != self.selected;
         if !switched && self.transcript_built == Some(built) {
             return;
         }
         let entries = thread.map_or_else(Vec::new, |t| {
-            transcript::entries(
+            transcript::entries_with(
                 &t.messages,
                 built.1,
+                transcript::Filter { detail: mode, reveal_all: searching },
                 |at| self.open_work.contains(&(t.id, at)),
                 |at| self.open_tool_groups.contains(&(t.id, at)),
             )

@@ -43,6 +43,10 @@ pub(crate) enum Action {
     Update { state: String },
     /// Open the Providers settings with Claude Code installed and Codex missing.
     Providers,
+    /// Choose how much of the agent's activity the conversation shows: `full`, `problems`, `messages` or `answers`.
+    Detail { mode: kiln_core::Detail },
+    /// Add sample tool calls, one of them failed, before the shown thread's final reply, and open its work.
+    Tools,
     /// A failed turn with a preserved reply and held follow-up.
     Interrupted,
     /// A response paused by closing Kiln.

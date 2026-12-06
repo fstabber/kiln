@@ -152,7 +152,11 @@ pub(super) fn new_events(newest_first: &[Value], seen: &mut HashSet<String>) -> 
                         name: description::tool_name(&call).into(),
                         input: description::tool_input(&call),
                         command_bytes: description::command_bytes(&call),
+                        id: part["callID"].as_str().map(str::to_owned),
                     });
+                    if let (Some(id), "error") = (part["callID"].as_str(), part["state"]["status"].as_str().unwrap_or_default()) {
+                        found.events.push(AgentEvent::ToolFailed(id.to_owned()));
+                    }
                 }
                 _ => {}
             }
@@ -204,7 +208,7 @@ mod tests {
         let found = new_events(&messages, &mut seen);
         assert!(found.idle);
         assert_eq!(found.events, vec![
-            AgentEvent::Tool { name: "Shell".into(), input: "$ echo hi".into(), command_bytes: Some(7) },
+            AgentEvent::Tool { name: "Shell".into(), input: "$ echo hi".into(), command_bytes: Some(7), id: None },
             AgentEvent::Text("Done.".into()),
         ]);
         assert!(new_events(&messages, &mut seen).events.is_empty());
