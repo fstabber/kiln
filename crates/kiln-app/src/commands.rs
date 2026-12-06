@@ -173,7 +173,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("t"), NewBrowserTab, None),
         KeyBinding::new(key("i"), ThreadDetails, None),
         KeyBinding::new(key("shift-enter"), SteerOldestQueued, Some("Thread")),
-        KeyBinding::new(key("z"), UndoThreadAction, None),
+        // A focused text field handles Undo first and can dispatch UndoThreadAction as a fallback.
+        KeyBinding::new(key("z"), UndoThreadAction, Some("Workspace && !TextInput")),
         // Only in the thread, so a browser or terminal can keep its own find.
         KeyBinding::new(key("f"), FindInConversation, Some("Thread")),
         KeyBinding::new(key("g"), FindNext, Some("Thread")),
@@ -607,7 +608,7 @@ impl Workspace {
                 }));
             };
         }
-        let mut root = root;
+        let mut root = root.key_context("Workspace");
         on!(root, Quit, Command::Quit);
         on!(root, Hide, Command::Hide);
         on!(root, Minimize, Command::Minimize);

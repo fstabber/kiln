@@ -30,6 +30,68 @@ enum Change {
     Pins(Vec<u64>),
 }
 
+#[cfg(all(test, feature = "preview"))]
+mod tests {
+    use super::*;
+    use gpui::{size, TestAppContext, VisualTestContext};
+    use kiln_core::{Agent, Store};
+
+    #[gpui::test]
+    fn undo_shortcut_prefers_composer_edits(cx: &mut TestAppContext) {
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        let deleted = store.add_projectless_thread(Agent::Codex, 0);
+        store.workspace.selected = Some(id);
+        cx.update(|cx| {
+            crate::text_input::bind_keys(cx);
+            crate::commands::bind_keys(cx);
+        });
+        let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+            Workspace::preview(store, window, cx)
+        });
+        let workspace = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        workspace.update(&mut cx, |this, cx| {
+            this.remove_thread(deleted, cx);
+            this.input.update(cx, |input, cx| input.clear(cx));
+        });
+        cx.run_until_parked();
+
+        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let undo = format!("{modifier}-z");
+        cx.simulate_input("draft text");
+        cx.simulate_keystrokes(&undo);
+        workspace.read_with(&cx, |this, cx| {
+            assert_eq!(this.input.read(cx).text(), "");
+            assert!(this.store.thread(deleted).is_none());
+        });
+
+        cx.simulate_keystrokes(&format!("{modifier}-shift-z"));
+        workspace.read_with(&cx, |this, cx| {
+            assert_eq!(this.input.read(cx).text(), "draft text");
+        });
+
+        cx.simulate_keystrokes(&undo);
+        cx.simulate_keystrokes(&undo);
+        workspace.read_with(&cx, |this, _| {
+            assert!(this.store.thread(deleted).is_some());
+        });
+
+        cx.simulate_input("new draft");
+        cx.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.remove_thread(deleted, cx);
+                window.focus(&this.focus, cx);
+            });
+        });
+        cx.simulate_keystrokes(&undo);
+        workspace.read_with(&cx, |this, cx| {
+            assert_eq!(this.input.read(cx).text(), "new draft");
+            assert!(this.store.thread(deleted).is_some());
+        });
+    }
+}
+
 /// The thread a delete is waiting on the user's answer for.
 pub(crate) struct ConfirmDelete {
     id: u64,
