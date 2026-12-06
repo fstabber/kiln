@@ -30,7 +30,21 @@ const KILN: &[(&str, Kind, &str)] = &[
     ("goal", Kind::Goal, "Set a goal the agent works toward across turns"),
     ("compact", Kind::Compact, "Summarize the conversation to free up context"),
     ("clear", Kind::Clear, "Start a fresh session in this thread"),
+    ("side", Kind::Side, "Open a side chat that continues from this thread"),
+    ("btw", Kind::Side, "Same as /side"),
 ];
+
+/// What `/side` and its alias `/btw` take: the first message of the side chat
+/// typed after the command. `Some("")` is the command alone; `None` is any
+/// other message.
+pub fn side_chat(input: &str) -> Option<&str> {
+    let input = input.trim();
+    let rest = ["/side", "/btw"].iter().find_map(|name| {
+        let head = input.get(..name.len()).filter(|head| head.eq_ignore_ascii_case(name))?;
+        input.strip_prefix(head)
+    })?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
 
 /// Read a composer message as one of Kiln's commands; `None` when it is not one.
 /// `/compact` followed by instructions goes to the provider, which can use them.
@@ -51,6 +65,7 @@ pub enum Kind {
     GoalClear,
     Compact,
     Clear,
+    Side,
     /// A command of the provider.
     Command,
     Skill,
@@ -98,9 +113,13 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
     }
     let kiln = KILN.iter().map(|&(name, kind, about)| Suggestion {
         kind,
-        text: if name == "goal" { "/goal ".into() } else { format!("/{name}") },
+        text: if matches!(name, "goal" | "side" | "btw") { format!("/{name} ") } else { format!("/{name}") },
         label: format!("/{name}"),
-        hint: if name == "goal" { "<what to get done>".into() } else { String::new() },
+        hint: match name {
+            "goal" => "<what to get done>".into(),
+            "side" | "btw" => "<message>".into(),
+            _ => String::new(),
+        },
         about: about.into(),
     });
     let provider = provider.iter()
@@ -192,16 +211,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_side_chat_command() {
+        assert_eq!(side_chat("/side"), Some(""));
+        assert_eq!(side_chat("/btw"), Some(""));
+        assert_eq!(side_chat(" /BTW  why the cache? "), Some("why the cache?"));
+        assert_eq!(side_chat("/side\nline one\nline two"), Some("line one\nline two"));
+        assert_eq!(side_chat("/sidebar"), None);
+        assert_eq!(side_chat("/btwx"), None);
+        assert_eq!(side_chat("tell me /btw"), None);
+    }
+
+    #[test]
     fn filters_kiln_and_provider_commands_as_they_are_typed() {
         let provider = [command("context", false), command("compact", false), command("review", true)];
         assert_eq!(
             labels(slash("/", Agent::Claude, &provider, true)),
-            ["/goal", "/compact", "/clear", "/context", "/review"],
+            ["/goal", "/compact", "/clear", "/side", "/btw", "/context", "/review"],
         );
         assert_eq!(labels(slash("/co", Agent::Claude, &provider, true)), ["/compact", "/context"]);
         // Containing the text ranks below starting with it.
         assert_eq!(labels(slash("/view", Agent::Claude, &provider, true)), ["/review"]);
-        assert_eq!(labels(slash("/", Agent::Claude, &provider, false)), ["/goal", "/compact", "/clear", "/context"]);
+        assert_eq!(labels(slash("/", Agent::Claude, &provider, false)), ["/goal", "/compact", "/clear", "/side", "/btw", "/context"]);
         assert!(slash("/compact", Agent::Claude, &provider, true).is_empty());
         // Enter sends a whole command rather than taking a longer one.
         let usage = [command("usage", false), command("usage-credits", false)];

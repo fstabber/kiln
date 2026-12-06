@@ -15,7 +15,7 @@ impl Workspace {
         if let (Some(note), Some(thread)) = (notice, self.store.thread_mut(id)) {
             thread.messages.push(Message::notice(note).at(now()));
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.save();
         cx.notify();
     }

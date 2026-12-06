@@ -43,6 +43,8 @@ pub struct Turn {
     pub policy: Policy,
     /// Compact the resumed session's context instead of sending the prompt.
     pub compact: bool,
+    /// Start a new session from a copy of `resume` instead of continuing it.
+    pub fork: bool,
 }
 
 /// The live connection for answering requests and stopping this turn.
@@ -175,7 +177,7 @@ pub fn fixture(
     cmd.current_dir(&dir).args(["-c", script]);
     let turn = Turn {
         browser_socket: None, dir, prompt: String::new(), attachments: Vec::new(), resume: None,
-        model: None, effort: None, permission_mode: PermissionMode::Manual, policy: Policy::default(), compact: false,
+        model: None, effort: None, permission_mode: PermissionMode::Manual, policy: Policy::default(), compact: false, fork: false,
     };
     run_command(cmd, turn)
 }
@@ -220,6 +222,9 @@ fn command(turn: &Turn) -> Command {
     }
     if let Some(id) = &turn.resume {
         cmd.args(["--resume", id]);
+        if turn.fork {
+            cmd.arg("--fork-session");
+        }
     }
     if let Some(model) = &turn.model {
         cmd.args(["--model", model]);
@@ -488,6 +493,7 @@ mod tests {
             permission_mode,
             policy: Policy::default(),
             compact: false,
+            fork: false,
         }
     }
 
@@ -518,6 +524,17 @@ mod tests {
             // Questions come over stdin in every mode.
             assert!(args.windows(2).any(|pair| pair == ["--permission-prompt-tool", "stdio"]));
         }
+    }
+
+    #[test]
+    fn a_fork_resumes_a_copy_of_the_session() {
+        let mut turn = turn(PermissionMode::Manual);
+        let plain: Vec<_> = command(&turn).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!plain.iter().any(|a| a == "--fork-session"));
+        turn.fork = true;
+        let args: Vec<_> = command(&turn).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--resume", "session"]));
+        assert!(args.iter().any(|a| a == "--fork-session"));
     }
 
     #[test]
@@ -815,6 +832,7 @@ mod live {
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
             compact: false,
+            fork: false,
         }
     }
 
@@ -913,6 +931,7 @@ mod live {
             permission_mode: PermissionMode::FullAccess,
             policy: Policy::default(),
             compact: false,
+            fork: false,
         };
         let (_process, _client, events) = run(turn).unwrap();
         let mut goals = vec![];

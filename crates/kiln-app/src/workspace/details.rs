@@ -188,8 +188,8 @@ impl Workspace {
         }
 
         // The project's threads, running ones first.
-        if let Some(project) = project.filter(|p| p.threads.len() > 1) {
-            let mut threads: Vec<&Thread> = project.threads.iter().filter(|t| !t.settled || t.id == id).collect();
+        if let Some(project) = project.filter(|p| p.threads.iter().filter(|t| t.side_of.is_none()).count() > 1) {
+            let mut threads: Vec<&Thread> = project.threads.iter().filter(|t| t.side_of.is_none() && (!t.settled || t.id == id)).collect();
             threads.sort_by_key(|t| (t.status != Status::Running, std::cmp::Reverse(t.updated_at)));
             let running = threads.iter().filter(|t| t.status == Status::Running).count();
             let heading = if running > 0 { format!("Threads · {running} running") } else { "Threads".into() };
@@ -213,6 +213,32 @@ impl Workspace {
                             this.select(Some(other), cx);
                             cx.notify();
                         })),
+                );
+            }
+            card = card.child(rule()).child(list);
+        }
+
+        // Side chats of this thread, which the sidebar does not list.
+        let side_chats = self.side_chat_rows(id);
+        if !side_chats.is_empty() {
+            let running = side_chats.iter().filter(|(_, _, running)| *running).count();
+            let heading = if running > 0 { format!("Side chats · {running} running") } else { "Side chats".into() };
+            let shown = self.visible_side_chat(id);
+            let mut list = section().child(div().px_2().pt_1().pb_1().text_xs().text_color(theme.muted).child(heading));
+            for (side, title, running) in side_chats {
+                let state = if running {
+                    sidebar::working_label(side, theme, self.turns.get(&side).map(|turn| turn.started)).into_any_element()
+                } else {
+                    div().into_any_element()
+                };
+                list = list.child(
+                    row(format!("details-side-chat-{side}").into()).cursor_pointer()
+                        .when(shown == Some(side), |d| d.bg(theme.selected))
+                        .hover(|d| d.bg(theme.hover))
+                        .child(assets::icon(Icon::MessageCircleQuestion, 14.).text_color(theme.muted))
+                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .child(div().text_xs().child(state))
+                        .on_click(cx.listener(move |this, _, window, cx| this.focus_pane(side, window, cx))),
                 );
             }
             card = card.child(rule()).child(list);

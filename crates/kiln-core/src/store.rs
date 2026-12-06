@@ -49,6 +49,8 @@ pub enum SavedTab {
     Changes,
     Diff(String),
     Browser { title: String, url: String },
+    /// A side chat of the thread, by its thread id.
+    SideChat(u64),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,6 +114,11 @@ impl Store {
                 t.model = Some(m.id.to_string());
             }
         }
+        // A side chat whose parent is gone cannot be reached from anywhere.
+        let ids: std::collections::HashSet<u64> = self.threads().map(|t| t.id).collect();
+        for threads in self.projects.iter_mut().map(|p| &mut p.threads).chain([&mut self.projectless_threads]) {
+            threads.retain(|t| t.side_of.is_none_or(|parent| ids.contains(&parent)));
+        }
         if self.last_model.as_deref() == Some("default") {
             self.last_model = Some(Agent::Codex.default_model().to_string());
         }
@@ -165,6 +172,48 @@ impl Store {
         }
         thread.policy.network = self.settings.web;
         thread
+    }
+
+    /// Start a side chat of thread `parent`: a new thread beside it that
+    /// continues from the parent's conversation as it is now, with the parent's
+    /// provider, model, permissions and checkout. It is not listed in the sidebar.
+    pub fn fork_side_chat(&mut self, parent: u64, now: u64) -> Result<u64, &'static str> {
+        let (project, _) = self.locate_thread(parent).ok_or("This thread is gone.")?;
+        let source = self.thread(parent).ok_or("This thread is gone.")?.clone();
+        if source.side_of.is_some() {
+            return Err("A side chat cannot start another side chat.");
+        }
+        let mut thread = self.new_thread(source.agent, now);
+        thread.model = source.model;
+        thread.effort = source.effort;
+        thread.permission_mode = source.permission_mode;
+        thread.policy = source.policy;
+        thread.grants = source.grants;
+        thread.checkout = source.checkout;
+        thread.title = Thread::SIDE_CHAT_TITLE.into();
+        thread.title_locked = true;
+        thread.side_of = Some(parent);
+        match source.session_id {
+            Some(session) if source.agent.forks_sessions() && !source.handoff => {
+                thread.fork_from = Some(session);
+            }
+            _ if !source.messages.is_empty() => {
+                thread.inherited = source.messages;
+                thread.handoff = true;
+            }
+            _ => {}
+        }
+        let id = thread.id;
+        match project {
+            Some(project) => self.projects[project].threads.push(thread),
+            None => self.projectless_threads.push(thread),
+        }
+        Ok(id)
+    }
+
+    /// The side chats of thread `parent`, oldest first.
+    pub fn side_chats(&self, parent: u64) -> Vec<u64> {
+        self.threads().filter(|t| t.side_of == Some(parent)).map(|t| t.id).collect()
     }
 
     /// Attach a projectless thread to its new checkout, keeping its history.
@@ -418,7 +467,7 @@ impl Store {
     }
 
     pub fn has_settled_threads(&self) -> bool {
-        self.threads().any(|t| t.settled && t.pin.is_none())
+        self.threads().any(|t| t.side_of.is_none() && t.settled && t.pin.is_none())
     }
 
     /// The unpinned active or settled threads, latest activity first. A turn
@@ -427,7 +476,7 @@ impl Store {
     pub fn thread_ids(&self, settled: bool) -> Vec<u64> {
         let mut threads: Vec<&Thread> = self
             .threads()
-            .filter(|t| t.pin.is_none() && t.settled == settled)
+            .filter(|t| t.side_of.is_none() && t.pin.is_none() && t.settled == settled)
             .collect();
         threads.sort_unstable_by_key(|t| std::cmp::Reverse((t.updated_at, t.id)));
         threads.into_iter().map(|t| t.id).collect()
@@ -437,7 +486,7 @@ impl Store {
     pub fn pinned_ids(&self) -> Vec<u64> {
         let mut threads: Vec<(u32, u64)> = self
             .threads()
-            .filter_map(|t| Some((t.pin?, t.id)))
+            .filter_map(|t| t.side_of.is_none().then_some((t.pin?, t.id)))
             .collect();
         threads.sort_unstable();
         threads.into_iter().map(|(_, id)| id).collect()
@@ -502,6 +551,99 @@ mod tests {
         assert_eq!(t.model(), "claude-haiku-5-5");
         assert_eq!(t.agent.model_name(t.model()), "Haiku 5.5");
         assert_eq!(t.agent.model_name("claude-mystery-9"), "claude-mystery-9");
+    }
+
+    fn started_thread(store: &mut Store, agent: Agent) -> u64 {
+        let id = store.add_thread(0, agent, 1).unwrap();
+        let thread = store.thread_mut(id).unwrap();
+        thread.messages.push(Message::user("Add a cache"));
+        thread.messages.push(Message::agent("Done."));
+        thread.session_id = Some("session".into());
+        thread.permission_mode = crate::policy::PermissionMode::Auto;
+        id
+    }
+
+    #[test]
+    fn a_side_chat_copies_the_parents_session_and_settings_and_stays_out_of_the_sidebar() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let before = store.thread_ids(false);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let chat = store.thread(side).unwrap();
+        assert_eq!(chat.side_of, Some(parent));
+        assert_eq!(chat.fork_from.as_deref(), Some("session"));
+        assert_eq!((chat.session_id.clone(), chat.handoff, chat.messages.len()), (None, false, 0));
+        assert_eq!(chat.permission_mode, crate::policy::PermissionMode::Auto);
+        assert_eq!(chat.title, Thread::SIDE_CHAT_TITLE);
+        assert_eq!(store.side_chats(parent), vec![side]);
+        // The parent keeps its place and its session, and the sidebar does not list the side chat.
+        assert_eq!(store.thread_ids(false), before);
+        assert_eq!(store.thread(parent).unwrap().session_id.as_deref(), Some("session"));
+        assert!(!store.thread_ids(false).contains(&side) && !store.pinned_ids().contains(&side));
+    }
+
+    #[test]
+    fn a_side_chat_cannot_start_another() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        assert_eq!(store.fork_side_chat(side, 6), Err("A side chat cannot start another side chat."));
+        assert_eq!(store.fork_side_chat(999, 6), Err("This thread is gone."));
+    }
+
+    #[test]
+    fn a_provider_that_cannot_copy_a_session_continues_from_a_recap() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::OpenCode);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let chat = store.thread_mut(side).unwrap();
+        assert_eq!((chat.fork_from.clone(), chat.handoff, chat.inherited.len()), (None, true, 2));
+        chat.messages.push(Message::user("Why?"));
+        let recap: Vec<_> = chat.recap_messages().iter().map(|m| m.body.clone()).collect();
+        assert_eq!(recap, ["Add a cache", "Done.", "Why?"]);
+    }
+
+    #[test]
+    fn a_parent_that_was_moved_between_sessions_hands_its_conversation_over_too() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        store.thread_mut(parent).unwrap().move_to(crate::checkout::Checkout::Project);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let chat = store.thread(side).unwrap();
+        assert_eq!((chat.fork_from.as_deref(), chat.handoff, chat.inherited.len()), (None, true, 2));
+    }
+
+    #[test]
+    fn a_side_chat_of_an_empty_thread_starts_empty() {
+        let mut store = Store::sample();
+        let parent = store.projects[0].threads[0].id;
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let chat = store.thread(side).unwrap();
+        assert_eq!((chat.fork_from.clone(), chat.handoff, chat.inherited.len()), (None, false, 0));
+    }
+
+    #[test]
+    fn side_chats_whose_parent_is_gone_are_dropped_on_load() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let kept = started_thread(&mut store, Agent::Claude);
+        let orphan = store.fork_side_chat(parent, 5).unwrap();
+        let side = store.fork_side_chat(kept, 5).unwrap();
+        assert!(store.delete_thread(parent));
+        store.normalize();
+        assert!(store.thread(orphan).is_none());
+        assert!(store.thread(side).is_some());
+    }
+
+    #[test]
+    fn side_chat_fields_are_saved_only_when_set() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let json = serde_json::to_value(store.thread(parent).unwrap()).unwrap();
+        assert!(json.get("side_of").is_none() && json.get("fork_from").is_none() && json.get("inherited").is_none());
+        let json = serde_json::to_value(store.thread(side).unwrap()).unwrap();
+        assert_eq!((json["side_of"].as_u64(), json["fork_from"].as_str()), (Some(parent), Some("session")));
     }
 
     #[test]

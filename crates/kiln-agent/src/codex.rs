@@ -50,6 +50,8 @@ pub struct Turn {
     pub policy: Policy,
     /// Compact the resumed thread's context instead of sending the prompt.
     pub compact: bool,
+    /// Start a new thread from a copy of `resume` instead of continuing it.
+    pub fork: bool,
     /// Change the thread's goal instead of sending the prompt. Codex starts and
     /// continues the turns of an active goal itself.
     pub goal: Option<GoalCommand>,
@@ -626,6 +628,7 @@ mod tests {
             permission_mode: PermissionMode::Manual,
             policy: Policy::default(),
             compact: false,
+            fork: false,
             goal: None,
         }
     }

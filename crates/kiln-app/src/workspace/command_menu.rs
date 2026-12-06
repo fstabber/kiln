@@ -151,7 +151,7 @@ impl Workspace {
                 }
             }
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.save();
         cx.notify();
         false
@@ -199,6 +199,7 @@ fn icon(kind: Kind) -> Icon {
         Kind::GoalClear => Icon::X,
         Kind::Compact => Icon::FoldVertical,
         Kind::Clear => Icon::MessageSquarePlus,
+        Kind::Side => Icon::MessageCircleQuestion,
         Kind::Command => Icon::SquareSlash,
         Kind::Skill => Icon::Sparkles,
     }

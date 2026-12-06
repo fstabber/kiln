@@ -737,6 +737,44 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The composer of the pane that does not have the keyboard: the same card,
+    /// showing the draft, until a click gives the pane the real one.
+    pub(super) fn idle_composer(&self, thread: &Thread) -> impl IntoElement {
+        let theme = self.theme;
+        let (icon, color) = permission_icon(thread.permission_mode, theme);
+        let chip = |mark: gpui::AnyElement, label: String| {
+            div().flex().flex_shrink_0().items_center().gap_1p5().h(px(26.)).px_2().text_xs().text_color(theme.muted)
+                .child(mark)
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .child("▾")
+        };
+        let draft = thread.draft.trim();
+        centered(
+            div().id(("idle-composer", thread.id as usize)).flex().flex_col().gap_2().w_full().p_2().rounded(px(16.))
+                .bg(theme.card).border_1().border_color(theme.border).shadow_md().cursor_text()
+                .child(div().px_2().py_1p5().text_sm().min_h(px(26.)).line_clamp(4)
+                    .text_color(if draft.is_empty() { theme.muted } else { theme.text })
+                    .child(if draft.is_empty() { "Ask the agent to do something".to_owned() } else { draft.to_owned() }))
+                .child(
+                    div().flex().items_center().gap_3().pl_0p5()
+                        .child(div().flex().min_w_0().overflow_hidden().items_center().gap_0p5()
+                            .child(div().flex().flex_shrink_0().items_center().justify_center().size(px(26.))
+                                .text_color(theme.muted).child(assets::icon(assets::Icon::Paperclip, 14.)))
+                            .child(chip(super::agent_icon(thread.agent, 13., theme.text), thread.model_name().to_string()))
+                            .child(chip(assets::icon(assets::Icon::Brain, 13.).text_color(theme.muted).into_any_element(), thread.effort().name().to_string()))
+                            .child(chip(assets::icon(icon, 13.).text_color(color).into_any_element(), permission_label(thread.permission_mode).to_string())))
+                        .child(div().flex_1())
+                        .child(self.round_button("idle-send", false).child("↑")),
+                ),
+        )
+        .flex_shrink_0()
+        .px_6()
+        .pt_1()
+        .pb_4()
+    }
+}
+
 fn composer_tool(id: &'static str, icon: assets::Icon, theme: Theme) -> gpui::Stateful<gpui::Div> {
     div().id(id).flex().flex_shrink_0().items_center().justify_center()
         .size(px(26.)).rounded_md().text_color(theme.muted).cursor_pointer()

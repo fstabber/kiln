@@ -89,6 +89,17 @@ pub struct Thread {
     /// The standing objective the agent keeps working toward across turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
+    /// The thread this one is a side chat of. A side chat is a thread of its own
+    /// that continues from its parent's conversation; it stays out of the sidebar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_of: Option<u64>,
+    /// The provider session whose copy the first turn starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
+    /// The parent's conversation up to the side chat's start, for a provider that
+    /// cannot copy a session. The first turn recaps it, and it is dropped after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited: Vec<Message>,
 }
 
 /// Tokens in a provider session's context, as the provider last reported them.
@@ -155,6 +166,9 @@ impl Thread {
             pin: None,
             context: None,
             goal: None,
+            side_of: None,
+            fork_from: None,
+            inherited: vec![],
         }
     }
 
@@ -191,7 +205,8 @@ impl Thread {
         self.session_id = None;
         self.context = None;
         self.choices.clear();
-        self.handoff = !self.messages.is_empty();
+        self.fork_from = None;
+        self.handoff = !self.messages.is_empty() || !self.inherited.is_empty();
     }
 
     /// Model the next turn runs with.
@@ -223,6 +238,15 @@ impl Thread {
         self.can_change_agent() && self.draft.trim().is_empty() && self.draft_attachments.is_empty()
     }
 
+    /// What a side chat is called until the user renames it.
+    pub const SIDE_CHAT_TITLE: &str = "Side chat";
+
+    /// The conversation a recap hands to a new provider session: what a side
+    /// chat inherited from its parent, then its own messages.
+    pub fn recap_messages(&self) -> Vec<Message> {
+        self.inherited.iter().chain(&self.messages).cloned().collect()
+    }
+
     /// Record activity at `now`, which makes a settled thread active again.
     pub fn touch(&mut self, now: u64) {
         self.updated_at = now;
@@ -237,6 +261,8 @@ impl Thread {
     /// What the old session held, its goal and how full it was, goes with it.
     pub fn clear_session(&mut self, now: u64) {
         self.session_id = None;
+        self.fork_from = None;
+        self.inherited.clear();
         self.handoff = false;
         self.context = None;
         self.goal = None;

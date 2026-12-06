@@ -121,8 +121,9 @@ impl Workspace {
 
     /// The first message at the top of the transcript.
     fn top_message(&self) -> Option<usize> {
-        let row = self.transcript.logical_scroll_top().item_ix;
-        self.entries[row.min(self.entries.len())..].iter().find_map(|entry| match *entry {
+        let view = self.views.get(&self.selected?)?;
+        let row = view.list.logical_scroll_top().item_ix;
+        view.entries[row.min(view.entries.len())..].iter().find_map(|entry| match *entry {
             Entry::Message(ix) | Entry::GroupedTool(ix) => Some(ix),
             Entry::Work { start, .. } | Entry::ToolGroup { start, .. } => Some(start),
             Entry::Activity | Entry::LiveReply => None,
@@ -144,13 +145,14 @@ impl Workspace {
         // Opening the work can reveal a folded tool group, which then opens too.
         let mut row = None;
         for _ in 0..3 {
-            self.transcript_built = None;
-            self.sync_transcript();
-            row = shows(&self.entries);
+            self.rebuild_transcript(id);
+            self.sync_transcript(id, cx);
+            let entries = self.views.get(&id).map_or_else(Vec::new, |view| view.entries.clone());
+            row = shows(&entries);
             if row.is_some() {
                 break;
             }
-            for entry in &self.entries {
+            for entry in &entries {
                 match *entry {
                     Entry::Work { start, reply } if (start..=reply).contains(&m.message) => {
                         self.open_work.insert((id, start));
@@ -162,21 +164,21 @@ impl Workspace {
                 }
             }
         }
-        let Some(row) = row else { return };
+        let (Some(row), Some(view)) = (row, self.views.get(&id)) else { return };
         // The row may now hold an opened tool call.
-        self.transcript.remeasure_items(row..row + 1);
-        let shown = self.transcript.bounds_for_item(row)
-            .is_some_and(|bounds| bounds.intersects(&self.transcript.viewport_bounds()));
+        view.list.remeasure_items(row..row + 1);
+        let shown = view.list.bounds_for_item(row)
+            .is_some_and(|bounds| bounds.intersects(&view.list.viewport_bounds()));
         if !shown {
-            self.transcript.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+            view.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
         }
         self.find.reveal.set(true);
         cx.notify();
     }
 
     /// What message `ix` paints for the open search, if it has occurrences.
-    pub(super) fn find_highlight(&self, ix: usize) -> Option<Highlight> {
-        if !self.find.open {
+    pub(super) fn find_highlight(&self, id: u64, ix: usize) -> Option<Highlight> {
+        if !self.find.open || self.selected != Some(id) {
             return None;
         }
         let matches = &self.find.matches;
@@ -184,7 +186,7 @@ impl Workspace {
         matches.get(first).filter(|m| m.message == ix)?;
         let current = self.find.current.and_then(|at| matches.get(at)).filter(|m| m.message == ix);
         let theme = self.theme;
-        let list = self.transcript.clone();
+        let list = self.views.get(&id)?.list.clone();
         let pending = self.find.reveal.clone();
         Some(Highlight {
             query: self.find.query.clone(),
@@ -298,7 +300,7 @@ mod tests {
             assert_eq!(this.find.current, Some(1));
             assert!(this.open_work.contains(&(id, 1)));
             assert!(this.open_tools.contains(&(id, 1)));
-            assert!(this.entries.contains(&Entry::Message(1)));
+            assert!(this.views[&id].entries.contains(&Entry::Message(1)));
         });
 
         cx.simulate_keystrokes("shift-enter shift-enter");

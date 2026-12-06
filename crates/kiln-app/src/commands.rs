@@ -453,7 +453,7 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
-        let next = match self.selected.and_then(|id| ids.iter().position(|&i| i == id)) {
+        let next = match self.host().and_then(|id| ids.iter().position(|&i| i == id)) {
             Some(at) => (at as isize + by).rem_euclid(ids.len() as isize) as usize,
             None if by > 0 => 0,
             None => ids.len() - 1,

@@ -389,7 +389,7 @@ impl Workspace {
 
     /// Point the diff list at the active diff tab's file.
     pub(super) fn sync_diff(&mut self) {
-        let Some(Tab::Diff(path)) = self.selected.and_then(|id| self.panels.get(&id)).and_then(Panel::active_tab) else {
+        let Some(Tab::Diff(path)) = self.host().and_then(|id| self.panels.get(&id)).and_then(Panel::active_tab) else {
             return;
         };
         let state = &mut self.changes;

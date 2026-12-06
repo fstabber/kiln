@@ -436,7 +436,7 @@ impl Workspace {
         let project = self.store.project_of(id);
         let mark = project.map_or_else(|| assets::icon(Icon::MessageSquare, 16.), |p| self.project_mark(p));
         let theme = self.theme;
-        let active = self.selected == Some(id);
+        let active = self.host() == Some(id);
         let workspace = cx.weak_entity();
         let base = div().id(("thread", id)).group(ROW).rounded(px(8.)).px_2().cursor_pointer()
             .when(active, |d| d.bg(theme.selected))

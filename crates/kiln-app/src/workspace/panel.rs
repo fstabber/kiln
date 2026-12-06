@@ -33,6 +33,8 @@ pub(super) enum Tab {
     Diff(String),
     /// A native browser tab, by its id, titled after its page.
     Browser { id: u64, title: SharedString },
+    /// A side chat of the thread, by its thread id.
+    SideChat(u64),
 }
 
 #[derive(Default)]
@@ -61,13 +63,17 @@ impl Panel {
 
 pub(super) fn restore(store: &Store) -> HashMap<u64, Panel> {
     store.workspace.panels.iter().filter(|(id, _)| store.thread(**id).is_some()).map(|(&id, saved)| {
-        let tabs: Vec<_> = saved.tabs.iter().map(|tab| match tab {
+        let tabs: Vec<_> = saved.tabs.iter().filter_map(|tab| Some(match tab {
             SavedTab::Changes => Tab::Changes,
             SavedTab::Diff(path) => Tab::Diff(path.clone()),
             SavedTab::Browser { title, url } => Tab::Browser {
                 id: crate::browser::restore(id, url), title: title.clone().into(),
             },
-        }).collect();
+            SavedTab::SideChat(side) => {
+                store.thread(*side)?;
+                Tab::SideChat(*side)
+            }
+        })).collect();
         let active = saved.active.filter(|&i| i < tabs.len()).or((!tabs.is_empty()).then_some(0));
         (id, Panel { open: saved.open, tabs, active, closed: Vec::new() })
     }).collect()
@@ -80,6 +86,7 @@ pub(super) fn snapshot(selected: Option<u64>, panels: &HashMap<u64, Panel>, stor
             Tab::Changes => SavedTab::Changes,
             Tab::Diff(path) => SavedTab::Diff(path.clone()),
             Tab::Browser { id, title } => SavedTab::Browser { title: title.to_string(), url: crate::browser::url(*id) },
+            Tab::SideChat(side) => SavedTab::SideChat(*side),
         }).collect();
         (id, SavedPanel { open: panel.open, tabs, active: panel.active })
     }).collect();
@@ -91,11 +98,13 @@ pub(super) fn snapshot(selected: Option<u64>, panels: &HashMap<u64, Panel>, stor
 enum Opener {
     Browser,
     Changes,
+    SideChat,
 }
 
-const OPENERS: [(Opener, &str, Icon, &str); 2] = [
+const OPENERS: [(Opener, &str, Icon, &str); 3] = [
     (Opener::Browser, "Browser", Icon::Globe, "B"),
     (Opener::Changes, "Changes", Icon::GitCompareArrows, "D"),
+    (Opener::SideChat, "Side chat", Icon::MessageCircleQuestion, "S"),
 ];
 
 impl Workspace {
@@ -113,11 +122,21 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.host() else { return };
         let panel = self.panel_mut(id);
         panel.open = !panel.open;
+        self.hand_composer_to_panel(id, cx);
         self.save();
         cx.notify();
+    }
+
+    /// The composer follows the panel: it goes to a side chat the panel shows
+    /// and comes back to the main thread when the panel shows something else.
+    fn hand_composer_to_panel(&mut self, host: u64, cx: &mut Context<Self>) {
+        let Some(selected) = self.selected else { return };
+        if selected != host && self.visible_side_chat(host) != Some(selected) {
+            self.select(Some(host), cx);
+        }
     }
 
     pub(super) fn activate_tab(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
@@ -125,6 +144,13 @@ impl Workspace {
         if index < panel.tabs.len() {
             panel.active = Some(index);
             panel.open = true;
+        }
+        match self.panel(id).and_then(Panel::active_tab) {
+            Some(Tab::SideChat(side)) => {
+                let side = *side;
+                self.select(Some(side), cx);
+            }
+            _ => self.hand_composer_to_panel(id, cx),
         }
         self.sync_diff();
         self.save();
@@ -146,7 +172,7 @@ impl Workspace {
     }
 
     pub(crate) fn new_browser_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.host() else { return };
         let tab = crate::browser::create(id);
         self.open_tab(id, Tab::Browser { id: tab, title: "New tab".into() }, cx);
     }
@@ -156,8 +182,13 @@ impl Workspace {
         match opener {
             Opener::Browser => self.new_browser_tab(cx),
             Opener::Changes => {
-                if let Some(id) = self.selected {
+                if let Some(id) = self.host() {
                     self.open_tab(id, Tab::Changes, cx);
+                }
+            }
+            Opener::SideChat => {
+                if let Some(id) = self.host() {
+                    self.start_side_chat(id, Prompt::default(), cx);
                 }
             }
         }
@@ -168,6 +199,7 @@ impl Workspace {
         if index >= panel.tabs.len() {
             return;
         }
+        let mut side_chat = None;
         let closed = match panel.tabs.remove(index) {
             Tab::Changes => SavedTab::Changes,
             Tab::Diff(path) => SavedTab::Diff(path),
@@ -175,6 +207,10 @@ impl Workspace {
                 let url = crate::browser::url(tab);
                 crate::browser::close(tab);
                 SavedTab::Browser { title: title.to_string(), url }
+            }
+            Tab::SideChat(side) => {
+                side_chat = Some(side);
+                SavedTab::SideChat(side)
             }
         };
         panel.closed.push(closed);
@@ -191,6 +227,18 @@ impl Workspace {
         if panel.tabs.is_empty() {
             window.focus(&self.panel_focus, cx);
         }
+        if let Some(side) = side_chat {
+            // A side chat that never got a message is not worth keeping.
+            if self.side_chat_unused(side) {
+                self.panel_mut(id).closed.pop();
+                self.discard(side);
+            }
+        }
+        self.hand_composer_to_panel(id, cx);
+        if let Some(Tab::SideChat(side)) = self.panel(id).filter(|panel| panel.open).and_then(Panel::active_tab) {
+            let side = *side;
+            self.select(Some(side), cx);
+        }
         self.sync_diff();
         self.save();
         cx.notify();
@@ -198,7 +246,7 @@ impl Workspace {
 
     /// The shown thread's active tab while its panel is open.
     fn shown_tab(&self) -> Option<(u64, usize)> {
-        let id = self.selected?;
+        let id = self.host()?;
         Some((id, self.panel(id).filter(|panel| panel.open)?.active?))
     }
 
@@ -207,7 +255,7 @@ impl Workspace {
     }
 
     pub(crate) fn can_reopen_tab(&self) -> bool {
-        self.selected.and_then(|id| self.panel(id)).is_some_and(|panel| !panel.closed.is_empty())
+        self.host().and_then(|id| self.panel(id)).is_some_and(|panel| !panel.closed.is_empty())
     }
 
     /// Close the shown thread's active tab while its panel is open.
@@ -220,12 +268,14 @@ impl Workspace {
     /// Open the shown thread's most recently closed tab again. A browser
     /// tab comes back at its last address, as a fresh page.
     pub(crate) fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.host() else { return };
         let Some(closed) = self.panels.get_mut(&id).and_then(|panel| panel.closed.pop()) else { return };
         let tab = match closed {
             SavedTab::Changes => Tab::Changes,
             SavedTab::Diff(path) => Tab::Diff(path),
             SavedTab::Browser { title, url } => Tab::Browser { id: crate::browser::restore(id, &url), title: title.into() },
+            SavedTab::SideChat(side) if self.store.thread(side).is_some() => Tab::SideChat(side),
+            SavedTab::SideChat(_) => return,
         };
         self.open_tab(id, tab, cx);
     }
@@ -271,6 +321,7 @@ impl Workspace {
             None => self.launcher(cx).into_any_element(),
             Some(Tab::Changes) => self.changes_panel(None, window, cx).into_any_element(),
             Some(Tab::Diff(path)) => self.changes_panel(Some(path), window, cx).into_any_element(),
+            Some(Tab::SideChat(side)) => self.side_pane(*side, window, cx),
             Some(Tab::Browser { id: tab, .. }) => {
                 if cfg!(target_os = "macos") {
                     let show = self.settings_modal.is_none() && self.palette.is_none()
@@ -350,8 +401,9 @@ impl Workspace {
                         let wanted = viewport - x;
                         // Dragged well past its narrowest, the panel hides; dragged back, it returns.
                         let open = wanted >= MIN_WIDTH * COLLAPSE_AT;
-                        if let Some(id) = this.selected {
+                        if let Some(id) = this.host() {
                             this.panel_mut(id).open = open;
+                            this.hand_composer_to_panel(id, cx);
                         }
                         if open {
                             this.panel_width = wanted.clamp(MIN_WIDTH, this.panel_max(window));
@@ -380,6 +432,10 @@ impl Workspace {
                     (file_reference::file_icon(path).0, name.into(), None)
                 }
                 Tab::Browser { title, .. } => (Icon::Globe, title.clone(), None),
+                Tab::SideChat(side) => {
+                    let title = self.store.thread(*side).map_or(String::new(), |thread| thread.title.clone());
+                    (Icon::MessageCircleQuestion, title.into(), None)
+                }
             };
             div().id(("panel-tab", index)).occlude().group("panel-tab").flex().flex_shrink_0().items_center().gap_1p5()
                 .h(px(28.)).max_w(px(TAB_MAX_WIDTH)).pl_2().pr_1().rounded_md().text_xs().cursor_pointer()
@@ -451,13 +507,14 @@ impl Workspace {
 
     /// B and D open a tab while the launcher or the + menu has focus.
     fn opener_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let empty = self.selected.and_then(|id| self.panel(id)).is_some_and(|p| p.tabs.is_empty());
+        let empty = self.host().and_then(|id| self.panel(id)).is_some_and(|p| p.tabs.is_empty());
         if ev.keystroke.modifiers != Default::default() || !(empty || self.menu == Some(Menu::PanelAdd)) {
             return;
         }
         let opener = match ev.keystroke.key.as_str() {
             "b" => Opener::Browser,
             "d" => Opener::Changes,
+            "s" => Opener::SideChat,
             _ => return,
         };
         cx.stop_propagation();

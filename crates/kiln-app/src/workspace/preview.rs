@@ -33,7 +33,7 @@ impl Workspace {
                     .ok_or("submit needs a conversation scene")?;
                 thread.messages.push(Message::user(text));
                 self.input.update(cx, |input, cx| input.clear(cx));
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Reply { text } => {
                 let thread = self
@@ -44,8 +44,8 @@ impl Workspace {
                     thread.messages.push(Message::agent(""));
                 }
                 thread.messages.last_mut().unwrap().body = prefix(text, progress);
-                self.parsed.clear();
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.views.remove(&id); }
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Theme { theme } => self.store.settings.appearance = *theme,
             Action::View { view } => self.preview_view = *view,
@@ -53,7 +53,11 @@ impl Workspace {
                 let id = self.selected.ok_or("panel needs a conversation scene")?;
                 self.panel_mut(id).open = *open;
             }
-            Action::Scroll { pixels } => self.transcript.scroll_by(px(*pixels)),
+            Action::Scroll { pixels } => {
+                if let Some(view) = self.selected.and_then(|id| self.views.get(&id)) {
+                    view.list.scroll_by(px(*pixels));
+                }
+            }
             Action::Find { text, next } => {
                 self.selected.ok_or("find needs a conversation scene")?;
                 self.find.open = true;
@@ -76,7 +80,7 @@ impl Workspace {
   Local:   http://localhost:5173/".into();
                 let tasks = vec![dev, task("2", "cargo watch -x test")];
                 self.apply(id, AgentEvent::Background { tasks, idle: true }, PermissionMode::Manual);
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Always => {
                 let id = self.selected.ok_or("always needs a conversation scene")?;
@@ -84,7 +88,7 @@ impl Workspace {
                 let request = turn.approvals.first().ok_or("always needs an approval request")?.id.clone();
                 let started = turn.started;
                 self.decide(id, started, &request, Answer::Always, cx);
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Permissions => self.menu = Some(Menu::Permissions),
             Action::Effort { down } => {
@@ -160,7 +164,7 @@ impl Workspace {
             Action::Update { state } => self.preview_update(state, cx)?,
             Action::Detail { mode } => {
                 self.store.settings.detail = *mode;
-                self.transcript_built = None;
+                self.views.clear();
             }
             Action::Tools => {
                 let id = self.selected.ok_or("tools needs a conversation scene")?;
@@ -174,9 +178,29 @@ impl Workspace {
                 ];
                 thread.messages.splice(at..at, calls);
                 self.open_work.insert((id, 1));
-                self.transcript_built = None;
+                self.views.clear();
             }
             Action::Providers => self.preview_providers(cx),
+            Action::Details => self.store.settings.thread_details = true,
+            Action::SideChat { prompt, reply, stay, running } => {
+                let parent = self.selected.ok_or("side_chat needs a conversation scene")?;
+                let id = self.store.fork_side_chat(parent, 0).map_err(str::to_owned)?;
+                let chat = self.store.thread_mut(id).ok_or("the side chat is gone")?;
+                chat.title = prompt.chars().take(40).collect();
+                chat.messages.push(Message::user(prompt.clone()));
+                chat.messages.push(Message::agent(reply.clone()));
+                if *running {
+                    chat.messages.pop();
+                    chat.status = Status::Running;
+                }
+                if let Some(id) = self.selected { self.views.remove(&id); }
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
+                if *stay {
+                    self.reveal_side_chat(id);
+                } else {
+                    self.select(Some(id), cx);
+                }
+            }
             Action::Goal { state } => {
                 use kiln_core::goal::{Goal, GoalState};
                 let id = self.selected.ok_or("goal needs a conversation scene")?;
@@ -190,7 +214,7 @@ impl Workspace {
                 };
                 thread.messages.push(Message::notice(format!("Goal set: {}", goal.text)));
                 thread.goal = Some(goal);
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Commands => {
                 let id = self.selected.ok_or("commands needs a conversation scene")?;
@@ -214,7 +238,7 @@ impl Workspace {
             Action::Clear => {
                 let id = self.selected.ok_or("clear needs a conversation scene")?;
                 self.store.thread_mut(id).unwrap().clear_session(0);
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Interrupted | Action::Paused => {
                 let id = self.selected.ok_or("interrupted needs a conversation scene")?;
@@ -229,7 +253,7 @@ impl Workspace {
                     thread.status = Status::Running;
                     self.store.recover_interrupted_turns();
                 }
-                self.transcript_built = None;
+                if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
         }
         cx.notify();
@@ -309,7 +333,7 @@ impl Workspace {
             thread.status = Status::Running;
         }
         self.apply(id, asked, PermissionMode::Manual);
-        self.transcript_built = None;
+        if let Some(id) = self.selected { self.rebuild_transcript(id); }
         Ok(())
     }
 }

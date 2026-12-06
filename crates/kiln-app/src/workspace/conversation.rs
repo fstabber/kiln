@@ -5,19 +5,74 @@ use crate::transcript::{self, markdown, selection, shell, Entry};
 use crate::{assets, media, visualization};
 use chrono::{Local, TimeZone};
 use gpui::{
-    div, prelude::*, px, relative, transparent_black, Context, Div, IntoElement, SharedString, Window,
+    div, prelude::*, px, relative, transparent_black, Context, Div, IntoElement, ListAlignment, ListState,
+    SharedString, Window,
 };
+use std::collections::HashMap;
+use std::rc::Rc;
 use kiln_core::checkout::{self, Checkout};
-use kiln_core::{title, Agent, AttachmentContent, Role, Status};
+use kiln_core::{title, Agent, AttachmentContent, Detail, Role, Status};
+
+/// One thread's transcript as it is shown: the virtual list over its rows, and
+/// what is kept so frames do not redo work.
+pub(super) struct View {
+    /// Virtualized list over `entries`. It follows new output until the user
+    /// scrolls up.
+    pub(super) list: ListState,
+    /// The conversation's rows, in the order shown.
+    pub(super) entries: Vec<Entry>,
+    /// Message count and whether a turn was running when `entries` was built;
+    /// `None` forces a rebuild.
+    pub(super) built: Option<(usize, bool, Detail, bool)>,
+    /// Parsed replies by message index, so frames do not reparse.
+    parsed: HashMap<usize, Rc<[markdown::Block]>>,
+    reply_images: HashMap<usize, Vec<(String, media::Picture)>>,
+    /// Syntax spans for expanded shell commands.
+    shell_highlights: HashMap<usize, Option<Vec<shell::Span>>>,
+    pub(super) selection: Rc<selection::Selection>,
+}
+
+impl View {
+    fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            list: ListState::new(0, ListAlignment::Bottom, px(400.)),
+            entries: Vec::new(),
+            built: None,
+            parsed: HashMap::new(),
+            reply_images: HashMap::new(),
+            shell_highlights: HashMap::new(),
+            selection: Rc::new(selection::Selection::new(cx)),
+        }
+    }
+}
 
 impl Workspace {
-    pub(super) fn sync_transcript(&mut self) {
-        let thread = self.selected.and_then(|id| self.store.thread(id));
+    /// Bring the transcript of each thread on screen up to date, and let go of
+    /// the others. A thread shown anew starts at its latest message.
+    pub(super) fn sync_transcripts(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_threads();
+        self.views.retain(|id, _| shown.contains(id));
+        for id in shown {
+            self.sync_transcript(id, cx);
+        }
+    }
+
+    /// The threads whose transcripts are on screen.
+    pub(super) fn shown_threads(&self) -> Vec<u64> {
+        let Some(host) = self.host() else { return vec![] };
+        let mut shown = vec![host];
+        shown.extend(self.visible_side_chat(host));
+        shown
+    }
+
+    /// Make the rows of thread `id` follow its messages.
+    pub(super) fn sync_transcript(&mut self, id: u64, cx: &mut Context<Self>) {
+        let thread = self.store.thread(id);
         let mode = self.store.settings.detail;
         let searching = self.find.open;
         let built = thread.map_or((0, false, mode, searching), |t| (t.messages.len(), t.status == Status::Running, mode, searching));
-        let switched = self.transcript_thread != self.selected;
-        if !switched && self.transcript_built == Some(built) {
+        let fresh = !self.views.contains_key(&id);
+        if !fresh && self.views[&id].built == Some(built) {
             return;
         }
         let entries = thread.map_or_else(Vec::new, |t| {
@@ -29,32 +84,38 @@ impl Workspace {
                 |at| self.open_tool_groups.contains(&(t.id, at)),
             )
         });
-        if switched {
-            self.output_selection.reset();
-            self.transcript.reset(entries.len());
-            self.parsed.clear();
-            self.reply_images.clear();
-            self.shell_highlights.clear();
-            self.transcript_thread = self.selected;
+        if fresh {
+            self.views.insert(id, View::new(cx));
+        }
+        let view = self.views.get_mut(&id).expect("the view was just made");
+        if fresh {
+            view.list.reset(entries.len());
         } else {
             let same = |(a, b): &(&Entry, &Entry)| match (a, b) {
                 // A running group can grow without moving the existing rows.
                 (Entry::ToolGroup { start: a, .. }, Entry::ToolGroup { start: b, .. }) => a == b,
                 _ => a == b,
             };
-            let head = self.entries.iter().zip(&entries).take_while(same).count();
-            let tail = self.entries[head..].iter().rev()
+            let head = view.entries.iter().zip(&entries).take_while(same).count();
+            let tail = view.entries[head..].iter().rev()
                 .zip(entries[head..].iter().rev())
                 .take_while(same)
                 .count();
-            let old = head..self.entries.len() - tail;
+            let old = head..view.entries.len() - tail;
             let new = entries.len() - tail - head;
             if !old.is_empty() || new > 0 {
-                self.transcript.splice(old, new);
+                view.list.splice(old, new);
             }
         }
-        self.entries = entries;
-        self.transcript_built = Some(built);
+        view.entries = entries;
+        view.built = Some(built);
+    }
+
+    /// Have the rows of thread `id` rebuilt, keeping the scroll position.
+    pub(super) fn rebuild_transcript(&mut self, id: u64) {
+        if let Some(view) = self.views.get_mut(&id) {
+            view.built = None;
+        }
     }
 
     /// Expand or collapse the work starting at message `at`.
@@ -62,21 +123,22 @@ impl Workspace {
         if !self.open_work.remove(&(id, at)) {
             self.open_work.insert((id, at));
         }
-        self.anchor_transcript();
-        self.transcript_built = None;
+        self.anchor_transcript(id);
+        self.rebuild_transcript(id);
         cx.notify();
     }
 
     /// Keep a disclosure header in view when opening it in a bottom-aligned list.
-    fn anchor_transcript(&self) {
-        if self.transcript.logical_scroll_top().item_ix >= self.transcript.item_count() {
-            let view = self.transcript.viewport_bounds().size.height;
-            self.transcript.scroll_by(px(TRANSCRIPT_PADDING * 2.) - view);
+    fn anchor_transcript(&self, id: u64) {
+        let Some(view) = self.views.get(&id) else { return };
+        if view.list.logical_scroll_top().item_ix >= view.list.item_count() {
+            let height = view.list.viewport_bounds().size.height;
+            view.list.scroll_by(px(TRANSCRIPT_PADDING * 2.) - height);
         }
     }
 
     pub(super) fn entry(&mut self, id: u64, row: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        match self.entries.get(row) {
+        match self.views.get(&id).and_then(|view| view.entries.get(row)) {
             Some(&Entry::Message(ix)) => self.message(id, ix, false, window, cx),
             Some(&Entry::GroupedTool(ix)) => self.message(id, ix, true, window, cx),
             Some(&Entry::ToolGroup { start, count }) => self.tool_group_row(id, start, count, cx),
@@ -102,8 +164,8 @@ impl Workspace {
                     if !this.open_tool_groups.remove(&(id, start)) {
                         this.open_tool_groups.insert((id, start));
                     }
-                    this.anchor_transcript();
-                    this.transcript_built = None;
+                    this.anchor_transcript(id);
+                    this.rebuild_transcript(id);
                     cx.notify();
                 })),
         )
@@ -149,14 +211,19 @@ impl Workspace {
         let body = div().min_w_0().text_sm().line_height(relative(1.55));
         let root = m.checkout_dir.clone().or_else(|| self.checkout_dir(id));
         let scratch_dir = self.scratch_dir(id);
-        let mut document = selection::Document::new(self.output_selection.clone(), ix);
-        document.highlight(self.find_highlight(ix));
+        let Some(selected) = self.views.get(&id).map(|view| view.selection.clone()) else {
+            return div().into_any_element();
+        };
+        let mut document = selection::Document::new(selected, ix);
+        document.highlight(self.find_highlight(id, ix));
         let content = match (&m.tool, m.role) {
             (Some(name), _) => {
                 if shell::is_shell(name) && self.open_tools.contains(&(id, ix)) {
-                    self.shell_highlights.entry(ix).or_insert_with(|| {
-                        shell::highlights(name, &m.body, m.command_bytes)
-                    });
+                    if let Some(view) = self.views.get_mut(&id) {
+                        view.shell_highlights.entry(ix).or_insert_with(|| {
+                            shell::highlights(name, &m.body, m.command_bytes)
+                        });
+                    }
                 }
                 self.tool_call(id, ix, name, &m.body, &mut document, cx).into_any_element()
             }
@@ -179,8 +246,9 @@ impl Workspace {
                     .into_any_element()
             }
             (None, Role::Agent) => {
-                let blocks = self.parsed.entry(ix).or_insert_with(|| markdown::parse_at(&m.body, root.as_deref()).into());
-                let images = self.reply_images.entry(ix).or_insert_with(|| {
+                let Some(view) = self.views.get_mut(&id) else { return div().into_any_element() };
+                let blocks = view.parsed.entry(ix).or_insert_with(|| markdown::parse_at(&m.body, root.as_deref()).into());
+                let images = view.reply_images.entry(ix).or_insert_with(|| {
                     m.attachments.iter().filter_map(|attachment| match &attachment.content {
                         AttachmentContent::Image { base64, .. } => {
                             Some((attachment.name.clone(), media::Picture::embedded(base64.clone())))
@@ -296,7 +364,7 @@ impl Workspace {
         const GUTTER: f32 = 24.;
         let theme = self.theme;
         let copy_id: SharedString = format!("copy-message-{id}-{ix}").into();
-        let copied = self.output_selection.copied(&copy_id);
+        let copied = self.views.get(&id).is_some_and(|view| view.selection.copied(&copy_id));
         // Use the transcript's side padding for the button. The group also
         // covers the gutter, so moving onto the button keeps it visible.
         div().relative().group(GROUP).min_w_0().pr(px(GUTTER)).mr(px(-GUTTER))
@@ -321,7 +389,9 @@ impl Workspace {
                         let message = this.store.thread(id).and_then(|t| t.messages.get(ix))
                             .filter(|m| m.tool.is_none() && matches!(m.role, Role::User | Role::Agent));
                         if let Some(message) = message {
-                            this.output_selection.copy_text(copy_id.clone(), &message.body, window, cx);
+                            if let Some(view) = this.views.get(&id) {
+                                view.selection.copy_text(copy_id.clone(), &message.body, window, cx);
+                            }
                         }
                     })),
             )
@@ -362,11 +432,13 @@ impl Workspace {
                     if !this.open_tools.remove(&(id, ix)) {
                         this.open_tools.insert((id, ix));
                     }
-                    this.anchor_transcript();
-                    if let Some(row) = this.entries.iter().position(|entry| {
-                        matches!(*entry, Entry::Message(index) | Entry::GroupedTool(index) if index == ix)
-                    }) {
-                        this.transcript.remeasure_items(row..row + 1);
+                    this.anchor_transcript(id);
+                    if let Some(view) = this.views.get(&id) {
+                        if let Some(row) = view.entries.iter().position(|entry| {
+                            matches!(*entry, Entry::Message(index) | Entry::GroupedTool(index) if index == ix)
+                        }) {
+                            view.list.remeasure_items(row..row + 1);
+                        }
                     }
                     cx.notify();
                 }))
@@ -379,7 +451,7 @@ impl Workspace {
                 let details = div().ml(px(14.)).pl_4().pr_2().py_2().mb_2().border_l_1().border_color(theme.border)
                     .font_family(MONO).text_xs().line_height(relative(1.6))
                     .text_color(theme.text);
-                let details = match self.shell_highlights.get(&ix).and_then(Option::as_deref) {
+                let details = match self.views.get(&id).and_then(|view| view.shell_highlights.get(&ix)).and_then(Option::as_deref) {
                     Some(spans) => {
                         let styled = shell::render(input, spans, theme);
                         document.track(input.to_owned().into(), &styled, Vec::new());
@@ -472,7 +544,8 @@ impl Workspace {
                 markdown::parse_at(&shown_reply(&stream.text[..stream.shown], &checkout, projectless), root.as_deref()).into()
             }).clone()
         });
-        let mut document = selection::Document::new(self.output_selection.clone(), key);
+        let selected = self.views.get(&id).map(|view| view.selection.clone());
+        let mut document = selection::Document::new(selected.unwrap_or_else(|| Rc::new(selection::Selection::new(cx))), key);
         let content = div().flex().flex_col().w_full()
             .when_some(streamed, |d, blocks| {
                 d.child(centered(div().min_w_0().text_sm().line_height(relative(1.55))

@@ -52,6 +52,12 @@ impl Agent {
         }
     }
 
+    /// The provider can start a new session from a copy of an existing one.
+    /// Others continue a side chat from a recap of the conversation instead.
+    pub fn forks_sessions(self) -> bool {
+        matches!(self, Agent::Claude | Agent::Codex)
+    }
+
     pub fn permission_modes(self) -> &'static [PermissionMode] {
         &[PermissionMode::Manual, PermissionMode::Auto, PermissionMode::FullAccess]
     }

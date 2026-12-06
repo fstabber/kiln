@@ -3,6 +3,7 @@ mod preview;
 mod changes;
 mod events;
 mod goal;
+mod side_chat;
 mod details;
 mod find;
 mod home;
@@ -33,7 +34,7 @@ use crate::settings::SettingsModal;
 use crate::text_input::{self, InputEvent, TextInput};
 use self::recall::Recalled;
 use crate::theme::{ui_font, Theme, MONO};
-use crate::transcript::{self, markdown, selection, shell, Entry};
+use crate::transcript::{self, markdown, Entry};
 use crate::{assets, file_reference, media, visualization};
 use crate::tooltip::tip;
 use gpui::{
@@ -51,7 +52,7 @@ use kiln_core::checkout::{self, Checkout, MoveRequest, ProjectRequest, Sharing, 
 use kiln_core::policy::{self, PermissionMode};
 use kiln_core::settings::WindowFrame;
 use kiln_core::{
-    title, Agent, Attachment, AttachmentContent, Detail, Fetch, FollowUp, Message, ModelChoice, Prompt,
+    title, Agent, Attachment, AttachmentContent, Fetch, FollowUp, Message, ModelChoice, Prompt,
     Role, Status, Store, Thread, NEW_THREAD_TITLE,
 };
 use std::cell::Cell;
@@ -232,19 +233,10 @@ pub struct Workspace {
     pub(crate) icons: HashMap<PathBuf, Arc<RenderImage>>,
     /// The icon lookup in progress; starting another cancels it.
     icon_load: Task<()>,
-    /// Virtualized list over `entries`. It follows new output until the user
-    /// scrolls up.
-    transcript: ListState,
-    output_selection: Rc<selection::Selection>,
+    /// The transcript of each thread on screen, by thread id.
+    views: HashMap<u64, conversation::View>,
     /// Find in the conversation.
     find: find::Find,
-    /// The conversation's rows, in the order shown.
-    entries: Vec<Entry>,
-    /// Thread `transcript` was built for; `None` forces a jump to the latest message.
-    transcript_thread: Option<u64>,
-    /// Message count and whether a turn was running when `entries` was built;
-    /// `None` forces a rebuild.
-    transcript_built: Option<(usize, bool, Detail, bool)>,
     /// Expanded work, by thread id and the index of its first message.
     open_work: HashSet<(u64, usize)>,
     /// Expanded groups of consecutive tool calls, by thread and first message.
@@ -255,10 +247,6 @@ pub struct Workspace {
     open_background: HashSet<(u64, String)>,
     /// Reads the output files of those commands while any is shown.
     background_poll: Option<Task<()>>,
-    /// Parsed replies of that thread by message index, so frames do not reparse.
-    parsed: HashMap<usize, Rc<[markdown::Block]>>,
-    /// Syntax spans for expanded shell commands in the selected thread.
-    shell_highlights: HashMap<usize, Option<Vec<shell::Span>>>,
     /// The dropdown menu that is open, if any.
     pub(crate) menu: Option<Menu>,
     /// Where the open thread context menu was asked for, in window coordinates.
@@ -287,7 +275,6 @@ pub struct Workspace {
     attachment_errors: HashMap<u64, String>,
     /// The earlier prompt ArrowUp brought into the composer, until it is edited.
     recalled: Option<Recalled>,
-    reply_images: HashMap<usize, Vec<(String, media::Picture)>>,
     /// The pending write of a typed branch prefix.
     pub(crate) prefix_save: Task<()>,
     /// The last thread action, while it can be undone.
@@ -624,19 +611,13 @@ impl Workspace {
             history: history::History::default(),
             icons: HashMap::new(),
             icon_load: Task::ready(()),
-            transcript: ListState::new(0, ListAlignment::Bottom, px(400.)),
-            output_selection: Rc::new(selection::Selection::new(cx)),
+            views: HashMap::new(),
             find: find::Find::new(find_input),
-            entries: Vec::new(),
-            transcript_thread: None,
-            transcript_built: None,
             open_work: HashSet::new(),
             open_tool_groups: HashSet::new(),
             open_tools: HashSet::new(),
             open_background: HashSet::new(),
             background_poll: None,
-            parsed: HashMap::new(),
-            shell_highlights: HashMap::new(),
             menu: None,
             menu_at: Point::default(),
             thread_drag: WeakEntity::new_invalid(),
@@ -655,7 +636,6 @@ impl Workspace {
             attachment_jobs: HashSet::new(),
             attachment_errors: HashMap::new(),
             recalled: None,
-            reply_images: HashMap::new(),
             prefix_save: Task::ready(()),
             undo: None,
             undo_serial: 0,
@@ -786,9 +766,9 @@ impl Workspace {
     /// Write the state to disk. Every change to the thread list ends here, so
     /// the sidebar is rebuilt too.
     pub(crate) fn save(&mut self) {
-        self.store.last_opened_thread = self.selected;
+        self.store.last_opened_thread = self.host();
         self.sync_rows();
-        *self.store.workspace = panel::snapshot(self.selected, &self.panels, &self.store);
+        *self.store.workspace = panel::snapshot(self.host(), &self.panels, &self.store);
         crate::logs::set_enabled(self.store.settings.debug_logs());
         if let Some(saver) = &self.saver {
             // Save a snapshot of unfinished text without adding it to the live
@@ -889,13 +869,18 @@ impl Workspace {
     fn show_thread(&mut self, id: Option<u64>, remember: bool, cx: &mut Context<Self>) {
         let id = id.filter(|&id| self.store.can_open(id));
         let left = self.selected.filter(|&old| {
-            Some(old) != id && !self.attachment_jobs.contains(&old) && self.store.thread(old).is_some_and(Thread::is_untouched)
+            Some(old) != id && !self.attachment_jobs.contains(&old)
+                && self.store.thread(old).is_some_and(|thread| thread.is_untouched() && thread.side_of.is_none())
+                && self.store.side_chats(old).is_empty()
         });
         let switched = self.selected != id;
         if let Some(old) = self.selected.filter(|_| switched && remember) {
             self.history.leave(old);
         }
         self.selected = id;
+        if let Some(id) = id {
+            self.reveal_side_chat(id);
+        }
         if let Some(thread) = id.and_then(|id| self.store.thread_mut(id)) {
             thread.unread = false;
         }
@@ -990,6 +975,9 @@ impl Workspace {
     fn discard(&mut self, id: u64) -> bool {
         if !self.store.delete_thread(id) {
             return false;
+        }
+        for panel in self.panels.values_mut() {
+            panel.retain(|tab| *tab != panel::Tab::SideChat(id));
         }
         self.forget(id);
         true
@@ -1153,7 +1141,7 @@ impl Workspace {
             if let Some(thread) = self.store.thread_mut(id) {
                 thread.messages.push(Message::notice(format!("Could not stop the command: {error}")));
             }
-            self.transcript_thread = None;
+            self.views.remove(&id);
             self.save();
         }
         cx.notify();
@@ -1196,7 +1184,9 @@ impl Workspace {
             .or_else(|| self.store.thread(id).map(|_| self.scratch_dir(id)))
     }
 
+    /// A side chat shares its parent's scratch folder, which holds the session it continues.
     fn scratch_dir(&self, id: u64) -> PathBuf {
+        let id = self.store.thread(id).and_then(|thread| thread.side_of).unwrap_or(id);
         self.data_dir.join("tmp").join(id.to_string())
     }
 
@@ -1216,7 +1206,18 @@ impl Workspace {
         if prompt.is_empty() {
             return;
         }
+        let side_chat = kiln_core::commands::side_chat(&prompt.body).map(str::to_owned);
+        if side_chat.is_some() && self.store.thread(id).is_some_and(|thread| thread.side_of.is_some()) {
+            // The draft stays, so the text is not lost.
+            self.set_attachment_error(id, Some("A side chat cannot start another side chat.".into()), cx);
+            return;
+        }
         self.clear_composer(id, cx);
+        // A side chat leaves this thread alone, so it opens even while a turn runs.
+        if let Some(body) = side_chat {
+            self.start_side_chat(id, Prompt { body, attachments: prompt.attachments }, cx);
+            return;
+        }
         if let Some(command) = goals::parse_command(&prompt.body) {
             self.goal_command(id, command, cx);
             return;
@@ -1254,7 +1255,7 @@ impl Workspace {
     fn send(&mut self, id: u64, prompt: Prompt, cx: &mut Context<Self>) {
         let checkout = self.checkout_dir(id);
         let Some(thread) = self.store.thread_mut(id) else { return };
-        if thread.title == NEW_THREAD_TITLE {
+        if thread.title == NEW_THREAD_TITLE || (thread.side_of.is_some() && thread.title == Thread::SIDE_CHAT_TITLE) {
             let label = if prompt.body.is_empty() {
                 prompt.attachments.first().map_or(NEW_THREAD_TITLE, |file| file.name.as_str())
             } else {
@@ -1267,7 +1268,7 @@ impl Workspace {
         message.checkout_dir = checkout;
         thread.messages.push(message);
         thread.touch(now());
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.save();
         self.start_turn(id, prompt, cx);
     }
@@ -1278,7 +1279,7 @@ impl Workspace {
         } else if let Some(thread) = self.store.thread_mut(id) {
             thread.enqueue(prompt);
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.save();
         cx.notify();
     }
@@ -1362,7 +1363,7 @@ impl Workspace {
             thread.touch(now());
             self.save();
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.start_turn(id, prompt, cx);
     }
 
@@ -1381,14 +1382,17 @@ impl Workspace {
         let shared = project_dir.is_some() && thread.checkout == Checkout::Project;
         let agent = thread.agent;
         // Changes already there cannot be this thread's before its first reply.
-        let first = thread.session_id.is_none() && !thread.messages.iter().any(|m| m.role == Role::Agent);
+        let first = thread.session_id.is_none() && thread.side_of.is_none()
+            && !thread.messages.iter().any(|m| m.role == Role::Agent);
         // A provider session keeps what it was told, so standing instructions go
         // only to a session that has not seen them. Resent each turn they would
-        // pile up in the context.
-        let fresh = thread.session_id.is_none() || thread.handoff;
+        // pile up in the context. A copy of the parent's session has seen them.
+        let fresh = (thread.session_id.is_none() && thread.fork_from.is_none()) || thread.handoff;
+        let side_note = thread.side_of.is_some() && thread.session_id.is_none();
+        let recap = thread.recap_messages();
         let Prompt { body: prompt, mut attachments } = request;
         if thread.handoff {
-            for message in thread.messages.iter().filter(|m| m.role == Role::User) {
+            for message in recap.iter().filter(|m| m.role == Role::User) {
                 for attachment in &message.attachments {
                     if !attachments.contains(attachment) {
                         attachments.push(attachment.clone());
@@ -1398,12 +1402,13 @@ impl Workspace {
         }
         let prompt = if thread.handoff {
             let place = dir.as_deref().unwrap_or(&scratch_dir).display().to_string();
-            checkout::handoff_prompt(&thread.messages, &prompt, &place)
+            checkout::handoff_prompt(&recap, &prompt, &place)
         } else if first {
             format!("{}\n\n{prompt}", title::title_note())
         } else {
             prompt
         };
+        let prompt = if side_note { format!("{}\n\n{prompt}", side_chat::NOTE) } else { prompt };
         let running = if shared { self.store.running_beside(id) } else { vec![] };
         let prefix = self.store.settings.branch_prefix.clone();
         let fetches = self.store.settings.fetch == Fetch::Always;
@@ -1531,7 +1536,7 @@ impl Workspace {
         };
         thread.status = Status::Running;
         thread.touch(now());
-        self.transcript_thread = None;
+        self.views.remove(&id);
         self.launch(id, dir.map(|dir| (dir, Prompt::default())), Run::Compact, cx);
         true
     }
@@ -1596,7 +1601,9 @@ impl Workspace {
         let retitle = run == Run::Retitle;
         let agent = thread.agent;
         let policy = thread.policy.clone();
-        let resume = thread.session_id.clone();
+        // A side chat's first turn starts from a copy of its parent's session.
+        let fork = thread.session_id.is_none() && thread.fork_from.is_some();
+        let resume = thread.session_id.clone().or_else(|| thread.fork_from.clone());
         let model = thread.model();
         let effort = thread.effort().id().to_string();
         #[cfg(target_os = "macos")]
@@ -1609,12 +1616,12 @@ impl Workspace {
             Agent::Claude => claude::run(claude::Turn {
                 browser_socket: browser_socket.clone(),
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()), effort: Some(effort),
-                permission_mode, policy, compact,
+                permission_mode, policy, compact, fork,
             }),
             Agent::Codex => codex::run(codex::Turn {
                 browser_socket,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
-                effort, permission_mode, policy, compact,
+                effort, permission_mode, policy, compact, fork,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
@@ -2102,6 +2109,8 @@ impl Workspace {
             AgentEvent::Session(id) => {
                 thread.session_id = Some(id);
                 thread.handoff = false;
+                thread.fork_from = None;
+                thread.inherited.clear();
             }
             AgentEvent::Model(model) => thread.reported_model = Some(model),
             AgentEvent::Models(choices) => thread.choices = choices,
@@ -2265,11 +2274,9 @@ impl Workspace {
 
     /// Have the list measure the live row of thread `id` again, as its height changed.
     fn remeasure_activity(&mut self, id: u64) {
-        if self.transcript_thread == Some(id)
-            && self.entries.ends_with(&[Entry::LiveReply, Entry::Activity])
-        {
-            let row = self.entries.len() - 2;
-            self.transcript.remeasure_items(row..self.entries.len());
+        if let Some(view) = self.views.get(&id).filter(|view| view.entries.ends_with(&[Entry::LiveReply, Entry::Activity])) {
+            let row = view.entries.len() - 2;
+            view.list.remeasure_items(row..view.entries.len());
         }
     }
 
@@ -2488,11 +2495,28 @@ impl Workspace {
     }
 
     fn thread(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.thread_view(id, None, window, cx)
+    }
+
+    /// A thread's conversation and composer. The main pane tops it with the
+    /// thread's toolbar; a side chat in the panel brings its own `header`.
+    pub(super) fn thread_view(
+        &self,
+        id: u64,
+        header: Option<gpui::AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let Some(thread) = self.store.thread(id) else {
             return self.home(cx).into_any_element();
         };
+        let main = header.is_none();
+        // One composer serves both panes; the pane without it shows its draft.
+        let active = self.selected == Some(id);
         let this = cx.entity();
-        let messages = list(self.transcript.clone(), move |row, window, cx| {
+        let Some(view) = self.views.get(&id) else { return div().into_any_element() };
+        let selection = view.selection.clone();
+        let messages = list(view.list.clone(), move |row, window, cx| {
             this.update(cx, |this, cx| this.entry(id, row, window, cx))
         })
         .flex_1()
@@ -2500,6 +2524,7 @@ impl Workspace {
         .py(px(TRANSCRIPT_PADDING));
         div().flex().flex_col().flex_1().min_w_0().h_full().bg(self.theme.window)
             .key_context("Thread")
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)))
             // The composer's command menu takes the arrow keys and Enter while it is open.
             .capture_action(cx.listener(|this, _: &text_input::Up, window, cx| {
                 if this.move_command_row(false, window, cx) {
@@ -2519,20 +2544,27 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::SteerOldestQueued, _, cx| {
                 this.steer_oldest_queued(cx);
             }))
-            .child(self.toolbar(thread, window, cx))
+            .child(match header {
+                Some(header) => header,
+                None => self.toolbar(thread, window, cx).into_any_element(),
+            })
             .child(div().relative().flex().flex_col().flex_1().min_h_0()
-                .track_focus(&self.output_selection.focus)
+                .track_focus(&selection.focus)
                 .key_context("Transcript")
-                .on_action(cx.listener(|this, _: &text_input::Copy, _, cx| this.output_selection.copy(cx)))
+                .on_action(move |_: &text_input::Copy, _, cx| selection.copy(cx))
                 .child(messages)
-                .child(div().absolute().top_3().right_3().bottom_3().flex().flex_col().items_end().gap_2()
+                .when(main, |d| d.child(div().absolute().top_3().right_3().bottom_3().flex().flex_col().items_end().gap_2()
                     .children(self.find_bar(cx))
-                    .children(self.floating_details(thread, cx))))
-            .child(self.question_card(id, cx))
+                    .children(self.floating_details(thread, cx)))))
+            .when(active, |d| d.child(self.question_card(id, cx)))
             .child(self.approval_cards(id, cx))
             .child(self.goal_panel(thread, cx))
             .child(self.queue_panel(thread, cx))
-            .child(self.composer(thread, window, cx))
+            .child(if active {
+                self.composer(thread, window, cx).into_any_element()
+            } else {
+                self.idle_composer(thread).into_any_element()
+            })
             .into_any_element()
     }
 }
@@ -2607,7 +2639,7 @@ impl Render for Workspace {
         if self.changes.root != self.selected.and_then(|id| self.checkout_dir(id)) {
             self.refresh_changes(cx);
         }
-        self.sync_transcript();
+        self.sync_transcripts(cx);
         self.refresh_find();
         self.sync_answer_input(cx);
         #[cfg(feature = "preview")]
@@ -2627,11 +2659,11 @@ impl Render for Workspace {
         let root = self.panel_resizing(root, cx);
         self.command_handlers(root, cx)
             .child(self.sidebar(window, cx))
-            .child(match self.selected {
+            .child(match self.host() {
                 Some(id) => self.thread(id, window, cx),
                 None => self.home(cx).into_any_element(),
             })
-            .children(self.selected.and_then(|id| self.inspector(id, window, cx)))
+            .children(self.host().and_then(|id| self.inspector(id, window, cx)))
             .children(self.delete_dialog(cx))
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))

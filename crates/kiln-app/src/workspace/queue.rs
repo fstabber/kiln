@@ -32,7 +32,7 @@ impl Workspace {
             message.checkout_dir = checkout;
             thread.messages.push(message);
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
     }
 
     pub(super) fn pending_queued_steer(&self, id: u64) -> Option<usize> {
@@ -92,7 +92,7 @@ impl Workspace {
                     if let Some(thread) = self.store.thread_mut(id) {
                         note_refusal(thread, &reason);
                     }
-                    self.transcript_thread = None;
+                    self.views.remove(&id);
                 }
             }
         }
@@ -127,7 +127,7 @@ impl Workspace {
         if let Some(prompt) = settle_steer(thread, index, result) {
             self.record_steer(id, prompt);
         }
-        self.transcript_thread = None;
+        self.views.remove(&id);
     }
 
     pub(super) fn hold_unconfirmed_queue(&mut self, id: u64) {
@@ -142,7 +142,7 @@ impl Workspace {
         thread.messages.push(Message::notice(
             "The turn ended before the provider confirmed the steer. The message is still queued and is on hold.",
         ).at(now()));
-        self.transcript_thread = None;
+        self.views.remove(&id);
     }
 }
 

@@ -74,11 +74,6 @@ impl Selection {
         }
     }
 
-    pub fn reset(&self) {
-        self.clear();
-        self.copied.borrow_mut().take();
-    }
-
     fn clear(&self) {
         self.active.borrow_mut().take();
     }

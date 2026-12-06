@@ -123,7 +123,7 @@ pub(super) fn thread_request(turn: &Turn) -> Value {
     let method = if let Some(id) = &turn.resume {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);
-        "thread/resume"
+        if turn.fork { "thread/fork" } else { "thread/resume" }
     } else {
         "thread/start"
     };
@@ -615,6 +615,18 @@ mod tests {
             approval(method, &id, &params, &items, &turn).unwrap().1,
             Decision::Deny
         );
+    }
+
+    #[test]
+    fn a_fork_starts_a_thread_from_a_copy_with_the_same_permissions() {
+        let mut turn = turn();
+        turn.resume = Some("session".into());
+        turn.fork = true;
+        let request = thread_request(&turn);
+        assert_eq!(request["method"], "thread/fork");
+        assert_eq!(request["params"]["threadId"], "session");
+        assert_eq!(request["params"]["approvalPolicy"], "untrusted");
+        assert_eq!(request["params"]["sandbox"], "workspace-write");
     }
 
     #[test]

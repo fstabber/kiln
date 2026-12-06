@@ -55,7 +55,13 @@ Tab or Enter accepts, and Escape closes the menu. Kiln's own `/goal`,
 `/compact` and `/clear` work with every agent; `/clear` starts a fresh agent
 session in the same thread. The other commands and the skills come from the
 agent, which Kiln asks locally. Commands typed while a turn runs wait for it to
-finish, except `/goal`. To keep skills out of the `/` menu, open **Settings →
+finish, except `/goal`, `/side` and `/btw`. `/side <message>` (or `/btw`) opens a side chat:
+a thread of its own that continues from the current one, with the same agent, model
+and permissions, even while a turn runs. It opens as a tab in the right panel beside
+the main thread and stays out of the sidebar. **Add to chat** puts its conversation in
+the main thread's next message, and the thread details card lists a thread's side chats.
+Side chats copy the agent's session for Claude and Codex, and recap the conversation
+for OpenCode. To keep skills out of the `/` menu, open **Settings →
 Composer**.
 
 ## Development
