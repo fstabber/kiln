@@ -3,6 +3,7 @@
 mod video;
 
 pub(crate) mod image_lightbox;
+pub(crate) mod image_save;
 
 use crate::assets;
 use crate::theme::Theme;
@@ -443,6 +444,7 @@ impl RenderOnce for PreviewPicture {
             .h(dimensions.height * scale)
             .max_w_full();
         let Self { picture, label, theme, id } = self;
+        let menu = (label.clone(), picture.clone());
         div()
             .id(id)
             .self_start()
@@ -451,6 +453,9 @@ impl RenderOnce for PreviewPicture {
             .overflow_hidden()
             .tooltip(tip("Open image viewer", theme))
             .child(image)
+            .on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                image_save::open_menu(menu.0.clone(), menu.1.clone(), event.position, window, cx)
+            })
             .on_click(move |_, window, cx| {
                 image_lightbox::open(label.clone(), picture.clone(), window, cx)
             })

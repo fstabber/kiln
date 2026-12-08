@@ -2,7 +2,7 @@ use crate::assets::{self, Icon};
 use crate::media::{DecodePicture, Picture};
 use crate::theme::Theme;
 use crate::tooltip::tip;
-use crate::workspace::{TOOLBAR, Workspace};
+use crate::workspace::{Menu, TOOLBAR, Workspace};
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
     Size, Stateful, Window, div, img, point, prelude::*, px,
@@ -40,6 +40,14 @@ pub(crate) fn open(title: String, picture: Picture, window: &mut Window, cx: &mu
             });
             cx.notify();
         });
+    }
+}
+
+impl ImageLightbox {
+    /// A lightbox without a window, for fixture previews.
+    #[cfg(feature = "preview")]
+    pub(crate) fn preview(title: String, picture: Picture, focus: FocusHandle) -> Self {
+        Self { title, picture, focus, previous_focus: None, scale: None, pan: Point::default(), drag: None }
     }
 }
 
@@ -140,6 +148,7 @@ impl Workspace {
                 canvas: canvas_size,
             });
         let scale = viewport.map(|viewport| lightbox.scale(viewport));
+        let save = (lightbox.title.clone(), lightbox.picture.clone());
         let controls = div()
             .flex()
             .flex_shrink_0()
@@ -160,6 +169,14 @@ impl Workspace {
                     })),
                 )
             })
+            .child(
+                button("image-lightbox-save", "Save image as…", theme)
+                    .child(assets::icon(Icon::Download, 17.))
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        super::image_save::save(save.0.clone(), save.1.clone(), window, cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 button("image-lightbox-close", "Close image (Esc)", theme)
                     .child(assets::icon(Icon::X, 17.))
@@ -189,7 +206,17 @@ impl Workspace {
             image_bounds = Some(bounds);
             let limit = viewport.pan_limit(scale);
             let pannable = limit.x > px(0.) || limit.y > px(0.);
+            let menu = (lightbox.title.clone(), lightbox.picture.clone());
             canvas = canvas
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        if bounds.contains(&event.position) {
+                            let (title, picture) = menu.clone();
+                            this.show_image_menu(title, picture, event.position, cx);
+                        }
+                    }),
+                )
                 .child(
                     img(image.clone()).id("lightbox-animation")
                         .absolute()
@@ -306,7 +333,10 @@ impl Workspace {
                         match event.keystroke.key.as_str() {
                             "escape" => {
                                 cx.stop_propagation();
-                                if !event.is_held {
+                                if this.menu == Some(Menu::Image) {
+                                    this.menu = None;
+                                    cx.notify();
+                                } else if !event.is_held {
                                     this.close_image_lightbox(window, cx);
                                 }
                             }

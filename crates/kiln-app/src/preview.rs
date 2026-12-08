@@ -99,6 +99,9 @@ pub(crate) enum Action {
     Pin,
     /// Open the shown thread's context menu in the sidebar.
     ThreadMenu,
+    /// Open a sample image in the lightbox, optionally with its context menu
+    /// or a save `notice` shown.
+    Image { #[serde(default)] menu: bool, notice: Option<String> },
     /// Edit the shown thread's title in the sidebar, starting from `text`.
     Rename {
         text: String,

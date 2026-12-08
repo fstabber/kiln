@@ -202,6 +202,8 @@ pub struct Workspace {
     pub(crate) opencode_models: Option<Result<Vec<ModelChoice>, String>>,
     opencode_models_load: Option<Task<()>>,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
+    pub(crate) image_menu: Option<crate::media::image_save::ImageMenu>,
+    pub(crate) save_notice: Option<crate::media::image_save::SaveNotice>,
     pub(crate) palette: Option<Palette>,
     /// The command palette's search field.
     pub(crate) palette_input: Entity<TextInput>,
@@ -312,6 +314,8 @@ pub(crate) enum Menu {
     Branch,
     /// A sidebar thread's context menu.
     Thread { id: u64 },
+    /// An image's context menu.
+    Image,
     PanelAdd,
     /// What the changes panel shows.
     Comparison,
@@ -613,6 +617,8 @@ impl Workspace {
             opencode_models: None,
             opencode_models_load: None,
             image_lightbox: None,
+            image_menu: None,
+            save_notice: None,
             palette: None,
             palette_input,
             renaming: None,
@@ -2710,6 +2716,8 @@ impl Render for Workspace {
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))
             .children(self.render_image_lightbox(window, cx))
+            .children(self.image_menu(window, cx))
+            .children(self.save_notice())
             .children(self.render_file_drop(cx))
             .children(self.window_controls(window))
             .into_any_element()

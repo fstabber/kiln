@@ -151,6 +151,27 @@ impl Workspace {
                 self.menu_at = gpui::point(gpui::px(120.), gpui::px(150.));
                 cx.notify();
             }
+            Action::Image { menu, notice } => {
+                let image = image::RgbaImage::from_fn(640, 400, |x, y| {
+                    image::Rgba([(x * 255 / 640) as u8, (y * 255 / 400) as u8, 170, 255])
+                });
+                let mut png = Vec::new();
+                image
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .map_err(|err| err.to_string())?;
+                let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+                let picture = crate::media::Picture::embedded(data.into());
+                let focus = cx.focus_handle();
+                let lightbox = crate::media::image_lightbox::ImageLightbox::preview("sunrise.png".into(), picture.clone(), focus);
+                self.image_lightbox = Some(lightbox);
+                if *menu {
+                    self.show_image_menu("sunrise.png".into(), picture, gpui::point(gpui::px(560.), gpui::px(300.)), cx);
+                }
+                if let Some(text) = notice {
+                    self.notify_save(text.clone(), cx);
+                }
+                cx.notify();
+            }
             Action::Rename { text } => {
                 let id = self.selected.ok_or("rename needs a shown thread")?;
                 self.renaming = Some(id);
