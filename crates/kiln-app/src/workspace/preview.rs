@@ -206,6 +206,11 @@ impl Workspace {
             }
             Action::Providers => self.preview_providers(cx),
             Action::Details => self.store.settings.thread_details = true,
+            Action::Terminal => {
+                let id = self.selected.filter(|&id| self.checkout_dir(id).is_some())
+                    .ok_or("Terminal preview needs a thread with a project. Use --scene readme.")?;
+                self.preview_terminal(id, cx);
+            }
             Action::SideChat { prompt, reply, stay, running } => {
                 let parent = self.selected.ok_or("side_chat needs a conversation scene")?;
                 let id = self.store.fork_side_chat(parent, 0).map_err(str::to_owned)?;

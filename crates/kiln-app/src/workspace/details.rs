@@ -21,6 +21,7 @@ impl Workspace {
         let details = self.store.settings.thread_details;
         let button = |key, icon, on, label| self.toggle_button(key, icon, on, label);
         self.toggle_pill()
+            .children(self.terminal_button(thread.id, cx))
             .child(button("toggle-details", Icon::SquareMenu, details, "Thread details  ⌘I")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))))
             // While the panel shows, the same button sits on its tab strip, over the window's edge.

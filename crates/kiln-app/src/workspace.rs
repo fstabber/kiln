@@ -11,6 +11,7 @@ pub(crate) use details::app_icon;
 mod panel;
 use panel::{Panel, Tab};
 mod checkout_menu;
+mod terminal;
 mod command_menu;
 mod composer;
 mod model_picker;
@@ -164,6 +165,8 @@ pub struct Workspace {
     model_catalog: std::cell::RefCell<Option<Rc<model_picker::Catalog>>>,
     /// Each thread's right panel; a thread without one shows the default.
     panels: HashMap<u64, Panel>,
+    terminals: HashMap<u64, terminal::Drawer>,
+    terminal_resize: Option<terminal::Resize>,
     panel_width: f32,
     sidebar_width: f32,
     /// Installed apps a folder can open in, found in the background at start.
@@ -421,6 +424,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_app_quit(|this, cx| {
+            this.close_terminals(cx);
             this.pause_for_quit();
             this.save();
             let saver = this.saver.take();
@@ -598,6 +602,8 @@ impl Workspace {
             model_reveal: Cell::new(false),
             model_catalog: Default::default(),
             panels,
+            terminals: HashMap::new(),
+            terminal_resize: None,
             panel_width,
             sidebar_width,
             apps: Arc::default(),
@@ -900,7 +906,7 @@ impl Workspace {
     fn show_thread(&mut self, id: Option<u64>, remember: bool, cx: &mut Context<Self>) {
         let id = id.filter(|&id| self.store.can_open(id));
         let left = self.selected.filter(|&old| {
-            Some(old) != id && !self.attachment_jobs.contains(&old)
+            Some(old) != id && !self.attachment_jobs.contains(&old) && !self.terminals.contains_key(&old)
                 && self.store.thread(old).is_some_and(|thread| thread.is_untouched() && thread.side_of.is_none())
                 && self.store.side_chats(old).is_empty()
         });
@@ -1021,6 +1027,7 @@ impl Workspace {
     /// Let go of what a deleted thread held outside the store.
     fn forget(&mut self, id: u64) {
         crate::browser::close_thread(id);
+        self.terminals.remove(&id);
         self.panels.remove(&id);
         self.open_work.retain(|&(thread, _)| thread != id);
         self.open_tools.retain(|&(thread, _)| thread != id);
@@ -1043,6 +1050,9 @@ impl Workspace {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_terminal(window, cx).is_some() {
+            return;
+        }
         if ev.keystroke.modifiers == Default::default() && self.command_menu(window, cx).is_some() {
             match ev.keystroke.key.as_str() {
                 "tab" => {
@@ -2613,6 +2623,7 @@ impl Workspace {
             } else {
                 self.idle_composer(thread).into_any_element()
             })
+            .children(self.terminal_drawer(id, window, cx))
             .into_any_element()
     }
 }
@@ -2655,6 +2666,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_terminals(window, cx);
         if window.focused(cx).is_none() {
             window.focus(&self.input.focus_handle(cx), cx);
         }
@@ -2705,6 +2717,7 @@ impl Render for Workspace {
             }))
             .on_key_down(cx.listener(|this, ev, window, cx| this.on_key(ev, window, cx)));
         let root = self.panel_resizing(root, cx);
+        let root = self.terminal_resizing(root, cx);
         self.command_handlers(root, cx)
             .child(self.sidebar(window, cx))
             .child(match self.host() {

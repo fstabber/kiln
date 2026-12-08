@@ -82,6 +82,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `detail` | `mode`: `full`, `problems`, `messages` or `answers` | Choose how much of the agent's activity the conversation shows. |
 | `goal` | `state`: `active`, `paused` or `achieved` | Give the shown thread a goal. |
 | `details` | — | Show the thread details card. |
+| `terminal` | — | Show a split terminal with sample output in the `readme` scene. |
 | `side_chat` | `prompt`, `reply`, optional `stay`, `running` | Open a side chat of the shown thread in its panel with one exchange, as `/side` does. With `stay` the main thread keeps the composer; with `running` the side chat is shown mid-turn. |
 | `question` | — | Have a stand-in agent ask sample questions on the shown thread. |
 | `pick` | `choice`: option index from zero | Pick an option of the question in front. |

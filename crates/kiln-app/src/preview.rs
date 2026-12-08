@@ -55,6 +55,7 @@ pub(crate) enum Action {
     Goal { state: String },
     /// Show the thread details card.
     Details,
+    Terminal,
     /// Open a side chat of the shown thread with one exchange, as `/side` does.
     /// With `stay`, the shown thread stays on screen.
     SideChat { prompt: String, reply: String, #[serde(default)] stay: bool, #[serde(default)] running: bool },

@@ -30,6 +30,12 @@ actions!(
         UndoThreadAction,
         FindInConversation,
         FindNext,
+        ToggleTerminal,
+        NewTerminal,
+        SplitTerminal,
+        SplitTerminalVertically,
+        NextTerminal,
+        PreviousTerminal,
         FindPrevious,
         PickModel,
         PickEffort,
@@ -71,6 +77,7 @@ pub(crate) enum Command {
     ShowUsage,
     GoTo,
     TogglePanel,
+    ToggleTerminal,
     NewBrowserTab,
     ThreadDetails,
     RenameThread,
@@ -116,6 +123,7 @@ const ENTRIES: &[Entry] = &[
     Entry { command: Command::SteerQueued, label: "Send the first queued message now", chord: Some("shift-enter") },
     Entry { command: Command::StopTurn, label: "Stop the running turn", chord: None },
     Entry { command: Command::AddProject, label: "Add project", chord: Some("o") },
+    Entry { command: Command::ToggleTerminal, label: "Show or hide the terminal", chord: Some("j") },
     Entry { command: Command::TogglePanel, label: "Show or hide the side panel", chord: Some("b") },
     Entry { command: Command::NewBrowserTab, label: "New browser tab", chord: Some("t") },
     Entry { command: Command::CloseTab, label: "Close the panel tab", chord: Some("w") },
@@ -157,47 +165,54 @@ pub fn bind_keys(cx: &mut App) {
     let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
     // Bindings live for the whole run, so leaking their text once is harmless.
     let key = |chord: &str| -> &'static str { format!("{modifier}-{chord}").leak() };
+    let outside_terminal = (!cfg!(target_os = "macos")).then_some("Workspace && !Terminal");
     cx.bind_keys([
-        KeyBinding::new(key("q"), Quit, None),
-        KeyBinding::new(key("n"), NewThread, None),
+        KeyBinding::new(key("q"), Quit, outside_terminal),
+        KeyBinding::new(key("n"), NewThread, outside_terminal),
         KeyBinding::new(key("alt-down"), NextThread, None),
         KeyBinding::new(key("alt-up"), PreviousThread, None),
         KeyBinding::new("ctrl-tab", NextThread, None),
         KeyBinding::new("ctrl-shift-tab", PreviousThread, None),
-        KeyBinding::new(key("l"), FocusComposer, None),
-        KeyBinding::new(key("o"), AddProject, None),
-        KeyBinding::new(key("shift-p"), OpenCommandPalette, None),
-        KeyBinding::new(key("k"), OpenCommandPalette, None),
-        KeyBinding::new(key("m"), Minimize, None),
-        KeyBinding::new(key("b"), TogglePanel, None),
-        KeyBinding::new(key("t"), NewBrowserTab, None),
-        KeyBinding::new(key("i"), ThreadDetails, None),
+        KeyBinding::new(key("l"), FocusComposer, outside_terminal),
+        KeyBinding::new(key("o"), AddProject, outside_terminal),
+        KeyBinding::new(key("shift-p"), OpenCommandPalette, outside_terminal),
+        KeyBinding::new(key("k"), OpenCommandPalette, outside_terminal),
+        KeyBinding::new(key("m"), Minimize, outside_terminal),
+        KeyBinding::new(key("b"), TogglePanel, outside_terminal),
+        KeyBinding::new(key("t"), NewBrowserTab, outside_terminal),
+        KeyBinding::new(key("i"), ThreadDetails, outside_terminal),
         KeyBinding::new(key("shift-enter"), SteerOldestQueued, Some("Thread")),
         // A focused text field handles Undo first and can dispatch UndoThreadAction as a fallback.
-        KeyBinding::new(key("z"), UndoThreadAction, Some("Workspace && !TextInput")),
+        KeyBinding::new(key("z"), UndoThreadAction, Some("Workspace && !TextInput && !Terminal")),
         // Only in the thread, so a browser or terminal can keep its own find.
-        KeyBinding::new(key("f"), FindInConversation, Some("Thread")),
-        KeyBinding::new(key("g"), FindNext, Some("Thread")),
-        KeyBinding::new(key("shift-g"), FindPrevious, Some("Thread")),
-        KeyBinding::new(key("shift-m"), PickModel, None),
-        KeyBinding::new(key("shift-e"), PickEffort, None),
-        KeyBinding::new(key("shift-a"), PickPermissions, None),
-        KeyBinding::new(key("shift-x"), PickCheckout, None),
-        KeyBinding::new(key("shift-b"), PickBranch, None),
-        KeyBinding::new(key("alt-n"), NewThreadWithoutProject, None),
-        KeyBinding::new(key("["), NavigateBack, None),
-        KeyBinding::new(key("]"), NavigateForward, None),
+        KeyBinding::new(key("f"), FindInConversation, Some("Thread && !Terminal")),
+        KeyBinding::new(key("g"), FindNext, Some("Thread && !Terminal")),
+        KeyBinding::new(key("shift-g"), FindPrevious, Some("Thread && !Terminal")),
+        KeyBinding::new(key("j"), ToggleTerminal, Some("Thread")),
+        KeyBinding::new(key("n"), NewTerminal, Some("Terminal")),
+        KeyBinding::new(key("d"), SplitTerminal, Some("Terminal")),
+        KeyBinding::new(key("shift-d"), SplitTerminalVertically, Some("Terminal")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-]" } else { "ctrl-alt-]" }, NextTerminal, Some("Terminal")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-[" } else { "ctrl-alt-[" }, PreviousTerminal, Some("Terminal")),
+        KeyBinding::new(key("shift-m"), PickModel, outside_terminal),
+        KeyBinding::new(key("shift-e"), PickEffort, outside_terminal),
+        KeyBinding::new(key("shift-a"), PickPermissions, outside_terminal),
+        KeyBinding::new(key("shift-x"), PickCheckout, outside_terminal),
+        KeyBinding::new(key("shift-b"), PickBranch, outside_terminal),
+        KeyBinding::new(key("alt-n"), NewThreadWithoutProject, outside_terminal),
+        KeyBinding::new(key("["), NavigateBack, outside_terminal),
+        KeyBinding::new(key("]"), NavigateForward, outside_terminal),
         KeyBinding::new(key("w"), CloseTab, None),
-        KeyBinding::new(key("shift-t"), ReopenClosedTab, None),
-        KeyBinding::new(key("1"), GoToThread1, None),
-        KeyBinding::new(key("2"), GoToThread2, None),
-        KeyBinding::new(key("3"), GoToThread3, None),
-        KeyBinding::new(key("4"), GoToThread4, None),
-        KeyBinding::new(key("5"), GoToThread5, None),
-        KeyBinding::new(key("6"), GoToThread6, None),
-        KeyBinding::new(key("7"), GoToThread7, None),
-        KeyBinding::new(key("8"), GoToThread8, None),
-        KeyBinding::new(key("9"), GoToThread9, None),
+        KeyBinding::new(key("shift-t"), ReopenClosedTab, outside_terminal),
+        KeyBinding::new(key("1"), GoToThread1, outside_terminal),
+        KeyBinding::new(key("2"), GoToThread2, outside_terminal),
+        KeyBinding::new(key("3"), GoToThread3, outside_terminal),
+        KeyBinding::new(key("4"), GoToThread4, outside_terminal),
+        KeyBinding::new(key("5"), GoToThread5, outside_terminal),
+        KeyBinding::new(key("6"), GoToThread6, outside_terminal),
+        KeyBinding::new(key("7"), GoToThread7, outside_terminal),
+        KeyBinding::new(key("8"), GoToThread8, outside_terminal),
+        KeyBinding::new(key("9"), GoToThread9, outside_terminal),
         // Later than the text field's own bindings, so these win while it is focused.
         KeyBinding::new("up", PaletteUp, Some("Palette > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("Palette > TextInput")),
@@ -211,6 +226,18 @@ pub fn bind_keys(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-h", Hide, None)]);
     }
+    let (select_all, copy, paste) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c", "cmd-v")
+    } else {
+        ("ctrl-shift-a", "ctrl-shift-c", "ctrl-shift-v")
+    };
+    cx.bind_keys([
+        KeyBinding::new(select_all, crate::text_input::SelectAll, Some("Terminal")),
+        KeyBinding::new(copy, crate::text_input::Copy, Some("Terminal")),
+        KeyBinding::new(paste, crate::text_input::Paste, Some("Terminal")),
+        KeyBinding::new("shift-insert", crate::text_input::Paste, Some("Terminal")),
+        KeyBinding::new("ctrl-insert", crate::text_input::Copy, Some("Terminal")),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     // Closing the last window ends the app, so no process outlives its window.
@@ -240,7 +267,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("New Thread Without a Project", NewThreadWithoutProject),
             MenuItem::action("Add Project…", AddProject),
             MenuItem::separator(),
-            MenuItem::action("Close Panel Tab", CloseTab),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Reopen Closed Panel Tab", ReopenClosedTab),
         ]),
         Menu::new("Edit").items([
@@ -258,6 +285,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Next Thread", NextThread),
             MenuItem::action("Previous Thread", PreviousThread),
             MenuItem::action("Focus the Composer", FocusComposer),
+            MenuItem::action("Toggle Terminal", ToggleTerminal),
         ]),
         Menu::new("Thread").items([
             MenuItem::action("Choose Model…", PickModel),
@@ -357,6 +385,11 @@ impl Workspace {
             Command::OpenSettings => self.open_settings(window, cx),
             Command::ShowUsage => self.open_usage(window, cx),
             Command::TogglePanel => self.toggle_panel(cx),
+            Command::ToggleTerminal => {
+                if let Some(id) = self.focused_terminal(window, cx).map(|(id, _, _)| id).or(self.selected) {
+                    self.toggle_terminal(id, window, cx);
+                }
+            }
             Command::NewBrowserTab => self.new_browser_tab(cx),
             Command::ThreadDetails => self.toggle_details(cx),
             Command::RenameThread => {
@@ -391,7 +424,11 @@ impl Workspace {
             }
             Command::Back => self.navigate(true, cx),
             Command::Forward => self.navigate(false, cx),
-            Command::CloseTab => self.close_active_tab(window, cx),
+            Command::CloseTab => {
+                if !self.close_focused_terminal(window, cx) {
+                    self.close_active_tab(window, cx);
+                }
+            }
             Command::ReopenClosedTab => self.reopen_closed_tab(cx),
             Command::SteerQueued => self.steer_oldest_queued(cx),
         }
@@ -412,6 +449,7 @@ impl Workspace {
                     .is_some_and(|dir| self.branches.contains_key(&dir))
             }
             Command::CloseTab => self.can_close_tab(),
+            Command::ToggleTerminal => self.selected.is_some_and(|id| self.store.checkout_dir_of(id).is_some()),
             Command::ReopenClosedTab => self.can_reopen_tab(),
             _ => true,
         }
@@ -420,6 +458,7 @@ impl Workspace {
     /// Stop what is running and leave. Dropping the workspace would do the same,
     /// but quitting does not wait for it.
     fn quit(&mut self, cx: &mut Context<Self>) {
+        self.close_terminals(cx);
         self.pause_for_quit();
         self.save();
         cx.quit();
@@ -619,6 +658,7 @@ impl Workspace {
         on!(root, StopTurn, Command::StopTurn);
         on!(root, AddProject, Command::AddProject);
         on!(root, TogglePanel, Command::TogglePanel);
+        on!(root, ToggleTerminal, Command::ToggleTerminal);
         on!(root, NewBrowserTab, Command::NewBrowserTab);
         on!(root, ThreadDetails, Command::ThreadDetails);
         on!(root, FindInConversation, Command::Find);
@@ -652,6 +692,11 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
         .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| this.undo_shortcut(window, cx)))
         .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(1, cx)))
+        .on_action(cx.listener(|this, _: &NewTerminal, window, cx| this.terminal_shortcut(None, window, cx)))
+        .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| this.terminal_shortcut(Some(false), window, cx)))
+        .on_action(cx.listener(|this, _: &SplitTerminalVertically, window, cx| this.terminal_shortcut(Some(true), window, cx)))
+        .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle_terminal(false, window, cx)))
+        .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| this.cycle_terminal(true, window, cx)))
         .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(-1, cx)))
     }
 

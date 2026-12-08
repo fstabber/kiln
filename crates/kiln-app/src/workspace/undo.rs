@@ -146,6 +146,7 @@ impl Workspace {
     /// Take the thread out of the sidebar, and let it go once Undo expires.
     fn remove_thread(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(removed) = self.store.take_thread(id) else { return };
+        self.terminals.remove(&id);
         let selected = self.host() == Some(id);
         let title = removed.thread.title.clone().into();
         self.offer_undo("Deleted", title, Icon::Trash2, Change::Deleted { removed: Box::new(removed), selected }, cx);

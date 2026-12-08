@@ -20,7 +20,7 @@ pub fn ui_font(installed: &[String]) -> &'static str {
         .unwrap_or(SYSTEM)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     /// Interface font family.
     pub font: &'static str,

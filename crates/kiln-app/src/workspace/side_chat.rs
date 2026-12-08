@@ -169,6 +169,7 @@ impl Workspace {
                         this.add_side_chat_to_parent(id, window, cx);
                     }
                 })))
+            .children(self.terminal_button(id, cx))
             .child(icon_button("side-delete", assets::Icon::Trash2, !running)
                 .tooltip(tip(if running { "Stop the turn to delete this side chat" } else { "Delete side chat" }, theme))
                 .on_click(cx.listener(move |this, _, window, cx| this.delete_side_chat(id, window, cx))))

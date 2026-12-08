@@ -15,6 +15,7 @@ mod media;
 mod persist;
 mod notifications;
 mod open_in;
+mod terminal;
 mod settings;
 mod spelling;
 mod text_input;
