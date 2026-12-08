@@ -2475,7 +2475,7 @@ impl Workspace {
         let theme = self.theme;
         let project = self.store.project_of(thread.id);
         Self::titlebar().flex().flex_shrink_0().items_center().gap_3().px_5().h(px(TOOLBAR))
-            .when(!self.panel_open(thread.id), |d| d.pr(px(20. + window_controls::INSET)))
+            .map(|d| if self.panel_shown(thread.id, window) { d.pr(px(12.)) } else { d.pr(px(12. + window_controls::INSET)) })
             .border_b_1().border_color(theme.border)
             .child(
                 div().flex().flex_col().flex_1().min_w_0()
@@ -2491,7 +2491,7 @@ impl Workspace {
                             .children(self.checkout_picker(project, thread, window, cx)))
                     }),
             )
-            .child(div().occlude().child(self.corner_buttons(thread, cx)))
+            .child(div().occlude().child(self.corner_buttons(thread, window, cx)))
     }
 
     fn thread(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {

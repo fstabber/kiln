@@ -16,24 +16,34 @@ pub(crate) fn app_icon(app: &crate::open_in::App, size: f32) -> gpui::AnyElement
 }
 
 impl Workspace {
-    /// The corner buttons: thread details and the right panel.
-    pub(super) fn corner_buttons(&self, thread: &Thread, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+    /// The corner buttons: thread details, and the button that opens the right panel while it is closed.
+    pub(super) fn corner_buttons(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let details = self.store.settings.thread_details;
-        let panel = self.panel(thread.id).is_some_and(|panel| panel.open);
-        let button = |key: &'static str, icon: Icon, on: bool, label: &'static str| {
-            div().id(key).flex().items_center().justify_center().size(px(26.)).rounded_md().cursor_pointer()
-                .text_color(if on { theme.text } else { theme.muted })
-                .when(on, |d| d.bg(theme.selected))
-                .hover(|d| d.bg(theme.hover).text_color(theme.text))
-                .tooltip(crate::tooltip::tip(label, theme))
-                .child(assets::icon(icon, 15.))
-        };
-        div().flex().flex_shrink_0().items_center().gap_0p5().p_0p5().rounded_lg().bg(theme.fill)
+        let button = |key, icon, on, label| self.toggle_button(key, icon, on, label);
+        self.toggle_pill()
             .child(button("toggle-details", Icon::SquareMenu, details, "Thread details  ⌘I")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))))
-            .child(button("toggle-panel", Icon::PanelRight, panel, "Side panel  ⌘B")
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))))
+            // While the panel shows, the same button sits on its tab strip, over the window's edge.
+            .when(self.panel_fits(window) && !self.panel_shown(thread.id, window), |d| {
+                d.child(button("toggle-panel", Icon::PanelRight, false, "Side panel  ⌘B")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))))
+            })
+    }
+
+    /// The pill the corner toggles sit in.
+    pub(super) fn toggle_pill(&self) -> gpui::Div {
+        div().flex().flex_shrink_0().items_center().gap_0p5().p_0p5().rounded_lg().bg(self.theme.fill)
+    }
+
+    /// A corner toggle, highlighted while `on`.
+    pub(super) fn toggle_button(&self, key: &'static str, icon: Icon, on: bool, label: &'static str) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div().id(key).flex().items_center().justify_center().size(px(26.)).rounded_md().cursor_pointer()
+            .text_color(if on { theme.text } else { theme.muted })
+            .when(on, |d| d.bg(theme.selected))
+            .hover(|d| d.bg(theme.hover).text_color(theme.text))
+            .tooltip(crate::tooltip::tip(label, theme))
+            .child(assets::icon(icon, 15.))
     }
 
     /// Show or hide the details card. It stays until toggled again, across threads and restarts.

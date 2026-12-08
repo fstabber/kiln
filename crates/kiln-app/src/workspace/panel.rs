@@ -121,6 +121,16 @@ impl Workspace {
         self.panel(id).is_some_and(|panel| panel.open)
     }
 
+    /// Whether the window has room for the panel at all.
+    pub(super) fn panel_fits(&self, window: &Window) -> bool {
+        self.panel_room(window) >= MIN_WIDTH
+    }
+
+    /// Whether `id`'s panel is on screen: open, and not folded away by a narrow window.
+    pub(super) fn panel_shown(&self, id: u64, window: &Window) -> bool {
+        self.panel_open(id) && self.panel_fits(window)
+    }
+
     pub(crate) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.host() else { return };
         let panel = self.panel_mut(id);
@@ -310,13 +320,15 @@ impl Workspace {
 
     /// The panel beside the selected thread, if it is open.
     pub(super) fn inspector(&self, id: u64, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if !self.panel_open(id) {
+        // Too narrow a window folds the panel away rather than squeezing the thread.
+        if !self.panel_shown(id, window) {
             return None;
         }
+        let room = self.panel_room(window);
         let theme = self.theme;
         let default = Panel::default();
         let panel = self.panel(id).unwrap_or(&default);
-        let width = self.panel_width.clamp(MIN_WIDTH, self.panel_max(window));
+        let width = self.panel_width.clamp(MIN_WIDTH, room);
         let content = match panel.active_tab() {
             None => self.launcher(cx).into_any_element(),
             Some(Tab::Changes) => self.changes_panel(None, window, cx).into_any_element(),
@@ -344,8 +356,19 @@ impl Workspace {
         )
     }
 
+    /// What the window leaves for the panel once the thread has its minimum.
+    fn panel_room(&self, window: &Window) -> f32 {
+        f32::from(window.viewport_size().width) - self.shown_sidebar_width(window) - THREAD_MIN
+    }
+
     fn panel_max(&self, window: &Window) -> f32 {
-        (f32::from(window.viewport_size().width) - self.sidebar_width() - THREAD_MIN).max(MIN_WIDTH)
+        self.panel_room(window).max(MIN_WIDTH)
+    }
+
+    /// The sidebar's width in `window`: narrower than chosen when the thread would get too little.
+    pub(super) fn shown_sidebar_width(&self, window: &Window) -> f32 {
+        let room = f32::from(window.viewport_size().width) - THREAD_MIN;
+        self.sidebar_width().min(room.max(SIDEBAR_MIN))
     }
 
     pub(super) fn sidebar_width(&self) -> f32 {
@@ -495,14 +518,15 @@ impl Workspace {
                             .with_priority(2),
                     ))
             });
-        Self::titlebar().flex().items_center().gap_1().pl_2().pr(px(4. + super::window_controls::INSET)).h(px(TOOLBAR)).flex_shrink_0()
+        Self::titlebar().flex().items_center().gap_1().pl_2().pr(px(12. + super::window_controls::INSET)).h(px(TOOLBAR)).flex_shrink_0()
             .border_b_1().border_color(theme.border)
             .track_focus(&self.panel_focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.opener_key(ev, cx)))
             .child(div().id("panel-tabs").flex().items_center().gap_1().flex_1().min_w_0()
                 .overflow_x_scroll().children(tabs).child(add))
-            .child(icon_button("panel-hide", Icon::PanelRightClose)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))))
+            .child(self.toggle_pill()
+                .child(self.toggle_button("toggle-panel", Icon::PanelRight, true, "Side panel  ⌘B")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)))))
     }
 
     /// B and D open a tab while the launcher or the + menu has focus.

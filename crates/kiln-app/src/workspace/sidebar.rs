@@ -147,7 +147,7 @@ impl Workspace {
         });
         let show_settled_disclosure = self.store.settled_collapsed
             && self.store.has_settled_threads();
-        div().relative().flex().flex_col().flex_shrink_0().gap_2().w(px(self.sidebar_width())).h_full().pt(px(top))
+        div().relative().flex().flex_col().flex_shrink_0().gap_2().w(px(self.shown_sidebar_width(window))).h_full().pt(px(top))
             .bg(theme.sidebar).border_r_1().border_color(theme.border)
             .child(Self::titlebar().absolute().top_0().left_0().w_full().h(px(top)))
             .child(self.resize_handle(super::panel::Edge::Sidebar, cx))
