@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.5](https://github.com/fstabber/kiln/compare/v0.1.4...v0.1.5) (2026-12-08)
+
+
+### Features
+
+* **app:** add /side and /btw side chats beside the thread ([3df723d](https://github.com/fstabber/kiln/commit/3df723dd63b206691c14434411cfadd8aa40ad8d))
+* **app:** choose how much agent activity the conversation shows ([d3ddc59](https://github.com/fstabber/kiln/commit/d3ddc59bdd807d39a61dde57c83812defd69f9fc))
+* **app:** cite selected reply text in the composer ([221dcca](https://github.com/fstabber/kiln/commit/221dcca5bf1750bcc85fd09c1e23a61c5649fb8f))
+* **app:** turn very large pastes into a text attachment ([39252b3](https://github.com/fstabber/kiln/commit/39252b34584ddc0b48ce4b1686181b2f912093f1))
+
+
+### Fixes
+
+* **app:** keep the thread usable when the window is made small ([92b0f5b](https://github.com/fstabber/kiln/commit/92b0f5be7fc1ead400e89205022f8aba623f7890))
+* **app:** restore undo in text fields ([3f4db5b](https://github.com/fstabber/kiln/commit/3f4db5bfb04ecfec8eb0666cd50fadc9436b50bb))
+
 ## [0.1.4](https://github.com/szpolny/kiln/compare/v0.1.3...v0.1.4) (2026-12-05)
 
 
