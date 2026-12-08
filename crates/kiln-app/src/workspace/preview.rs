@@ -31,7 +31,10 @@ impl Workspace {
                     .selected
                     .and_then(|id| self.store.thread_mut(id))
                     .ok_or("submit needs a conversation scene")?;
-                thread.messages.push(Message::user(text));
+                let mut message = Message::user(text);
+                message.quotes = std::mem::take(&mut thread.draft_quotes);
+                thread.messages.push(message);
+                self.quote_edit = None;
                 self.input.update(cx, |input, cx| input.clear(cx));
                 if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
@@ -234,6 +237,30 @@ impl Workspace {
                 let id = self.selected.ok_or("paste needs a conversation scene")?;
                 self.store.thread_mut(id).unwrap().draft_attachments.push(media::pasted_text(text));
             }
+            Action::Cite { text, comment, prefix, suffix, editing } => {
+                let id = self.selected.ok_or("cite needs a conversation scene")?;
+                let thread = self.store.thread_mut(id).unwrap();
+                let message = thread.messages.iter().rposition(|m| m.role == kiln_core::Role::Agent && m.tool.is_none())
+                    .ok_or("cite needs an agent reply")?;
+                let quote_id = thread.draft_quotes.iter().map(|q| q.id).max().unwrap_or(0) + 1;
+                thread.draft_quotes.push(kiln_core::Quote { id: quote_id, message, text: text.clone(), comment: comment.clone().unwrap_or_default(), prefix: prefix.clone().unwrap_or_default(), suffix: suffix.clone().unwrap_or_default() });
+                self.sync_quote_labels(cx);
+                let typed = self.input.read(cx).text().to_owned();
+                self.input.update(cx, |input, cx| input.set_text(&format!("{typed}{} ", kiln_core::Quote::token(quote_id)), cx));
+                let thread = self.store.thread_mut(id).unwrap();
+                if *editing == Some(true) {
+                    let comment = comment.clone().unwrap_or_default();
+                    self.quote_edit = Some((id, thread.draft_quotes.last().map_or(0, |q| q.id)));
+                    self.quote_input.update(cx, |input, cx| input.set_text(&comment, cx));
+                }
+            }
+            Action::FollowQuote => {
+                let id = self.selected.ok_or("follow needs a conversation scene")?;
+                let quote = self.store.thread(id)
+                    .and_then(|t| t.messages.iter().rev().find_map(|m| m.quotes.first())).cloned()
+                    .ok_or("follow needs a sent quote")?;
+                self.reveal_quote_source(id, &quote, cx);
+            }
             Action::MenuDown => self.command_row += 1,
             Action::Clear => {
                 let id = self.selected.ok_or("clear needs a conversation scene")?;
@@ -247,7 +274,7 @@ impl Workspace {
                 thread.session_id = Some("preview-session".into());
                 thread.messages.push(Message::agent("The first part of the change is ready. I was checking the remaining cases…"));
                 thread.messages.push(Message::notice("Connection lost. The turn ended before the request was finished."));
-                thread.enqueue(Prompt { body: "Check the keyboard shortcuts too.".into(), attachments: vec![] });
+                thread.enqueue(Prompt { body: "Check the keyboard shortcuts too.".into(), attachments: vec![], quotes: vec![] });
                 if matches!(action, Action::Paused) {
                     thread.messages.pop();
                     thread.status = Status::Running;

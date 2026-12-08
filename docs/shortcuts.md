@@ -50,6 +50,34 @@ Switching the branch of the project checkout moves every thread that runs in it,
 so Kiln waits until none of them is running. Git refuses a switch that would
 overwrite uncommitted work.
 
+## Citing a reply
+
+Select text in an agent reply and click **Cite** in the toolbar above the
+selection (below it when there is no room), or press `Tab` to reach the toolbar
+and `Enter` to cite. `Esc` dismisses the selection. A selection of more than
+8,000 characters shows **Shorten selection** instead.
+
+Each quote becomes a chip in the composer, at the caret, among your text. The
+chip shows the quote's comment, or else its first words. Click the chip to
+scroll to the reply and mark the quoted passage for a few seconds, and click
+its pencil to add or edit a comment (`Enter` saves, `Shift+Enter` adds a line,
+`Mod+Enter` saves and sends, `Esc` cancels; up to 8,000 characters). Delete a
+chip like a character to remove the quote. A draft holds up to 8 quotes, from
+any replies, and keeps them with the thread.
+
+The sent message shows each quote as a card where its chip was, with the passage
+among the words around it, and its comment below. Click a card to scroll to the
+reply. The agent gets a marker such as `[assistant-quote-1]` in place of each
+chip, followed by a block that it is told is reference material and not
+instructions:
+
+```
+<assistant_citations>
+The following citations refer to earlier assistant responses. …
+[{"id": "assistant-quote-1", "citation": {"text": "…", "comment": "…"}}]
+</assistant_citations>
+```
+
 ## Side panel
 
 | Shortcut | Command |

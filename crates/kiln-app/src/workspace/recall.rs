@@ -59,15 +59,21 @@ impl Workspace {
             return;
         }
         let Some(thread) = self.store.thread(id) else { return };
-        let (body, attachments) = match step(direction, shown, sent(&thread.messages).count()) {
+        let (body, attachments, issued) = match step(direction, shown, sent(&thread.messages).count()) {
             Step::Stay => return,
-            Step::Empty => (String::new(), 0),
+            Step::Empty => (String::new(), 0, vec![]),
             Step::Show(index) => {
                 let Some(message) = sent(&thread.messages).nth(index) else { return };
-                self.recalled = Some(Recalled { thread: id, index, text: message.body.clone(), noted: false });
-                (message.body.clone(), message.attachments.len())
+                // The quotes come back in the draft under new names.
+                let (body, issued) = kiln_core::Quote::reissue(&message.body, &message.quotes, &thread.draft_quotes);
+                self.recalled = Some(Recalled { thread: id, index, text: body.clone(), noted: false });
+                (body, message.attachments.len(), issued)
             }
         };
+        if let Some(thread) = self.store.thread_mut(id) {
+            thread.draft_quotes.extend(issued);
+        }
+        self.sync_quote_labels(cx);
         let was_noted = self.recalled.as_ref().is_some_and(|recalled| recalled.noted);
         if body.is_empty() {
             self.recalled = None;

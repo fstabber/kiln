@@ -7,12 +7,15 @@ use gpui::{
     TextLayout, Window,
 };
 use super::find::Highlight;
+use crate::{assets, theme::Theme};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
+
+gpui::actions!(transcript, [FocusCite]);
 
 pub fn bind_keys(cx: &mut App) {
     let shortcut = if cfg!(target_os = "macos") {
@@ -20,17 +23,30 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         "ctrl-c"
     };
-    cx.bind_keys([KeyBinding::new(
-        shortcut,
-        crate::text_input::Copy,
-        Some("Transcript"),
-    )]);
+    cx.bind_keys([
+        KeyBinding::new(shortcut, crate::text_input::Copy, Some("Transcript")),
+        KeyBinding::new("tab", FocusCite, Some("Transcript")),
+    ]);
 }
 
 pub struct Selection {
     pub focus: FocusHandle,
     active: RefCell<Option<Drag>>,
     copied: RefCell<Option<(SharedString, Instant)>>,
+    /// Where the selected message last painted, for placing the cite toolbar.
+    bounds: Cell<Bounds<Pixels>>,
+    /// Top and bottom of the selected rows, and the message's left edge, as last painted.
+    extent: Cell<Option<(Pixels, Pixels, Pixels)>>,
+    /// The cite toolbar's button, so Tab can reach it.
+    pub cite_focus: FocusHandle,
+}
+
+/// Selected text of a message, with the text around it.
+pub struct Selected {
+    pub message: usize,
+    pub text: String,
+    pub prefix: String,
+    pub suffix: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +87,9 @@ impl Selection {
             focus: cx.focus_handle(),
             active: RefCell::new(None),
             copied: RefCell::new(None),
+            bounds: Cell::new(Bounds::default()),
+            extent: Cell::new(None),
+            cite_focus: cx.focus_handle(),
         }
     }
 
@@ -78,11 +97,32 @@ impl Selection {
         self.active.borrow_mut().take();
     }
 
+    /// Drop the selection, as when its text has been cited.
+    pub fn dismiss(&self) {
+        self.clear();
+    }
+
+    /// Some text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.active.borrow().as_ref().is_some_and(|drag| drag.anchor != drag.head)
+    }
+
+    /// The selection is finished, so the toolbar is showing.
+    pub fn toolbar_shown(&self) -> bool {
+        self.active.borrow().as_ref()
+            .is_some_and(|drag| drag.anchor != drag.head && drag.moved && !drag.pressed)
+    }
+
     pub fn copy(&self, cx: &mut App) {
+        if let Some(selected) = self.selected() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.text));
+        }
+    }
+
+    /// The selected text, the index of the message it is in, and the text around it.
+    pub fn selected(&self) -> Option<Selected> {
         let active = self.active.borrow();
-        let Some(drag) = active.as_ref().filter(|drag| drag.anchor != drag.head) else {
-            return;
-        };
+        let drag = active.as_ref().filter(|drag| drag.anchor != drag.head)?;
         let mut copied = String::new();
         for (i, fragment) in drag.fragments.iter().enumerate() {
             let range = drag.range(i, &fragment.text);
@@ -102,9 +142,29 @@ impl Selection {
             }
             copied.push_str(&fragment.text[start..range.end]);
         }
-        if !copied.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied));
+        if copied.is_empty() {
+            return None;
         }
+        // Context comes from the message's text as laid out, one line per fragment.
+        let (start, end) = (drag.anchor.min(drag.head), drag.anchor.max(drag.head));
+        let (mut flat, mut from, mut to) = (String::new(), 0, 0);
+        for (i, fragment) in drag.fragments.iter().enumerate() {
+            if i == start.fragment {
+                from = flat.len() + fragment.text.floor_char_boundary(start.byte);
+            }
+            if i == end.fragment {
+                to = flat.len() + fragment.text.floor_char_boundary(end.byte);
+            }
+            flat.push_str(&fragment.text);
+            flat.push('\n');
+        }
+        let prefix: Vec<char> = flat[..from].chars().rev().take(kiln_core::QUOTE_CONTEXT).collect();
+        Some(Selected {
+            message: drag.message,
+            text: copied,
+            prefix: prefix.into_iter().rev().collect(),
+            suffix: flat[to.max(from)..].chars().take(kiln_core::QUOTE_CONTEXT).collect(),
+        })
     }
 
     pub fn dragged(&self, message: usize) -> bool {
@@ -139,7 +199,16 @@ pub struct Document {
     selection: Rc<Selection>,
     message: usize,
     fragments: Vec<Fragment>,
-    highlight: Option<Highlight>,
+    highlights: Vec<Highlight>,
+    cite: Option<Toolbar>,
+}
+
+type CiteHandler = Rc<dyn Fn(&Selected, &mut Window, &mut App)>;
+
+/// Offers the selected text of a message to the composer.
+struct Toolbar {
+    on_cite: CiteHandler,
+    theme: Theme,
 }
 
 struct Fragment {
@@ -154,13 +223,24 @@ impl Document {
             selection,
             message,
             fragments: Vec::new(),
-            highlight: None,
+            highlights: Vec::new(),
+            cite: None,
         }
+    }
+
+    /// Show a Cite button by a finished selection in this message.
+    pub fn citable(&mut self, theme: Theme, on_cite: impl Fn(&Selected, &mut Window, &mut App) + 'static) {
+        self.cite = Some(Toolbar { on_cite: Rc::new(on_cite), theme });
     }
 
     /// Mark the occurrences of an open search in this message's text.
     pub fn highlight(&mut self, highlight: Option<Highlight>) {
-        self.highlight = highlight;
+        self.highlights.extend(highlight);
+    }
+
+    /// Mark more text, such as a passage cited from this message.
+    pub fn mark(&mut self, highlights: impl IntoIterator<Item = Highlight>) {
+        self.highlights.extend(highlights);
     }
 
     pub fn code_copied(&self, id: &SharedString) -> bool {
@@ -213,18 +293,22 @@ impl Document {
             selection,
             message,
             fragments,
-            highlight,
+            highlights,
+            cite,
         } = self;
         if fragments.is_empty() {
             return content;
         }
-        let found = highlight.map(|highlight| found(&fragments, highlight));
+        let ready = selection.toolbar_shown()
+            && selection.active.borrow().as_ref().is_some_and(|drag| drag.message == message);
+        let found: Vec<_> = highlights.into_iter().map(|highlight| found(&fragments, highlight)).collect();
         let fragments = Rc::new(fragments);
         // Text bounds are known only once the content has prepainted, so the
         // trailing canvas inserts one hitbox per text row. A canvas painted
         // before the content requests the I-beam over them, which lets links,
         // file chips and buttons inside the message keep their own cursors.
         let text_rows: Rc<RefCell<Vec<Hitbox>>> = Rc::default();
+        let cite = cite.filter(|_| ready).map(|cite| cite_toolbar(&selection, cite));
         let content = content
             .relative()
             .on_mouse_down(MouseButton::Left, {
@@ -280,11 +364,11 @@ impl Document {
                             }
                         }
                     },
-                    move |_, (), window, _| {
-                        if let Some((highlight, found)) = &found {
+                    move |bounds, (), window, _| {
+                        for (highlight, found) in &found {
                             for (i, range, current) in found {
                                 let color = if *current { highlight.current_color } else { highlight.color };
-                                let bounds = fragments[*i].paint(range.clone(), color, window);
+                                let bounds = fragments[*i].paint(range.clone(), color, window).map(|(first, _)| first);
                                 if let (true, Some(reveal), Some(bounds)) = (*current, &highlight.reveal, bounds) {
                                     reveal(bounds, window);
                                 }
@@ -292,16 +376,25 @@ impl Document {
                         }
                         let active = selection.active.borrow();
                         let Some(drag) = active.as_ref().filter(|drag| {
-                            drag.message == message && selection.focus.is_focused(window)
+                            drag.message == message
+                                && (selection.focus.is_focused(window)
+                                    || selection.cite_focus.is_focused(window))
                         }) else {
                             return;
                         };
+                        selection.bounds.set(bounds);
+                        let mut extent: Option<(Pixels, Pixels)> = None;
                         for (i, fragment) in fragments.iter().enumerate() {
                             let range = drag.range(i, &fragment.text);
                             if !range.is_empty() {
-                                fragment.paint(range, color, window);
+                                if let Some((first, bottom)) = fragment.paint(range, color, window) {
+                                    let top = first.top();
+                                    extent = Some(extent.map_or((top, bottom), |(t, b)| (t.min(top), b.max(bottom))));
+                                }
                             }
                         }
+                        let left = fragments.iter().map(|f| f.layout.bounds().left()).min().unwrap_or(bounds.left());
+                        selection.extent.set(extent.map(|(top, bottom)| (top, bottom, left)));
                         if !drag.pressed {
                             return;
                         }
@@ -334,11 +427,13 @@ impl Document {
                             }
                         });
                         let selection = selection.clone();
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
                             if phase == DispatchPhase::Capture && event.button == MouseButton::Left
                             {
                                 if let Some(drag) = selection.active.borrow_mut().as_mut() {
                                     drag.pressed = false;
+                                    // Shows the cite toolbar.
+                                    window.refresh();
                                 }
                             }
                         });
@@ -346,7 +441,8 @@ impl Document {
                 )
                 .absolute()
                 .inset_0(),
-            );
+            )
+            .children(cite);
         div()
             .relative()
             .child(
@@ -363,6 +459,48 @@ impl Document {
             )
             .child(content)
     }
+}
+
+/// Actions for the selected text, in a small popover above the selection (below it
+/// when there is no room) at the message's left edge. It stops the press so the
+/// selection survives until the click.
+fn cite_toolbar(selection: &Rc<Selection>, toolbar: Toolbar) -> impl IntoElement {
+    const GAP: f32 = 6.;
+    const HEIGHT: f32 = 34.;
+    // Below the title bar and the transcript's top edge, there is room above.
+    const TOP_EDGE: f32 = 56.;
+    let Toolbar { on_cite, theme } = toolbar;
+    let bounds = selection.bounds.get();
+    let (top, bottom, left) = selection.extent.get().unwrap_or((bounds.top(), bounds.top(), bounds.left()));
+    let too_long = selection.selected()
+        .is_some_and(|selected| selected.text.chars().count() > kiln_core::QUOTE_TEXT_LIMIT);
+    let above = top - px(GAP + HEIGHT);
+    let y = if above >= px(TOP_EDGE) { above } else { bottom + px(GAP) };
+    let x = (left - bounds.left()).min(bounds.size.width - px(96.)).max(px(0.));
+    let selection = selection.clone();
+    div().absolute().left(x).top(y - bounds.top())
+        .flex().flex_wrap().gap_0p5().p_1().rounded_lg().border_1().border_color(theme.border)
+        .bg(theme.card).text_color(theme.text).shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div().id("cite-selection").track_focus(&selection.cite_focus)
+                .role(gpui::Role::Button)
+                .aria_label(if too_long { "Selection is too long to cite" } else { "Cite selection in composer" })
+                .flex().items_center().gap_1p5().px_2().h(px(26.)).rounded_md().text_sm()
+                .focus_visible(|s| s.bg(theme.hover))
+                .when(too_long, |d| d.opacity(0.5).cursor_default())
+                .when(!too_long, |d| d.cursor_pointer().hover(|h| h.bg(theme.hover)))
+                .child(assets::icon(assets::Icon::Quote, 14.))
+                .child(if too_long { "Shorten selection" } else { "Cite" })
+                .on_click(move |_, window, cx| {
+                    if too_long {
+                        return;
+                    }
+                    if let Some(selected) = selection.selected() {
+                        on_cite(&selected, window, cx);
+                    }
+                }),
+        )
 }
 
 /// Each occurrence of the highlighted query: its fragment, its range there,
@@ -455,9 +593,10 @@ impl Fragment {
         }
     }
 
-    /// Fill `range` and return the bounds of its first row.
-    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) -> Option<Bounds<Pixels>> {
+    /// Fill `range` and return the bounds of its first row and the bottom of its last.
+    fn paint(&self, range: Range<usize>, color: Hsla, window: &mut Window) -> Option<(Bounds<Pixels>, Pixels)> {
         let mut first = None;
+        let mut bottom = px(0.);
         self.rows(|layout, offset, row, bounds| {
             let start = row.start.max(range.start.saturating_sub(offset));
             let end = row.end.min(range.end.saturating_sub(offset));
@@ -470,8 +609,9 @@ impl Fragment {
                 );
                 window.paint_quad(fill(bounds, color));
                 first.get_or_insert(bounds);
+                bottom = bounds.bottom();
             }
         });
-        first
+        first.map(|first| (first, bottom))
     }
 }

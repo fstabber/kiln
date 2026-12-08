@@ -10,11 +10,12 @@ impl Workspace {
         if queued && (turn.idle || turn.compacting) {
             return Err("the agent has no turn that can accept a steer".into());
         }
+        let text = kiln_core::Quote::expand_for_provider(&prompt.body, &prompt.quotes);
         let body = match self.store.thread(id).map(|thread| thread.agent) {
             Some(Agent::Codex | Agent::OpenCode) => {
-                media::save_documents(&self.scratch_dir(id), &prompt.body, &prompt.attachments)?
+                media::save_documents(&self.scratch_dir(id), &text, &prompt.attachments)?
             }
-            _ => prompt.body.clone(),
+            _ => text,
         };
         let sent = if queued {
             turn.client.steer_queued(&body, &prompt.attachments)
@@ -29,6 +30,7 @@ impl Workspace {
         if let Some(thread) = self.store.thread_mut(id) {
             let mut message = Message::user(prompt.body).at(now());
             message.attachments = prompt.attachments;
+            message.quotes = prompt.quotes;
             message.checkout_dir = checkout;
             thread.messages.push(message);
         }
@@ -190,6 +192,7 @@ mod tests {
                 name: "notes.txt".into(),
                 content: AttachmentContent::Text("Some notes".into()),
             }],
+            quotes: vec![],
         };
         thread.enqueue(Prompt {
             body: "first".into(),

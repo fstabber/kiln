@@ -21,6 +21,7 @@ mod project_icon;
 mod project_menu;
 mod questions;
 mod queue;
+mod quotes;
 mod recall;
 mod undo;
 pub(crate) mod sidebar;
@@ -209,6 +210,13 @@ pub struct Workspace {
     /// The sidebar's title field.
     pub(crate) rename_input: Entity<TextInput>,
     _rename_blur: Subscription,
+    /// The draft quote whose comment is being edited, and its field.
+    quote_edit: Option<(u64, u64)>,
+    /// The passage of a reply that a followed quote marks, for a few seconds: thread, message, lines.
+    cited: Option<(u64, usize, Vec<std::rc::Rc<str>>)>,
+    cited_clear: Task<()>,
+    quote_input: Entity<TextInput>,
+    _quote_blur: Subscription,
     /// An answer of the user's own to the agent's question in front.
     answer_input: Entity<TextInput>,
     /// Thread, request and question whose typed answer `answer_input` shows.
@@ -465,6 +473,8 @@ impl Workspace {
                 this.discover_commands(cx);
             }
             InputEvent::Recall(direction) => this.recall_prompt(*direction, window, cx),
+            InputEvent::Quote(action) => this.quote_action(*action, window, cx),
+            InputEvent::QuotesPasted(quotes) => this.quotes_pasted(quotes.clone(), cx),
             InputEvent::CaretMoved => {
                 this.suggest_files(cx);
                 this.discover_commands(cx);
@@ -515,7 +525,7 @@ impl Workspace {
             cx.new(|cx| TextInput::new("Type a command or a thread", window, cx));
         cx.subscribe_in(&palette_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.pick_selected(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
@@ -526,23 +536,33 @@ impl Workspace {
             InputEvent::SubmitAlternate => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Older) => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Newer) => this.step_find(1, cx),
-            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
+            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let rename_input = cx.new(|cx| TextInput::new("Thread title", window, cx));
         cx.subscribe_in(&rename_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.finish_rename(true, window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let rename_blur = cx.on_blur(&rename_input.focus_handle(cx), window, |this, window, cx| {
             this.finish_rename(true, window, cx)
         });
+        let quote_input = cx.new(|cx| TextInput::new("Add an optional comment...", window, cx));
+        cx.subscribe_in(&quote_input, window, |this, _, ev, window, cx| match ev {
+            InputEvent::Submit => this.finish_quote_comment(true, window, cx),
+            InputEvent::SubmitAlternate => this.save_comment_and_send(window, cx),
+            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+        })
+        .detach();
+        let quote_blur = cx.on_blur(&quote_input.focus_handle(cx), window, |this, window, cx| {
+            this.finish_quote_comment(true, window, cx)
+        });
         let answer_input = cx.new(|cx| TextInput::new("Type your own answer", window, cx));
         cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
             InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
             InputEvent::Changed => this.keep_typed_answer(cx),
-            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
+            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
@@ -555,7 +575,7 @@ impl Workspace {
                 cx.notify();
             }
             InputEvent::Submit => this.choose_highlighted_model(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let mut this = Self {
@@ -598,6 +618,11 @@ impl Workspace {
             renaming: None,
             rename_input,
             _rename_blur: rename_blur,
+            quote_edit: None,
+            cited: None,
+            cited_clear: Task::ready(()),
+            quote_input,
+            _quote_blur: quote_blur,
             answer_input,
             answer_shown: None,
             rows: Vec::new(),
@@ -901,6 +926,7 @@ impl Workspace {
         self.recalled = None;
         let draft = self.selected.and_then(|id| self.store.thread(id)).map_or("", |t| &t.draft);
         let draft = draft.to_owned();
+        self.sync_quote_labels(cx);
         let checkout = self.selected.and_then(|id| self.checkout_dir(id));
         let scratch = self.selected.map(|id| self.scratch_dir(id));
         self.input.update(cx, |input, cx| {
@@ -921,6 +947,9 @@ impl Workspace {
             return;
         }
         thread.draft = text.to_owned();
+        let text = text.to_owned();
+        self.prune_quotes(&text);
+        self.sync_quote_labels(cx);
         self.draft_save = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE).await;
             let _ = this.update(cx, |this, _| this.save());
@@ -1062,7 +1091,12 @@ impl Workspace {
         if ev.keystroke.key != "escape" || ev.is_held {
             return;
         }
-        if self.renaming.is_some() {
+        if self.quote_edit.is_some() {
+            cx.stop_propagation();
+            self.finish_quote_comment(false, window, cx);
+        } else if self.dismiss_selection(window, cx) {
+            cx.stop_propagation();
+        } else if self.renaming.is_some() {
             cx.stop_propagation();
             self.finish_rename(false, window, cx);
         } else if let Some(menu) = self.menu.take() {
@@ -1215,7 +1249,7 @@ impl Workspace {
         self.clear_composer(id, cx);
         // A side chat leaves this thread alone, so it opens even while a turn runs.
         if let Some(body) = side_chat {
-            self.start_side_chat(id, Prompt { body, attachments: prompt.attachments }, cx);
+            self.start_side_chat(id, Prompt { body, attachments: prompt.attachments, quotes: prompt.quotes }, cx);
             return;
         }
         if let Some(command) = goals::parse_command(&prompt.body) {
@@ -1257,14 +1291,15 @@ impl Workspace {
         let Some(thread) = self.store.thread_mut(id) else { return };
         if thread.title == NEW_THREAD_TITLE || (thread.side_of.is_some() && thread.title == Thread::SIDE_CHAT_TITLE) {
             let label = if prompt.body.is_empty() {
-                prompt.attachments.first().map_or(NEW_THREAD_TITLE, |file| file.name.as_str())
+                prompt.attachments.first().map_or_else(|| NEW_THREAD_TITLE.to_owned(), |file| file.name.clone())
             } else {
-                &prompt.body
+                kiln_core::Quote::plain_text(&prompt.body, &prompt.quotes)
             };
             thread.title = label.chars().take(40).collect();
         }
         let mut message = Message::user(prompt.body.clone()).at(now());
         message.attachments = prompt.attachments.clone();
+        message.quotes = prompt.quotes.clone();
         message.checkout_dir = checkout;
         thread.messages.push(message);
         thread.touch(now());
@@ -1320,7 +1355,8 @@ impl Workspace {
         }
         let queued = thread.queue.remove(i);
         thread.draft_attachments.extend(queued.attachments);
-        let queued = queued.body;
+        let (queued, issued) = kiln_core::Quote::reissue(&queued.body, &queued.quotes, &thread.draft_quotes);
+        thread.draft_quotes.extend(issued);
         let draft = self.input.read(cx).text();
         let text = if draft.trim().is_empty() { queued } else { format!("{queued}\n\n{draft}") };
         thread.draft.clone_from(&text);
@@ -1390,7 +1426,8 @@ impl Workspace {
         let fresh = (thread.session_id.is_none() && thread.fork_from.is_none()) || thread.handoff;
         let side_note = thread.side_of.is_some() && thread.session_id.is_none();
         let recap = thread.recap_messages();
-        let Prompt { body: prompt, mut attachments } = request;
+        let Prompt { body, mut attachments, quotes } = request;
+        let prompt = kiln_core::Quote::expand_for_provider(&body, &quotes);
         if thread.handoff {
             for message in recap.iter().filter(|m| m.role == Role::User) {
                 for attachment in &message.attachments {
@@ -1491,7 +1528,7 @@ impl Workspace {
                 Some(scratch) if matches!(agent, Agent::Codex | Agent::OpenCode) => media::save_documents(scratch, &prompt, &attachments)?,
                 _ => prompt,
             };
-            Ok((dir, Prompt { body: prompt, attachments }))
+            Ok((dir, Prompt { body: prompt, attachments, quotes: vec![] }))
         });
         cx.spawn(async move |this, cx| {
             let prepared = prepare.await;
@@ -1566,7 +1603,7 @@ impl Workspace {
             )),
         };
         thread.status = Status::Running;
-        let prompt = Prompt { body: title::retitle_prompt(), attachments: vec![] };
+        let prompt = Prompt { body: title::retitle_prompt(), ..Prompt::default() };
         self.launch(id, dir.map(|dir| (dir, prompt)), Run::Retitle, cx);
     }
 
@@ -1585,7 +1622,7 @@ impl Workspace {
         if thread.status != Status::Running { return; }
         let permission_mode = thread.permission_mode;
         let title = thread.title.clone();
-        let (dir, Prompt { body: prompt, attachments }) = match prepared {
+        let (dir, Prompt { body: prompt, attachments, .. }) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 if self.store.settings.system_notifications {
@@ -1810,7 +1847,7 @@ impl Workspace {
         let root = self.store.settings.new_project_root.clone();
         let Some(thread) = self.store.thread_mut(id) else { return };
         let Some(message) = thread.messages.iter().rev().find(|m| m.role == Role::User) else { return };
-        let prompt = Prompt { body: message.body.clone(), attachments: message.attachments.clone() };
+        let prompt = Prompt { body: message.body.clone(), attachments: message.attachments.clone(), quotes: message.quotes.clone() };
         thread.status = Status::Running;
         let choose_folder = root.is_none().then(|| cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -1891,7 +1928,7 @@ impl Workspace {
             if old == target { return Ok(None); }
             let branch = project::branch(&target).unwrap_or_else(|| "outside Git".into());
             let prompt = thread.messages.iter().rev().find(|m| m.role == Role::User)
-                .map(|m| Prompt { body: m.body.clone(), attachments: m.attachments.clone() });
+                .map(|m| Prompt { body: m.body.clone(), attachments: m.attachments.clone(), quotes: m.quotes.clone() });
             if !self.store.switch_project(id, &request.project) { return Err("Could not move the thread."); }
             let thread = self.store.thread_mut(id).unwrap();
             thread.move_to(checkout);
@@ -2005,6 +2042,7 @@ impl Workspace {
                                     None => m.body.clone(),
                                 },
                                 attachments: m.attachments.clone(),
+                                quotes: m.quotes.clone(),
                             });
                     }
                     Err(e) => {
@@ -2551,6 +2589,10 @@ impl Workspace {
             .child(div().relative().flex().flex_col().flex_1().min_h_0()
                 .track_focus(&selection.focus)
                 .key_context("Transcript")
+                .on_action({
+                    let selection = selection.clone();
+                    cx.listener(move |this, _: &crate::transcript::selection::FocusCite, window, cx| this.focus_cite(&selection, window, cx))
+                })
                 .on_action(move |_: &text_input::Copy, _, cx| selection.copy(cx))
                 .child(messages)
                 .when(main, |d| d.child(div().absolute().top_3().right_3().bottom_3().flex().flex_col().items_end().gap_2()
@@ -2622,7 +2664,7 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.find.input] {
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input] {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),

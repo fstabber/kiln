@@ -3,7 +3,7 @@ mod message;
 mod thread;
 
 pub use agent::{Agent, Effort, Model, ModelChoice, OPENCODE_DEFAULT_MODEL};
-pub use message::{Attachment, AttachmentContent, Message, Prompt, Role};
+pub use message::{Attachment, AttachmentContent, Message, Part, Prompt, Quote, Role, QUOTE_COMMENT_LIMIT, QUOTE_CONTEXT, QUOTE_TEXT_LIMIT};
 pub use thread::{ContextUsage, Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
 
 use crate::checkout::Checkout;
@@ -711,9 +711,9 @@ mod tests {
     #[test]
     fn queued_follow_ups_go_out_only_after_a_good_turn() {
         let mut t = Thread::new(1, Agent::Claude, 0);
-        assert!(!t.enqueue(Prompt { body: "  ".trim().into(), attachments: vec![] }));
-        assert!(t.enqueue(Prompt { body: " first ".trim().into(), attachments: vec![] }));
-        assert!(t.enqueue(Prompt { body: "second".trim().into(), attachments: vec![] }));
+        assert!(!t.enqueue(Prompt { body: "  ".trim().into(), attachments: vec![], quotes: vec![] }));
+        assert!(t.enqueue(Prompt { body: " first ".trim().into(), attachments: vec![], quotes: vec![] }));
+        assert!(t.enqueue(Prompt { body: "second".trim().into(), attachments: vec![], quotes: vec![] }));
         t.status = Status::Running;
         assert_eq!(t.next_queued(), None);
         for status in [Status::NeedsInput, Status::Stopped, Status::Paused] {
@@ -731,7 +731,7 @@ mod tests {
         let mut t = Thread::new(1, Agent::Claude, 0);
         let plain = serde_json::to_value(&t).unwrap();
         assert!(plain.get("queue").is_none() && plain.get("unread").is_none());
-        t.enqueue(Prompt { body: "later".trim().into(), attachments: vec![] });
+        t.enqueue(Prompt { body: "later".trim().into(), attachments: vec![], quotes: vec![] });
         t.unread = true;
         let back: Thread = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!((back.queue[0].body.as_str(), back.unread), ("later", true));
@@ -967,7 +967,7 @@ mod tests {
         thread.session_id = Some("session".into());
         thread.messages.push(Message::user("Keep working"));
         thread.draft = "next step".into();
-        thread.enqueue(Prompt { body: "queued".into(), attachments: vec![] });
+        thread.enqueue(Prompt { body: "queued".into(), attachments: vec![], quotes: vec![] });
         assert_eq!(store.choose_model(id, Agent::Codex, "gpt-6.2-astra", 1), Some(id));
         let thread = store.thread(id).unwrap();
         assert_eq!(thread.session_id.as_deref(), Some("session"));

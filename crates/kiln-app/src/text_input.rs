@@ -165,6 +165,24 @@ pub enum InputEvent {
     LargePaste(String),
     /// A paste that would take the text past `max_len`, left out of the field.
     TooLong,
+    /// A cited quote's chip was clicked.
+    Quote(QuoteAction),
+    /// Chips were pasted, with these quotes under new names, ahead of the text that holds them.
+    QuotesPasted(Vec<kiln_core::Quote>),
+}
+
+/// What a copy of chips puts on the clipboard beside their text.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct QuoteClip {
+    kiln_quotes: Vec<kiln_core::Quote>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteAction {
+    /// Show the reply it was taken from.
+    Show(u64),
+    /// Add or edit its comment.
+    Comment(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +215,8 @@ pub struct TextInput {
     spelling_check: Option<Task<()>>,
     spelling_menu: Option<SpellingMenu>,
     references: Vec<Reference>,
+    /// The quotes the text cites, whose tokens are drawn as chips.
+    quotes: Vec<kiln_core::Quote>,
     checkout: Option<PathBuf>,
     scratch: Option<PathBuf>,
     placeholder: SharedString,
@@ -249,6 +269,7 @@ impl TextInput {
             spelling_check: None,
             spelling_menu: None,
             references: vec![],
+            quotes: vec![],
             checkout: None,
             scratch: None,
             placeholder: placeholder.into(),
@@ -369,7 +390,19 @@ impl TextInput {
 
     fn update_references(&mut self) {
         if self.file_references {
-            self.references = file_reference::references(self.text(), self.checkout.as_deref());
+            let mut references = file_reference::references(self.text(), self.checkout.as_deref());
+            // A token of a quote the draft no longer holds is plain text.
+            references.retain(|reference| reference.quote.is_none_or(|id| self.quotes.iter().any(|quote| quote.id == id)));
+            self.references = references;
+        }
+    }
+
+    /// Set the quotes the text cites.
+    pub fn set_quotes(&mut self, quotes: Vec<kiln_core::Quote>, cx: &mut Context<Self>) {
+        if self.quotes != quotes {
+            self.quotes = quotes;
+            self.update_references();
+            cx.notify();
         }
     }
 
@@ -626,9 +659,18 @@ impl TextInput {
         if ev.click_count == 1 && !ev.modifiers.shift {
             if let Some(layout) = &self.layout {
                 if let Some((i, _)) = layout.chips.iter().enumerate().find(|(_, chip)| chip.bounds.contains(&ev.position)) {
-                    if let Some(reference) = layout.spans.get(i).and_then(|span| {
-                        self.references.iter().find(|reference| reference.source == span.source)
-                    }) {
+                    let span = layout.spans.get(i);
+                    let reference = span.and_then(|span| self.references.iter().find(|reference| reference.source == span.source));
+                    if let (Some(id), Some(span)) = (reference.and_then(|reference| reference.quote), span) {
+                        let on_pencil = span.action.as_ref().is_some_and(|action| {
+                            let (from, to) = (layout.visible_position(action.start), layout.visible_position(action.end));
+                            from.y == to.y && ev.position.x >= from.x - px(4.) && ev.position.x <= to.x + px(4.)
+                                && ev.position.y >= from.y && ev.position.y <= from.y + layout.line_height
+                        });
+                        cx.emit(InputEvent::Quote(if on_pencil { QuoteAction::Comment(id) } else { QuoteAction::Show(id) }));
+                        return;
+                    }
+                    if let Some(reference) = reference {
                         let picture = self.reference_picture(&reference.path);
                         if self.checkout.is_some() || picture.is_some() {
                             file_reference::open(self.checkout.as_deref(), &reference.path, picture.as_ref(), window, cx);
@@ -657,7 +699,14 @@ impl TextInput {
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let text = self.buffer.selected_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            // Chips carry their quotes, so pasting them elsewhere brings them back.
+            let cited: Vec<_> = self.quotes.iter()
+                .filter(|quote| text.contains(&kiln_core::Quote::token(quote.id))).cloned().collect();
+            cx.write_to_clipboard(if cited.is_empty() {
+                ClipboardItem::new_string(text.to_string())
+            } else {
+                ClipboardItem::new_string_with_json_metadata(text.to_string(), QuoteClip { kiln_quotes: cited })
+            });
         }
         !text.is_empty()
     }
@@ -781,7 +830,17 @@ impl TextInput {
             return;
         }
         let Some(text) = clipboard.text() else { return };
-        let text = text.replace("\r\n", "\n");
+        let mut text = text.replace("\r\n", "\n");
+        let clip = self.file_references.then(|| clipboard.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::String(string) => string.metadata_json::<QuoteClip>(),
+            _ => None,
+        })).flatten();
+        let mut pasted = vec![];
+        if let Some(clip) = clip {
+            let (reissued, issued) = kiln_core::Quote::reissue(&text, &clip.kiln_quotes, &self.quotes);
+            text = reissued;
+            pasted = issued;
+        }
         if !inline && self.large_paste.is_some_and(|limit| text.len() >= limit) {
             cx.emit(InputEvent::LargePaste(text));
             return;
@@ -790,6 +849,9 @@ impl TextInput {
         if self.max_len.is_some_and(|max| kept + text.len() > max) {
             cx.emit(InputEvent::TooLong);
             return;
+        }
+        if !pasted.is_empty() {
+            cx.emit(InputEvent::QuotesPasted(pasted));
         }
         self.insert(&text, cx);
     }
@@ -984,6 +1046,10 @@ impl Render for TextInput {
 struct ChipSpan {
     source: Range<usize>,
     visible: Range<usize>,
+    /// The chip's own button, such as a pencil.
+    action: Option<Range<usize>>,
+    /// A cited quote, which has no border.
+    quote: bool,
 }
 
 fn map_offset(
@@ -1170,12 +1236,18 @@ impl Element for TextElement {
                 continue;
             }
             plain(at..source.start, &mut visible, &mut runs);
-            let chip = file_reference::append_chip(
-                &reference.path, &mut visible, &mut runs, &run, input.colors.reference,
-            );
+            let chip = match reference.quote {
+                Some(id) => {
+                    let label = input.quotes.iter().find(|quote| quote.id == id).map(kiln_core::Quote::label).unwrap_or_default();
+                    file_reference::append_quote_chip(&label, &mut visible, &mut runs, &run)
+                }
+                None => file_reference::append_chip(
+                    &reference.path, &mut visible, &mut runs, &run, input.colors.reference,
+                ),
+            };
             at = source.end;
-            spans.push(ChipSpan { source, visible: chip.range.clone() });
-            if let Some(picture) = input.reference_picture(&reference.path) {
+            spans.push(ChipSpan { source, visible: chip.range.clone(), action: chip.action.clone(), quote: reference.quote.is_some() });
+            if let Some(picture) = reference.quote.is_none().then(|| input.reference_picture(&reference.path)).flatten() {
                 pictures.push((chip, picture));
             }
         }
@@ -1277,9 +1349,11 @@ impl Element for TextElement {
 
         let layout = prepaint.layout.take().expect("prepaint always lays out");
         let colors = self.input.read(cx).colors.reference;
-        for chip in &layout.chips {
+        for (chip, span) in layout.chips.iter().zip(&layout.spans) {
             window.set_cursor_style(CursorStyle::PointingHand, chip);
-            window.paint_quad(file_reference::chip_border(chip.bounds, colors));
+            if !span.quote {
+                window.paint_quad(file_reference::chip_border(chip.bounds, colors));
+            }
         }
         for quad in prepaint.selection.drain(..) {
             window.paint_quad(quad);
@@ -1354,8 +1428,8 @@ mod tests {
     #[test]
     fn chip_offsets_never_put_the_caret_in_markup() {
         let chips = [
-            ChipSpan { source: 4..30, visible: 4..16 },
-            ChipSpan { source: 37..52, visible: 23..47 },
+            ChipSpan { source: 4..30, visible: 4..16, action: None, quote: false },
+            ChipSpan { source: 37..52, visible: 23..47, action: None, quote: false },
         ];
         let to_source = |offset| map_offset(offset, &chips, |span| (&span.visible, &span.source));
         let to_visible = |offset| map_offset(offset, &chips, |span| (&span.source, &span.visible));

@@ -70,6 +70,10 @@ pub(crate) enum Action {
     Commands,
     /// Paste `text` into the composer as a large paste does, as a text attachment.
     Paste { text: String },
+    /// Cite `text` from the shown thread's last agent reply, with an optional comment.
+    Cite { text: String, comment: Option<String>, prefix: Option<String>, suffix: Option<String>, editing: Option<bool> },
+    /// Follow the first quote of the last sent message back to its reply.
+    FollowQuote,
     /// Choose the next row of the composer's command menu.
     MenuDown,
     /// Start a fresh provider session in the shown thread, as `/clear` does.

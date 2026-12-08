@@ -11,7 +11,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::rc::Rc;
 use kiln_core::checkout::{self, Checkout};
-use kiln_core::{title, Agent, AttachmentContent, Detail, Role, Status};
+use kiln_core::{title, Agent, AttachmentContent, Detail, Part, Quote, Role, Status};
 
 /// One thread's transcript as it is shown: the virtual list over its rows, and
 /// what is kept so frames do not redo work.
@@ -216,6 +216,7 @@ impl Workspace {
         };
         let mut document = selection::Document::new(selected, ix);
         document.highlight(self.find_highlight(id, ix));
+        document.mark(self.cited_marks(id, ix));
         let content = match (&m.tool, m.role) {
             (Some(name), _) => {
                 if shell::is_shell(name) && self.open_tools.contains(&(id, ix)) {
@@ -229,11 +230,27 @@ impl Workspace {
             }
             (None, Role::User) => {
                 let bubble = body.max_w(px(560.)).px_3p5().py_2().rounded(px(18.))
-                    .bg(theme.fill).text_color(theme.text)
-                    .when(!m.body.is_empty(), |d| {
-                        d.child(markdown::render_user(&m.body, theme, root.as_deref(), &scratch_dir, &mut document, window, cx))
-                    })
-                    .when(!m.attachments.is_empty(), |d| {
+                    .bg(theme.fill).text_color(theme.text);
+                // Each quote sits as a card where its chip was in the composer.
+                let mut bubble = bubble;
+                if m.quotes.is_empty() {
+                    if !m.body.is_empty() {
+                        bubble = bubble.child(markdown::render_user(&m.body, theme, root.as_deref(), &scratch_dir, &mut document, window, cx));
+                    }
+                } else {
+                    for (i, part) in Quote::parts(&m.body, &m.quotes).into_iter().enumerate() {
+                        match part {
+                            Part::Text(text) if text.trim().is_empty() => {}
+                            Part::Text(text) => {
+                                bubble = bubble.child(markdown::render_user(text.trim(), theme, root.as_deref(), &scratch_dir, &mut document, window, cx));
+                            }
+                            Part::Quote(quote) => {
+                                bubble = bubble.child(div().my_1().child(super::quotes::quote_card(id, ix * 100 + i, quote, theme, cx)));
+                            }
+                        }
+                    }
+                }
+                let bubble = bubble.when(!m.attachments.is_empty(), |d| {
                         d.child(div().flex().flex_wrap().gap_1()
                             .children(m.attachments.iter().enumerate().map(|(i, attachment)| {
                                 media::attachment_button(format!("sent-{ix}-{i}"), attachment, theme)
@@ -257,6 +274,9 @@ impl Workspace {
                         | AttachmentContent::Visualization { .. } => None,
                     }).collect()
                 });
+                document.citable(theme, cx.listener(move |this, selected: &selection::Selected, window, cx| {
+                    this.cite(id, selected, window, cx);
+                }));
                 let reply = body.when(!blocks.is_empty(), |d| {
                     d.child(markdown::render(blocks, theme, root.as_deref(), &scratch_dir, &mut document, window, cx))
                 })
@@ -389,8 +409,9 @@ impl Workspace {
                         let message = this.store.thread(id).and_then(|t| t.messages.get(ix))
                             .filter(|m| m.tool.is_none() && matches!(m.role, Role::User | Role::Agent));
                         if let Some(message) = message {
+                            let text = kiln_core::Quote::plain_text(&message.body, &message.quotes);
                             if let Some(view) = this.views.get(&id) {
-                                view.selection.copy_text(copy_id.clone(), &message.body, window, cx);
+                                view.selection.copy_text(copy_id.clone(), &text, window, cx);
                             }
                         }
                     })),

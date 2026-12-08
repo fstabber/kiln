@@ -39,6 +39,8 @@ pub fn query(text: &str, cursor: usize, code: &[Range<usize>]) -> Option<Query> 
 pub struct Reference {
     pub source: Range<usize>,
     pub path: PathBuf,
+    /// Set for a cited quote, which has no path.
+    pub quote: Option<u64>,
 }
 
 pub fn references(text: &str, root: Option<&Path>) -> Vec<Reference> {
@@ -53,6 +55,12 @@ pub fn references(text: &str, root: Option<&Path>) -> Vec<Reference> {
         {
             continue;
         }
+        if let Event::Start(Tag::Link { dest_url, .. }) = &event {
+            if let Some(id) = dest_url.strip_prefix("kiln-quote:").and_then(|id| id.parse().ok()) {
+                references.push(Reference { source, path: PathBuf::new(), quote: Some(id) });
+                continue;
+            }
+        }
         let path = match event {
             Event::Start(Tag::Link { dest_url, .. }) => media::link_path(&dest_url),
             // Older drafts stored selected paths as inline code.
@@ -60,7 +68,7 @@ pub fn references(text: &str, root: Option<&Path>) -> Vec<Reference> {
             _ => None,
         };
         if let Some(path) = path {
-            references.push(Reference { source, path });
+            references.push(Reference { source, path, quote: None });
         }
     }
     references
@@ -174,6 +182,8 @@ pub fn file_icon(path: &Path) -> (assets::Icon, Option<u32>) {
 pub struct Chip {
     pub range: Range<usize>,
     icon_run: usize,
+    /// The part of the chip that acts on its own, such as a pencil.
+    pub action: Option<Range<usize>>,
 }
 
 impl Chip {
@@ -229,7 +239,52 @@ pub fn append_chip(
         len: text.len() - length,
         ..chip
     });
-    Chip { range: start..text.len(), icon_run }
+    Chip { range: start..text.len(), icon_run, action: None }
+}
+
+/// The colour of a cited quote's chip.
+pub const QUOTE_ACCENT: u32 = 0x4684e5;
+
+/// A cited quote as a chip: a quote mark, `label` and a pencil to comment on it,
+/// medium weight in the quote colour and with no border.
+pub fn append_quote_chip(label: &str, text: &mut String, runs: &mut Vec<TextRun>, run: &TextRun) -> Chip {
+    let start = text.len();
+    let chip = TextRun {
+        len: '\u{a0}'.len_utf8(),
+        font: gpui::Font { weight: gpui::FontWeight::MEDIUM, ..run.font.clone() },
+        color: gpui::rgb(QUOTE_ACCENT).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let space = |text: &mut String, runs: &mut Vec<TextRun>| {
+        text.push('\u{a0}');
+        runs.push(chip.clone());
+    };
+    let icon = |icon: assets::Icon, text: &mut String, runs: &mut Vec<TextRun>| {
+        let icon = char::from(icon);
+        text.push(icon);
+        runs.push(TextRun { len: icon.len_utf8(), font: font(assets::ICON_FONT), ..chip.clone() });
+    };
+    space(text, runs);
+    let icon_run = runs.len();
+    icon(assets::Icon::Quote, text, runs);
+    space(text, runs);
+    let length = text.len();
+    for (i, c) in label.chars().enumerate() {
+        if i == 40 {
+            text.push('…');
+            break;
+        }
+        text.push(if c.is_whitespace() || c.is_control() { '\u{a0}' } else { c });
+    }
+    runs.push(TextRun { len: text.len() - length, ..chip.clone() });
+    space(text, runs);
+    let action_start = text.len();
+    icon(assets::Icon::Pencil, text, runs);
+    let action = action_start..text.len();
+    space(text, runs);
+    Chip { range: start..text.len(), icon_run, action: Some(action) }
 }
 
 pub fn paint_thumbnail(

@@ -254,6 +254,7 @@ impl Workspace {
         Prompt {
             body: self.input.read(cx).text().trim().to_owned(),
             attachments: thread.draft_attachments.clone(),
+            quotes: thread.draft_quotes.clone(),
         }
     }
 
@@ -261,6 +262,7 @@ impl Workspace {
         if let Some(thread) = self.store.thread_mut(id) {
             thread.draft.clear();
             thread.draft_attachments.clear();
+            thread.draft_quotes.clear();
         }
         self.attachment_errors.remove(&id);
         self.recalled = None;
@@ -559,7 +561,8 @@ impl Workspace {
             panel = panel.child(
                 div().flex().items_center().gap_1().child(
                     div().flex_1().min_w_0().truncate().text_sm().text_color(theme.text)
-                        .child(prompt.body.lines().next().filter(|line| !line.is_empty()).unwrap_or("Attachments").to_string()),
+                        .child(kiln_core::Quote::plain_text(&prompt.body, &prompt.quotes).lines().next()
+                            .filter(|line| !line.is_empty()).map_or_else(|| "Attachments".to_owned(), str::to_owned)),
                 )
                 .when(running || i == 0, |d| {
                     let label = if running && i == 0 {
@@ -702,6 +705,7 @@ impl Workspace {
                 .when_some(self.attachment_errors.get(&id), |d, error| {
                     d.child(div().px_2().text_xs().text_color(theme.warn).child(error.clone()))
                 })
+                .when(self.quote_edit.is_some_and(|(thread, _)| thread == id), |d| d.child(self.quote_comment_editor(cx)))
                 .children(self.file_menu(id, window, cx))
                 .children(self.render_command_menu(window, cx))
                 .child(

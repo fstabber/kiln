@@ -1,5 +1,5 @@
 use super::agent::{Agent, Effort, ModelChoice};
-use super::message::{Attachment, Message, Prompt, Role};
+use super::message::{Attachment, Message, Prompt, Quote, Role};
 use crate::checkout::Checkout;
 use crate::goal::Goal;
 use crate::policy::{Grant, PermissionMode, Policy};
@@ -66,6 +66,9 @@ pub struct Thread {
     pub draft: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub draft_attachments: Vec<Attachment>,
+    /// Text cited from the conversation for the next message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draft_quotes: Vec<Quote>,
     /// Where the thread's turns run.
     #[serde(default, skip_serializing_if = "is_project_checkout")]
     pub checkout: Checkout,
@@ -159,6 +162,7 @@ impl Thread {
             settled: false,
             draft: String::new(),
             draft_attachments: vec![],
+            draft_quotes: vec![],
             checkout: Checkout::Project,
             handoff: false,
             queue: vec![],
@@ -236,6 +240,7 @@ impl Thread {
     /// Nothing was sent or typed, so leaving the thread loses nothing.
     pub fn is_untouched(&self) -> bool {
         self.can_change_agent() && self.draft.trim().is_empty() && self.draft_attachments.is_empty()
+            && self.draft_quotes.is_empty()
     }
 
     /// What a side chat is called until the user renames it.
@@ -324,7 +329,7 @@ impl Thread {
         }
         let request = self.retry_prompt()?;
         Some(if self.session_id.is_some() {
-            Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![] }
+            Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![], quotes: vec![] }
         } else {
             request
         })
@@ -333,7 +338,7 @@ impl Thread {
     pub fn retry_prompt(&self) -> Option<Prompt> {
         let request = self.messages.iter().rev()
             .find(|m| m.role == Role::User && m.body != CONTINUE_PROMPT)?;
-        Some(Prompt { body: request.body.clone(), attachments: request.attachments.clone() })
+        Some(Prompt { body: request.body.clone(), attachments: request.attachments.clone(), quotes: request.quotes.clone() })
     }
 }
 

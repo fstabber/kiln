@@ -287,7 +287,7 @@ pub fn handoff_prompt(messages: &[Message], request: &str, place: &str) -> Strin
          Earlier tool activity is historical context; verify current files before editing.\n\n"
     );
     for (i, message) in messages.iter().enumerate() {
-        if Some(i) == latest && message.body == request {
+        if Some(i) == latest && crate::Quote::expand_for_provider(&message.body, &message.quotes) == request {
             continue;
         }
         let who = match message.role {
@@ -295,7 +295,7 @@ pub fn handoff_prompt(messages: &[Message], request: &str, place: &str) -> Strin
             Role::Agent => "Agent",
             Role::Notice | Role::Compaction => "Kiln notice",
         };
-        prompt.push_str(&format!("{who}: {}\n", message.body));
+        prompt.push_str(&format!("{who}: {}\n", crate::Quote::plain_text(&message.body, &message.quotes)));
         if let Some(tool) = &message.tool {
             prompt.push_str(&format!("Tool: {tool}\n"));
         }
@@ -328,7 +328,7 @@ pub fn moved_prompt(messages: &[Message], request: &str, place: &str) -> String 
             Role::Agent => "Agent",
             Role::Notice | Role::Compaction => continue,
         };
-        let entry = format!("{who}: {}\n\n", m.body.trim());
+        let entry = format!("{who}: {}\n\n", crate::Quote::plain_text(&m.body, &m.quotes).trim());
         if recap.chars().count() + entry.chars().count() > RECAP_CHARS {
             recap.insert_str(0, "(earlier messages left out)\n\n");
             break;

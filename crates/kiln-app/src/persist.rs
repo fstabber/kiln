@@ -474,7 +474,7 @@ mod tests {
         thread.status = Status::Running;
         thread.session_id = Some("old-session".into());
         thread.messages.push(Message::user("Build a timer"));
-        thread.enqueue(Prompt { body: "Add a pause button".into(), attachments: vec![] });
+        thread.enqueue(Prompt { body: "Add a pause button".into(), attachments: vec![], quotes: vec![] });
         save(&path, &store).unwrap();
 
         let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected a saved thread") };
@@ -622,7 +622,7 @@ mod tests {
                 let id = store.add_projectless_thread(agent, 0);
                 let request = Prompt { body: "Inspect the attachment".into(), attachments: vec![Attachment {
                     name: "input.txt".into(), content: AttachmentContent::Text("original bytes".into()),
-                }] };
+                }], quotes: vec![] };
                 let thread = store.thread_mut(id).unwrap();
                 thread.status = Status::Running;
                 thread.session_id = session.clone();
@@ -630,7 +630,7 @@ mod tests {
                 message.attachments = request.attachments.clone();
                 thread.messages.push(message);
                 thread.messages.push(Message::agent("Partial reply"));
-                thread.enqueue(Prompt { body: "Next request".into(), attachments: vec![] });
+                thread.enqueue(Prompt { body: "Next request".into(), attachments: vec![], quotes: vec![] });
                 save(&path, &store).unwrap();
                 let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
                 let thread = reopened.thread_mut(id).unwrap();
@@ -639,7 +639,7 @@ mod tests {
                 assert_eq!(thread.session_id, session);
                 assert_eq!(thread.retry_prompt(), Some(request.clone()));
                 assert_eq!(thread.resume_prompt(), Some(if session.is_some() {
-                    Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![] }
+                    Prompt { body: CONTINUE_PROMPT.into(), attachments: vec![], quotes: vec![] }
                 } else { request }));
                 assert!(thread.messages.iter().any(|m| m.body == "Partial reply"));
                 assert_eq!(thread.next_queued(), None);
