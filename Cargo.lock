@@ -2885,7 +2885,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kiln-agent"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-channel",
  "kiln-core",
@@ -2897,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -2939,7 +2939,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",

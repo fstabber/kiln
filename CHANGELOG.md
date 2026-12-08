@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6](https://github.com/fstabber/kiln/compare/v0.1.5...v0.1.6) (2026-12-08)
+
+
+### Features
+
+* **app:** add a per-thread terminal drawer ([96202ea](https://github.com/fstabber/kiln/commit/96202ea2a26ad77f27070a3cd743ee5d0f511844))
+* **app:** save an image with a right click in the transcript or lightbox ([4e3d6a3](https://github.com/fstabber/kiln/commit/4e3d6a3f8ae3ec70550393290c59fdf68ab5a666))
+
 ## [0.1.5](https://github.com/fstabber/kiln/compare/v0.1.4...v0.1.5) (2026-12-08)
 
 
