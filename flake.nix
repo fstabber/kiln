@@ -1,10 +1,11 @@
 {
   description = "Kiln, a privacy-first control plane for coding agents";
 
+  inputs.crane.url = "github:ipetkov/crane";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { nixpkgs, ... }:
+    { crane, nixpkgs, ... }:
     let
       forAllSystems =
         f:
@@ -13,14 +14,26 @@
           "aarch64-linux"
           "aarch64-darwin"
         ] (system: f nixpkgs.legacyPackages.${system});
+      kilnFor =
+        pkgs:
+        pkgs.callPackage ./packaging/nix/package.nix {
+          craneLib = crane.mkLib pkgs;
+        };
     in
     {
-      packages = forAllSystems (pkgs: {
-        default = pkgs.callPackage ./packaging/nix/package.nix { };
-      });
+      packages = forAllSystems (
+        pkgs:
+        let
+          kiln = kilnFor pkgs;
+        in
+        {
+          default = kiln;
+          inherit (kiln) cargoArtifacts;
+        }
+      );
 
       overlays.default = final: _: {
-        kiln = final.callPackage ./packaging/nix/package.nix { };
+        kiln = kilnFor final;
       };
 
       devShells = forAllSystems (

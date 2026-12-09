@@ -1,0 +1,67 @@
+name: Nix binary cache
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-binary-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && vars.NIX_CACHE_NAME != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      CACHE_NAME: ${{ vars.NIX_CACHE_NAME }}
+      DOWNSTREAM_NIXPKGS_REV: ${{ vars.NIX_CACHE_NIXPKGS_REV }}
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32
+        with:
+          github_access_token: ${{ github.token }}
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18
+        with:
+          name: ${{ env.CACHE_NAME }}
+          skipPush: true
+      - name: Build and publish Kiln
+        shell: bash
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [[ -z "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "::error::Set CACHIX_AUTH_TOKEN to enable Nix cache uploads"
+            exit 1
+          fi
+          if [[ -n "$DOWNSTREAM_NIXPKGS_REV" && ! "$DOWNSTREAM_NIXPKGS_REV" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::NIX_CACHE_NIXPKGS_REV must be a full Nixpkgs commit SHA"
+            exit 1
+          fi
+
+          package=".#packages.$SYSTEM.default"
+          nix build --out-link result "$package"
+          cachix push "$CACHE_NAME" ./result
+
+          locked_rev=$(jq -er '.nodes.root.inputs.nixpkgs as $input | .nodes[$input].locked.rev' flake.lock)
+          if [[ -n "$DOWNSTREAM_NIXPKGS_REV" && "$DOWNSTREAM_NIXPKGS_REV" != "$locked_rev" ]]; then
+            nix build --no-write-lock-file --out-link result-downstream \
+              --override-input nixpkgs "github:NixOS/nixpkgs/$DOWNSTREAM_NIXPKGS_REV" "$package"
+            cachix push "$CACHE_NAME" ./result-downstream
+          fi

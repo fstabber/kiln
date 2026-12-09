@@ -51,6 +51,22 @@ Run it once with `nix run github:fstabber/kiln`, or add the flake as an input
 and install `packages.<system>.default`, or apply `overlays.default` and use
 `pkgs.kiln`. On macOS the package also contains `Applications/Kiln.app`.
 
+Nix compiles Kiln's Rust dependencies separately. An app update can reuse them
+while the dependency graph and build toolchain stay the same. To retain those
+artifacts through garbage collection, keep an out-link for the
+`cargoArtifacts` package using the same flake revision and Nixpkgs input as your
+installation. If you manage Kiln through a NixOS configuration, you can also
+retain the artifacts by including `kiln.packages.<system>.cargoArtifacts` in
+`system.extraDependencies`.
+
+If your Kiln build is available in a Cachix cache you trust, add the cache to
+your Nix configuration with `cachix use <cache-name>`. In a declarative NixOS
+configuration, add the cache URL to `nix.settings.substituters` and its public
+signing key to `nix.settings.trusted-public-keys`. Nix can then download the
+finished package during install or upgrade. Cache hits require the same system,
+Kiln revision, and Nixpkgs revision as the cached build. If your Kiln input
+follows your own Nixpkgs, the cache needs a build for that revision.
+
 ## Updating
 
 **Settings → General → Version** shows the installed version and checks for a
@@ -85,6 +101,24 @@ from the Conventional Commits on `main`:
 2. Merge that pull request to release. The workflow tags the version, builds
    every package, signs the checksums, and publishes the pre-release, which
    stays a draft until all of its files are uploaded.
+
+### Publishing Nix binaries
+
+The **Nix binary cache** workflow builds the flake on each push to `main`
+and can also run manually from `main`. To enable it, create a public,
+managed-signing [Cachix cache](https://docs.cachix.org/getting-started), set
+the repository variable `NIX_CACHE_NAME` to its name, and add a cache-specific
+write token as the Actions secret `CACHIX_AUTH_TOKEN`.
+
+Each run publishes `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`
+packages for Kiln's locked Nixpkgs revision. Set the optional repository
+variable `NIX_CACHE_NIXPKGS_REV` to a full commit SHA from NixOS/nixpkgs to also
+build for a downstream pin. Update that variable when the downstream pin
+changes.
+
+When a Cargo Git dependency changes, update its entry in
+`packaging/nix/package.nix`. Build with `lib.fakeHash` for the changed entry to
+get the hash for the new checkout.
 
 ### Versions and maturity
 
