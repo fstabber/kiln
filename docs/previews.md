@@ -90,6 +90,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `background` | — | Leave two sample commands running in the background of the shown thread, with the turn waiting on them. |
 | `commands` | — | Give the shown thread's agent sample commands and skills for the composer's `/` and `$` menus. |
 | `paste` | `text` | Paste `text` into the composer as a large paste does: a text attachment. |
+| `attach_images` | optional `single` (boolean) | Attach sample images to the draft. Use `submit` to show them in the conversation. |
 | `cite` | `text`, optional `comment`, `prefix`, `suffix`, `editing` | Quote `text` from the last agent reply into the composer, with the words around it; `editing` opens its comment editor. `submit` sends the quotes with the message. |
 | `follow_quote` | — | Follow the first quote of the last sent message back to its reply, which marks the passage. |
 | `menu_down` | — | Choose the next row of the composer's command menu. |

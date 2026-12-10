@@ -32,11 +32,18 @@ impl Workspace {
                     .and_then(|id| self.store.thread_mut(id))
                     .ok_or("submit needs a conversation scene")?;
                 let mut message = Message::user(text);
+                message.attachments = std::mem::take(&mut thread.draft_attachments);
                 message.quotes = std::mem::take(&mut thread.draft_quotes);
                 thread.messages.push(message);
                 self.quote_edit = None;
                 self.input.update(cx, |input, cx| input.clear(cx));
                 if let Some(id) = self.selected { self.rebuild_transcript(id); }
+            }
+            Action::AttachImages { single } => {
+                let thread = self.selected.and_then(|id| self.store.thread_mut(id))
+                    .ok_or("attach_images needs a conversation scene")?;
+                let attachments = crate::preview::sample_attachments();
+                thread.draft_attachments = if *single { attachments[..1].to_vec() } else { attachments.to_vec() };
             }
             Action::Reply { text } => {
                 let thread = self

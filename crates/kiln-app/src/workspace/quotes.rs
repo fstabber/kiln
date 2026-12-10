@@ -333,7 +333,8 @@ mod tests {
             workspace.cite(id, &selected("Second."), window, cx);
         }).unwrap();
         cx.run_until_parked();
-        cx.simulate_keystrokes("cmd-a cmd-c");
+        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        cx.simulate_keystrokes(&format!("{modifier}-a {modifier}-c"));
         window.update(&mut cx, |workspace, _, cx| {
             workspace.input.update(cx, |input, cx| input.replace_text("", cx));
         }).unwrap();
@@ -341,7 +342,7 @@ mod tests {
         window.update(&mut cx, |workspace, _, _| {
             assert!(workspace.store.thread(id).unwrap().draft_quotes.is_empty());
         }).unwrap();
-        cx.simulate_keystrokes("cmd-v");
+        cx.simulate_keystrokes(&format!("{modifier}-v"));
         cx.run_until_parked();
         window.update(&mut cx, |workspace, _, cx| {
             let thread = workspace.store.thread(id).unwrap();

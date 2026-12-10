@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 const TEXT_LIMIT: usize = 64 * 1024;
 const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
+const IMAGE_SOURCE_LIMIT: usize = 20 * 1024 * 1024;
 const DOCUMENT_LIMIT: usize = 10 * 1024 * 1024;
 pub const TOTAL_LIMIT: usize = 20 * 1024 * 1024;
 pub const COUNT_LIMIT: usize = 8;
@@ -36,8 +37,8 @@ pub const MESSAGE_LIMIT: usize = 128 * 1024;
 pub const PASTED_TEXT_LIMIT: usize = 1024 * 1024;
 const PREVIEW_LIMIT: usize = 10 * 1024 * 1024;
 const THUMBNAIL_SIDE: u32 = 64;
-/// Draft tiles are 64 points wide, so they decode at twice that for Retina screens.
-const TILE_SIDE: u32 = 128;
+/// Decode enough pixels for both draft and sent thumbnails on Retina screens.
+const TILE_SIDE: u32 = 224;
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     let metadata = path.metadata().map_err(|err| err.to_string())?;
@@ -63,8 +64,11 @@ pub fn attach_file(path: &Path) -> Result<Attachment, String> {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned();
-    let bytes = read(path, DOCUMENT_LIMIT)?;
+    let bytes = read(path, IMAGE_SOURCE_LIMIT)?;
     if bytes.starts_with(b"%PDF-") {
+        if bytes.len() > DOCUMENT_LIMIT {
+            return Err("PDFs can be up to 10 MiB.".into());
+        }
         return Ok(Attachment {
             name,
             content: AttachmentContent::Document {
@@ -149,7 +153,44 @@ fn decode(bytes: &[u8], format: ImageFormat) -> Result<image::DynamicImage, Stri
 }
 
 pub fn attach_image(name: String, bytes: &[u8]) -> Result<Attachment, String> {
-    snapshot_image(name, bytes, IMAGE_LIMIT)
+    if bytes.len() > IMAGE_SOURCE_LIMIT {
+        return Err("Choose an image up to 20 MiB.".into());
+    }
+    let (format, _) = image_info(bytes)?;
+    if bytes.len() <= IMAGE_LIMIT && !matches!(format, ImageFormat::Bmp | ImageFormat::Tiff) {
+        return snapshot_image(name, bytes, IMAGE_LIMIT);
+    }
+    if format == ImageFormat::Gif {
+        return Err("Animated GIFs can be up to 5 MiB.".into());
+    }
+
+    let image = decode(bytes, format)?;
+    let (output_format, mime) = match format {
+        ImageFormat::Jpeg => (ImageFormat::Jpeg, "image/jpeg"),
+        _ => (ImageFormat::Png, "image/png"),
+    };
+    let encode = |image: &image::DynamicImage| -> Result<Vec<u8>, String> {
+        let mut output = Cursor::new(Vec::new());
+        image.write_to(&mut output, output_format).map_err(|err| err.to_string())?;
+        Ok(output.into_inner())
+    };
+    let mut fitted = if bytes.len() <= IMAGE_LIMIT {
+        encode(&image)?
+    } else {
+        encode(&image.thumbnail(image.width().min(2048), image.height().min(2048)))?
+    };
+    if fitted.len() > IMAGE_LIMIT {
+        // RGBA8 at this resolution fits the attachment limit even for noisy screenshots.
+        let reduced = image.thumbnail(image.width().min(1024), image.height().min(1024)).into_rgba8();
+        fitted = encode(&image::DynamicImage::ImageRgba8(reduced))?;
+    }
+    if fitted.len() > IMAGE_LIMIT {
+        return Err("Could not fit the image within 5 MiB.".into());
+    }
+    Ok(Attachment {
+        name,
+        content: AttachmentContent::Image { mime: mime.into(), base64: STANDARD.encode(fitted).into() },
+    })
 }
 
 fn snapshot_image(name: String, bytes: &[u8], limit: usize) -> Result<Attachment, String> {
@@ -554,11 +595,11 @@ pub(crate) fn straighten(pixel: &mut [u8; 4]) {
 thread_local! {
     // Hashing an image's data every frame is slow, so pictures are kept per data.
     // Holding the data keeps its address from being reused by another image.
-    static DRAFT_PICTURES: RefCell<VecDeque<(Arc<str>, Picture)>> = const { RefCell::new(VecDeque::new()) };
+    static ATTACHMENT_PICTURES: RefCell<VecDeque<(Arc<str>, Picture)>> = const { RefCell::new(VecDeque::new()) };
 }
 
-fn draft_picture(data: &Arc<str>) -> Picture {
-    DRAFT_PICTURES.with_borrow_mut(|cache| {
+fn attachment_picture(data: &Arc<str>) -> Picture {
+    ATTACHMENT_PICTURES.with_borrow_mut(|cache| {
         if let Some((_, picture)) = cache.iter().find(|(cached, _)| Arc::ptr_eq(cached, data)) {
             return picture.clone();
         }
@@ -571,37 +612,69 @@ fn draft_picture(data: &Arc<str>) -> Picture {
     })
 }
 
-/// A square tile for an attachment in a draft: a thumbnail for an image, otherwise
-/// the file's icon and name. It opens the attachment preview where there is one.
+#[cfg(feature = "preview")]
+pub(crate) fn warm_attachment_tiles(attachments: &[Attachment], cx: &mut App) -> bool {
+    attachments.iter().all(|attachment| match &attachment.content {
+        AttachmentContent::Image { base64, .. } => cx.fetch_asset::<DecodeTile>(&attachment_picture(base64)).is_some(),
+        _ => true,
+    })
+}
+
+/// A thumbnail for an image, or the file's icon and name while composing.
 #[derive(IntoElement)]
-pub(crate) struct DraftTile {
+pub(crate) struct AttachmentTile {
     id: SharedString,
     attachment: Attachment,
     theme: Theme,
+    layout: AttachmentTileLayout,
 }
 
-impl DraftTile {
-    pub fn new(id: impl Into<SharedString>, attachment: &Attachment, theme: Theme) -> Self {
-        Self { id: id.into(), attachment: attachment.clone(), theme }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachmentTileLayout {
+    Draft,
+    Sent,
+    Standalone,
+}
+
+impl AttachmentTile {
+    pub fn draft(id: impl Into<SharedString>, attachment: &Attachment, theme: Theme) -> Self {
+        Self { id: id.into(), attachment: attachment.clone(), theme, layout: AttachmentTileLayout::Draft }
+    }
+
+    pub fn sent(id: impl Into<SharedString>, attachment: &Attachment, theme: Theme, standalone: bool) -> Self {
+        let layout = if standalone { AttachmentTileLayout::Standalone } else { AttachmentTileLayout::Sent };
+        Self { layout, ..Self::draft(id, attachment, theme) }
     }
 }
 
-impl RenderOnce for DraftTile {
+impl RenderOnce for AttachmentTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, attachment, theme } = self;
-        let tile = div().id(id).size(px(64.)).flex().flex_col().items_center().justify_center().gap_1()
-            .rounded(px(10.)).overflow_hidden().bg(theme.fill).border_1().border_color(theme.border)
+        let Self { id, attachment, theme, layout } = self;
+        let standalone = layout == AttachmentTileLayout::Standalone;
+        let radius = if standalone { 16. } else { 9. };
+        let tile = div().id(id).flex_shrink_0().flex().flex_col().items_center().justify_center().gap_1()
+            .max_w_full().rounded(px(radius + 1.)).overflow_hidden().bg(theme.fill).border_1().border_color(theme.border)
             .text_color(theme.muted)
             .tooltip(tip(attachment.name.clone(), theme));
-        let image = match &attachment.content {
-            AttachmentContent::Image { base64, .. } => {
-                window.use_asset::<DecodeTile>(&draft_picture(base64), cx).and_then(Result::ok)
-            }
-            AttachmentContent::Text(_) | AttachmentContent::Document { .. }
-            | AttachmentContent::Visualization { .. } => None,
+        let picture = match &attachment.content {
+            AttachmentContent::Image { base64, .. } => Some(attachment_picture(base64)),
+            _ => None,
         };
+        let image = picture.as_ref().and_then(|picture| window.use_asset::<DecodeTile>(picture, cx)).and_then(Result::ok);
+        let tile = match layout {
+            AttachmentTileLayout::Draft => tile.size(px(64.)),
+            AttachmentTileLayout::Sent => tile.w(px(101.)).h(px(76.)),
+            AttachmentTileLayout::Standalone => {
+                let ratio = image.as_ref().map_or(4. / 3., |image| {
+                    let size = image.size(0);
+                    u32::from(size.width) as f32 / u32::from(size.height) as f32
+                });
+                tile.w(px((192. * ratio).clamp(64., 320.))).h(px(192.))
+            }
+        };
+        let fit = if standalone { gpui::ObjectFit::Contain } else { gpui::ObjectFit::Cover };
         let tile = match image {
-            Some(image) => tile.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+            Some(image) => tile.child(img(image).size_full().rounded(px(radius)).object_fit(fit)),
             None => tile.px_1()
                 .child(assets::icon(attachment_icon(&attachment), 16.))
                 .child(div().w_full().truncate().text_center().text_size(px(10.)).child(attachment.name.clone())),
@@ -610,14 +683,18 @@ impl RenderOnce for DraftTile {
         if matches!(attachment.content, AttachmentContent::Document { .. }) {
             return tile;
         }
-        tile.cursor_pointer().hover(|h| h.border_color(theme.muted))
-            .on_click(move |_, window, cx| match &attachment.content {
-                // Reuse the picture the tile decoded rather than hashing the image again.
-                AttachmentContent::Image { base64, .. } => {
-                    image_lightbox::open(attachment.name.clone(), draft_picture(base64), window, cx)
-                }
-                _ => preview_attachment(&attachment, theme, window, cx),
-            })
+        let tile = tile.cursor_pointer().hover(|h| h.border_color(theme.muted));
+        if let Some(picture) = picture {
+            let menu = (attachment.name.clone(), picture.clone());
+            return tile
+                .on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                    image_save::open_menu(menu.0.clone(), menu.1.clone(), event.position, window, cx)
+                })
+                .on_click(move |_, window, cx| {
+                    image_lightbox::open(attachment.name.clone(), picture.clone(), window, cx)
+                });
+        }
+        tile.on_click(move |_, window, cx| preview_attachment(&attachment, theme, window, cx))
     }
 }
 
@@ -685,11 +762,11 @@ mod tests {
         image::DynamicImage::new_rgba8(600, 300).write_to(&mut png, ImageFormat::Png).unwrap();
         let attachment = attach_image("wide.png".into(), png.get_ref()).unwrap();
         let AttachmentContent::Image { base64, .. } = &attachment.content else { panic!("not an image") };
-        let tile = decode_picture(draft_picture(base64), Some(TILE_SIDE)).unwrap();
+        let tile = decode_picture(attachment_picture(base64), Some(TILE_SIDE)).unwrap();
         assert_eq!((u32::from(tile.size(0).width), u32::from(tile.size(0).height)), (TILE_SIDE, TILE_SIDE / 2));
-        let cached = DRAFT_PICTURES.with_borrow(|cache| cache.len());
-        draft_picture(base64);
-        assert_eq!(DRAFT_PICTURES.with_borrow(|cache| cache.len()), cached);
+        let cached = ATTACHMENT_PICTURES.with_borrow(|cache| cache.len());
+        attachment_picture(base64);
+        assert_eq!(ATTACHMENT_PICTURES.with_borrow(|cache| cache.len()), cached);
     }
 
     #[test]
@@ -706,6 +783,21 @@ mod tests {
         assert_eq!(mime, "image/png");
         assert_eq!(STANDARD.decode(&*base64).unwrap(), bytes);
         assert!(attach_image("Broken image".into(), &bytes[..8]).is_err());
+    }
+
+    #[test]
+    fn oversized_screenshots_fit_the_attachment_limit() {
+        let mut bmp = Cursor::new(Vec::new());
+        let image = image::RgbaImage::from_pixel(1600, 1000, image::Rgba([8, 34, 89, 128]));
+        image.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
+        assert!(bmp.get_ref().len() > IMAGE_LIMIT);
+
+        let attachment = attach_image("screenshot.bmp".into(), bmp.get_ref()).unwrap();
+        let AttachmentContent::Image { mime, base64 } = attachment.content else { panic!("expected an image") };
+        assert_eq!(mime, "image/png");
+        let fitted = STANDARD.decode(&*base64).unwrap();
+        assert!(fitted.len() <= IMAGE_LIMIT);
+        assert_eq!(decode(&fitted, ImageFormat::Png).unwrap().width(), 1600);
     }
 
     #[test]

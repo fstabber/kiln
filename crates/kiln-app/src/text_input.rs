@@ -161,6 +161,7 @@ pub enum InputEvent {
     /// Ctrl+Enter was pressed.
     SubmitAlternate,
     Images(std::sync::Arc<[gpui::Image]>),
+    Files(std::sync::Arc<[std::path::PathBuf]>),
     /// Pasted text at or over `large_paste`, left out of the field.
     LargePaste(String),
     /// A paste that would take the text past `max_len`, left out of the field.
@@ -203,7 +204,7 @@ pub struct Colors {
 pub struct TextInput {
     focus: FocusHandle,
     buffer: Buffer,
-    pub paste_images: bool,
+    pub paste_attachments: bool,
     /// Pastes of at least this many bytes are emitted instead of inserted.
     pub large_paste: Option<usize>,
     /// Pastes that would take the text past this many bytes are refused.
@@ -259,7 +260,7 @@ impl TextInput {
         Self {
             focus,
             buffer: Buffer::default(),
-            paste_images: false,
+            paste_attachments: false,
             large_paste: None,
             max_len: None,
             file_references: false,
@@ -819,15 +820,23 @@ impl TextInput {
     }
     fn paste_clipboard(&mut self, inline: bool, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else { return };
-        if !inline && self.paste_images && clipboard.entries().iter().any(|entry| {
-            matches!(entry, gpui::ClipboardEntry::Image(_))
-        }) {
-            let images = clipboard.into_entries().filter_map(|entry| match entry {
-                gpui::ClipboardEntry::Image(image) => Some(image),
+        if !inline && self.paste_attachments {
+            let paths: Vec<_> = clipboard.entries().iter().filter_map(|entry| match entry {
+                gpui::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
                 _ => None,
-            }).collect();
-            cx.emit(InputEvent::Images(images));
-            return;
+            }).flatten().take(crate::media::COUNT_LIMIT + 1).cloned().collect();
+            if !paths.is_empty() {
+                cx.emit(InputEvent::Files(paths.into()));
+                return;
+            }
+            if clipboard.entries().iter().any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_))) {
+                let images = clipboard.into_entries().filter_map(|entry| match entry {
+                    gpui::ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                }).collect();
+                cx.emit(InputEvent::Images(images));
+                return;
+            }
         }
         let Some(text) = clipboard.text() else { return };
         let mut text = text.replace("\r\n", "\n");

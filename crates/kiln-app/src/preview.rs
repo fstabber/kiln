@@ -1,6 +1,6 @@
 //! Isolated native UI capture for development.
 use gpui::{point, px, size, AppContext, Bounds, WindowBounds, WindowOptions};
-use kiln_core::{Agent, Appearance, Message, Palette, Status, Store};
+use kiln_core::{Agent, Appearance, Attachment, Message, Palette, Status, Store};
 use serde::Deserialize;
 use std::{path::PathBuf, time::Instant};
 
@@ -71,6 +71,8 @@ pub(crate) enum Action {
     Commands,
     /// Paste `text` into the composer as a large paste does, as a text attachment.
     Paste { text: String },
+    /// Add sample images to the draft and warm their production thumbnails.
+    AttachImages { #[serde(default)] single: bool },
     /// Cite `text` from the shown thread's last agent reply, with an optional comment.
     Cite { text: String, comment: Option<String>, prefix: Option<String>, suffix: Option<String>, editing: Option<bool> },
     /// Follow the first quote of the last sent message back to its reply.
@@ -351,6 +353,25 @@ fn readme_dir(name: &str) -> PathBuf {
     PathBuf::from("/preview").join(name)
 }
 
+pub(crate) fn sample_attachments() -> &'static [Attachment] {
+    static IMAGES: std::sync::LazyLock<[Attachment; 2]> = std::sync::LazyLock::new(|| {
+        [("sunrise.png", 170), ("skyline.png", 235)].map(|(name, blue)| {
+            let image = image::RgbaImage::from_fn(640, 400, |x, y| {
+                let ridge = 180. + 55. * (x as f32 / 76. + blue as f32).sin();
+                if y as f32 > ridge {
+                    image::Rgba([31, 48, blue / 2, 255])
+                } else {
+                    image::Rgba([blue - (y / 5) as u8, 95 + (x / 8) as u8, blue, 255])
+                }
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            crate::media::attach_image(name.into(), png.get_ref()).unwrap()
+        })
+    });
+    &*IMAGES
+}
+
 pub(crate) fn run() {
     let args: Vec<_> = std::env::args().skip(2).collect();
     if args.iter().any(|arg| arg == "--help") {
@@ -373,8 +394,11 @@ pub(crate) fn run() {
                     _ => unreachable!("bundled images are resources"),
                 }
             });
+            let preview_attachments = options.steps.iter().any(|step| matches!(step.action, Action::AttachImages { .. }));
             let loaded = move |cx: &mut gpui::App| {
-                bundled.iter().all(|resource| cx.fetch_asset::<gpui::ImgResourceLoader>(resource).is_some())
+                let branding = bundled.iter().all(|resource| cx.fetch_asset::<gpui::ImgResourceLoader>(resource).is_some());
+                let thumbnails = !preview_attachments || crate::media::warm_attachment_tiles(sample_attachments(), cx);
+                branding && thumbnails
             };
             loaded(cx);
             cx.spawn(async move |cx| {

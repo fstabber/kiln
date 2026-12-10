@@ -250,16 +250,27 @@ impl Workspace {
                         }
                     }
                 }
-                let bubble = bubble.when(!m.attachments.is_empty(), |d| {
-                        d.child(div().flex().flex_wrap().gap_1()
-                            .children(m.attachments.iter().enumerate().map(|(i, attachment)| {
-                                media::attachment_button(format!("sent-{ix}-{i}"), attachment, theme)
-                            })))
-                    });
+                let (images, files): (Vec<_>, Vec<_>) = m.attachments.iter().enumerate()
+                    .partition(|(_, attachment)| matches!(attachment.content, AttachmentContent::Image { .. }));
+                let has_bubble = !m.body.is_empty() || !m.quotes.is_empty() || !files.is_empty();
+                let standalone = !has_bubble && images.len() == 1;
+                let bubble = bubble.when(!files.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap_1().children(files.into_iter().map(|(i, attachment)| {
+                        media::attachment_button(format!("sent-{ix}-{i}"), attachment, theme)
+                    })))
+                });
                 div().flex().justify_end()
-                    .child(bubble.when(!m.body.is_empty(), |body| {
-                        self.with_message_copy(body, id, ix, Role::User, cx)
-                    }))
+                    .child(div().min_w_0().flex().flex_col().items_end().gap_2()
+                        .when(!images.is_empty(), |d| {
+                            d.child(div().flex().flex_wrap().justify_end().gap_2().min_w_0()
+                                .max_w(px(if standalone { 320. } else { 210. }))
+                                .children(images.into_iter().map(|(i, attachment)| {
+                                    media::AttachmentTile::sent(format!("sent-image-{ix}-{i}"), attachment, theme, standalone)
+                                })))
+                        })
+                        .when(has_bubble, |d| d.child(bubble.when(!m.body.is_empty(), |body| {
+                            self.with_message_copy(body, id, ix, Role::User, cx)
+                        }))))
                     .into_any_element()
             }
             (None, Role::Agent) => {

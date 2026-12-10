@@ -59,7 +59,7 @@ use kiln_core::{
     Role, Status, Store, Thread, NEW_THREAD_TITLE,
 };
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -287,7 +287,7 @@ pub struct Workspace {
     /// The row chosen in the composer's command menu.
     command_row: usize,
     dismissed_file_query: Option<file_reference::Query>,
-    attachment_jobs: HashSet<u64>,
+    attachment_jobs: HashMap<u64, VecDeque<composer::AttachmentLoad>>,
     attachment_errors: HashMap<u64, String>,
     /// The earlier prompt ArrowUp brought into the composer, until it is edited.
     recalled: Option<Recalled>,
@@ -472,7 +472,7 @@ impl Workspace {
         let theme = Theme::new(window.appearance(), store.settings.appearance, store.settings.palette, font);
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Ask the agent to do something", window, cx).with_tab_stop();
-            input.paste_images = true;
+            input.paste_attachments = true;
             input.large_paste = Some(media::LARGE_PASTE);
             input.max_len = Some(media::MESSAGE_LIMIT);
             input.file_references = true;
@@ -527,6 +527,11 @@ impl Workspace {
                     }, cx);
                 }
             }
+            InputEvent::Files(paths) => {
+                if let Some(id) = this.selected {
+                    this.add_files(id, paths.to_vec(), cx);
+                }
+            }
         })
         .detach();
         let prefix_input = cx.new(|cx| TextInput::new("Prefix, such as team/name", window, cx));
@@ -549,7 +554,7 @@ impl Workspace {
             cx.new(|cx| TextInput::new("Type a command or a thread", window, cx));
         cx.subscribe_in(&palette_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.pick_selected(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
@@ -560,13 +565,13 @@ impl Workspace {
             InputEvent::SubmitAlternate => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Older) => this.step_find(-1, cx),
             InputEvent::Recall(text_input::Recall::Newer) => this.step_find(1, cx),
-            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let rename_input = cx.new(|cx| TextInput::new("Thread title", window, cx));
         cx.subscribe_in(&rename_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.finish_rename(true, window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let rename_blur = cx.on_blur(&rename_input.focus_handle(cx), window, |this, window, cx| {
@@ -576,7 +581,7 @@ impl Workspace {
         cx.subscribe_in(&quote_input, window, |this, _, ev, window, cx| match ev {
             InputEvent::Submit => this.finish_quote_comment(true, window, cx),
             InputEvent::SubmitAlternate => this.save_comment_and_send(window, cx),
-            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::CaretMoved | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Changed | InputEvent::Recall(_) | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let quote_blur = cx.on_blur(&quote_input.focus_handle(cx), window, |this, window, cx| {
@@ -586,7 +591,7 @@ impl Workspace {
         cx.subscribe(&answer_input, |this, _, ev, cx| match ev {
             InputEvent::Submit | InputEvent::SubmitAlternate => this.advance_questions(cx),
             InputEvent::Changed => this.keep_typed_answer(cx),
-            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let comparison_input = cx.new(|cx| TextInput::new("Search refs…", window, cx));
@@ -599,7 +604,7 @@ impl Workspace {
                 cx.notify();
             }
             InputEvent::Submit => this.choose_highlighted_model(window, cx),
-            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
+            InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
         let mut this = Self {
@@ -688,7 +693,7 @@ impl Workspace {
             command_lists: HashMap::new(),
             command_row: 0,
             dismissed_file_query: None,
-            attachment_jobs: HashSet::new(),
+            attachment_jobs: HashMap::new(),
             attachment_errors: HashMap::new(),
             recalled: None,
             prefix_save: Task::ready(()),
@@ -926,7 +931,7 @@ impl Workspace {
     fn show_thread(&mut self, id: Option<u64>, remember: bool, cx: &mut Context<Self>) {
         let id = id.filter(|&id| self.store.can_open(id));
         let left = self.selected.filter(|&old| {
-            Some(old) != id && !self.attachment_jobs.contains(&old) && !self.terminals.contains_key(&old)
+            Some(old) != id && !self.attachment_jobs.contains_key(&old) && !self.terminals.contains_key(&old)
                 && self.store.thread(old).is_some_and(|thread| thread.is_untouched() && thread.side_of.is_none())
                 && self.store.side_chats(old).is_empty()
         });
@@ -1289,7 +1294,7 @@ impl Workspace {
     fn submit(&mut self, alternate: bool, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         let Some(thread) = self.store.thread(id) else { return };
-        if self.attachment_jobs.contains(&id) {
+        if self.attachment_jobs.contains_key(&id) {
             return;
         }
         let prompt = self.composer_prompt(thread, cx);

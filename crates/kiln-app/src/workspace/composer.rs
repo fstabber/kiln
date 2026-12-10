@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 /// Picks one rule out of a thread's policy.
 type Rule = fn(&mut Policy) -> &mut Decision;
+pub(super) type AttachmentLoad = Box<dyn FnOnce() -> Vec<Result<Attachment, String>> + Send>;
 
 const DECISIONS: [Decision; 3] = [Decision::Ask, Decision::Allow, Decision::Deny];
 
@@ -143,12 +144,20 @@ impl Workspace {
             prompt: Some("Attach files".into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let _ = this.update(cx, |this, cx| this.add_files(id, paths, cx));
+            let result = rx.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => this.add_files(id, paths, cx),
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => this.set_attachment_error(id, Some(format!("Could not open the file picker. {err}")), cx),
+                Err(_) => this.set_attachment_error(id, Some("The file picker closed unexpectedly.".into()), cx),
+            });
         }).detach();
     }
 
-    fn add_files(&mut self, id: u64, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn add_files(&mut self, id: u64, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
         self.load_attachments(id, move || {
             paths.into_iter().take(media::COUNT_LIMIT + 1)
                 .map(|path| media::attach_file(&path).map_err(|error| {
@@ -186,7 +195,7 @@ impl Workspace {
                 },
             );
         Some(
-            div().absolute().inset_0().flex().items_center().justify_center()
+            div().id("file-drop").absolute().inset_0().occlude().flex().items_center().justify_center()
                 .bg(theme.window.opacity(0.8))
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                     this.add_files(id, paths.paths().to_vec(), cx);
@@ -202,7 +211,7 @@ impl Workspace {
 
     pub(super) fn set_attachment_error(&mut self, id: u64, error: Option<String>, cx: &mut Context<Self>) {
         self.attachment_errors.remove(&id);
-        if let Some(error) = error {
+        if let Some(error) = error.filter(|_| self.store.thread(id).is_some()) {
             self.attachment_errors.insert(id, error);
         }
         cx.notify();
@@ -217,35 +226,60 @@ impl Workspace {
         if self.store.thread(id).is_none() {
             return;
         }
-        if !self.attachment_jobs.insert(id) {
-            self.set_attachment_error(id, Some("Finish adding the current files before adding more.".into()), cx);
+        let load = Box::new(load);
+        if let Some(pending) = self.attachment_jobs.get_mut(&id) {
+            if pending.len() < media::COUNT_LIMIT {
+                pending.push_back(load);
+            } else {
+                self.set_attachment_error(id, Some("Wait for the current attachments to finish loading.".into()), cx);
+            }
             return;
         }
+        self.attachment_jobs.insert(id, Default::default());
         self.set_attachment_error(id, None, cx);
+        self.start_attachment_load(id, load, cx);
+    }
+
+    fn start_attachment_load(&self, id: u64, load: AttachmentLoad, cx: &mut Context<Self>) {
         let task = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |this, cx| {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.attachment_jobs.remove(&id);
-                let Some(thread) = this.store.thread_mut(id) else { return };
+                let Some(thread) = this.store.thread_mut(id) else {
+                    this.attachment_jobs.remove(&id);
+                    return;
+                };
                 let mut errors = vec![];
+                let mut exceeded_limit = false;
                 let draft = &mut thread.draft_attachments;
                 let mut size = draft.iter().map(Attachment::stored_bytes).sum::<usize>();
                 for result in loaded {
                     match result {
                         Ok(file) => {
-                            size += file.stored_bytes();
-                            if draft.len() >= media::COUNT_LIMIT || size > media::TOTAL_LIMIT {
-                                errors.push("A draft can hold up to 8 attachments and 20 MiB of stored data.".into());
-                                break;
+                            let next_size = size + file.stored_bytes();
+                            if draft.len() >= media::COUNT_LIMIT || next_size > media::TOTAL_LIMIT {
+                                exceeded_limit = true;
+                                continue;
                             }
+                            size = next_size;
                             draft.push(file);
                         }
                         Err(error) => errors.push(error),
                     }
                 }
+                if exceeded_limit {
+                    errors.push("A draft can hold up to 8 attachments and 20 MiB of stored data.".into());
+                }
                 this.save();
-                this.set_attachment_error(id, (!errors.is_empty()).then(|| errors.join("\n")), cx);
+                if !errors.is_empty() {
+                    this.set_attachment_error(id, Some(errors.join("\n")), cx);
+                }
+                if let Some(next) = this.attachment_jobs.get_mut(&id).and_then(|pending| pending.pop_front()) {
+                    this.start_attachment_load(id, next, cx);
+                } else {
+                    this.attachment_jobs.remove(&id);
+                }
+                cx.notify();
             });
         }).detach();
     }
@@ -636,7 +670,7 @@ impl Workspace {
     }
 
     fn composer_ready(&self, thread: &Thread, cx: &Context<Self>) -> bool {
-        !self.attachment_jobs.contains(&thread.id)
+        !self.attachment_jobs.contains_key(&thread.id)
             && (!thread.draft_attachments.is_empty() || !self.input.read(cx).text().trim().is_empty())
     }
 
@@ -656,7 +690,7 @@ impl Workspace {
         let stopping = self.turns.get(&thread.id).is_some_and(|t| t.process.stop_requested());
         let stopped = thread.resume_prompt().is_some();
         let id = thread.id;
-        let loading = self.attachment_jobs.contains(&id);
+        let loading = self.attachment_jobs.contains_key(&id);
         let typed = self.composer_ready(thread, cx);
         let button = if running && typed && !stopping {
             let mark = match self.follow_up_mode(window.modifiers().control) {
@@ -684,20 +718,20 @@ impl Workspace {
         centered(
             div().id("composer-card").relative().flex().flex_col().gap_2().w_full().p_2().rounded(px(16.))
                 .bg(theme.card).border_1().border_color(theme.border).shadow_md()
-                .on_drop(cx.listener(move |this, files: &gpui::ExternalPaths, _, cx| {
+                .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                     this.add_files(id, files.paths().to_vec(), cx);
                 }))
                 .when(!thread.draft_attachments.is_empty(), |d| {
                     d.child(div().flex().flex_wrap().gap_2().px_2().pt_2()
                         .children(thread.draft_attachments.iter().enumerate().map(|(i, attachment)| {
                             div().relative()
-                                .child(media::DraftTile::new(format!("draft-preview-{i}"), attachment, theme))
+                                .child(media::AttachmentTile::draft(format!("draft-preview-{i}"), attachment, theme))
                                 .child(div().id(("remove-attachment", i)).cursor_pointer()
-                                    .absolute().top(px(-6.)).right(px(-6.)).size(px(20.))
-                                    .flex().items_center().justify_center().rounded_full()
-                                    .bg(theme.card).border_1().border_color(theme.border).text_color(theme.text)
+                                    .absolute().top_1().right_1().size(px(20.)).occlude()
+                                    .flex().items_center().justify_center().rounded_md()
+                                    .bg(theme.card.opacity(0.94)).border_1().border_color(theme.border).text_color(theme.text)
                                     .hover(|h| h.bg(theme.hover))
-                                    .tooltip(tip("Remove attachment", theme))
+                                    .tooltip(tip(format!("Remove {}", attachment.name), theme))
                                     .child(assets::icon(assets::Icon::X, 10.))
                                     .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(id, i, cx))))
                         })))
@@ -792,5 +826,62 @@ fn permission_icon(mode: PermissionMode, theme: Theme) -> (assets::Icon, gpui::R
         PermissionMode::Manual => (assets::Icon::Hand, theme.ok),
         PermissionMode::Auto => (assets::Icon::ShieldCheck, theme.accent),
         PermissionMode::FullAccess => (assets::Icon::ShieldAlert, theme.warn),
+    }
+}
+
+#[cfg(all(test, feature = "preview"))]
+mod tests {
+    use super::*;
+    use gpui::{point, size, ClipboardEntry, ClipboardItem, FileDropEvent, TestAppContext, VisualTestContext};
+    use kiln_core::{AttachmentContent, Store};
+
+    #[gpui::test]
+    fn picker_drop_and_paste_add_images_to_the_same_draft(cx: &mut TestAppContext) {
+        let files = tempfile::tempdir().unwrap();
+        let png = |name| {
+            let path = files.path().join(name);
+            image::RgbaImage::new(8, 8).save(&path).unwrap();
+            path
+        };
+        let picked = png("picked.png");
+        let dropped = png("dropped.png");
+        let copied = png("copied.png");
+        let mut store = Store::default();
+        let id = store.add_projectless_thread(Agent::Codex, 0);
+        store.workspace.selected = Some(id);
+        cx.update(crate::text_input::bind_keys);
+        let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| Workspace::preview(store, window, cx));
+
+        window.update(cx, |workspace, _, cx| workspace.pick_files(id, cx)).unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![picked.clone()]));
+        cx.run_until_parked();
+
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let position = point(px(650.), px(360.));
+        cx.simulate_event(FileDropEvent::Entered {
+            position, paths: ExternalPaths([dropped].into_iter().collect()),
+        });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        cx.simulate_input("Compare these.");
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths([copied.clone()].into_iter().collect()))],
+        });
+        cx.simulate_keystrokes(&format!("{modifier}-v"));
+        let bitmap = gpui::Image::from_bytes(gpui::ImageFormat::Png, std::fs::read(copied).unwrap());
+        cx.write_to_clipboard(ClipboardItem::new_image(&bitmap));
+        cx.simulate_keystrokes(&format!("{modifier}-v"));
+        cx.run_until_parked();
+
+        window.update(&mut cx, |workspace, _, cx| {
+            let thread = workspace.store.thread(id).unwrap();
+            let draft = workspace.composer_prompt(thread, cx);
+            assert_eq!(draft.body, "Compare these.");
+            let names: Vec<_> = draft.attachments.iter().map(|file| file.name.as_str()).collect();
+            assert_eq!(names, ["picked.png", "dropped.png", "copied.png", "Clipboard image"]);
+            assert!(draft.attachments.iter().all(|file| matches!(file.content, AttachmentContent::Image { .. })));
+            workspace.remove_attachment(id, 1, cx);
+            assert_eq!(workspace.store.thread(id).unwrap().draft_attachments[1].name, "copied.png");
+        }).unwrap();
     }
 }
