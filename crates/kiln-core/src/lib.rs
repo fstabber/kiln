@@ -5,6 +5,7 @@ pub mod checkout;
 pub mod commands;
 pub mod goal;
 pub mod policy;
+pub mod project_commands;
 pub mod settings;
 pub mod store;
 pub mod title;

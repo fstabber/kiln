@@ -19,6 +19,7 @@ mod pickers;
 mod history;
 mod conversation;
 mod project_icon;
+mod project_commands;
 mod project_menu;
 mod questions;
 mod queue;
@@ -166,6 +167,7 @@ pub struct Workspace {
     /// Each thread's right panel; a thread without one shows the default.
     panels: HashMap<u64, Panel>,
     terminals: HashMap<u64, terminal::Drawer>,
+    project_actions: project_commands::Commands,
     terminal_resize: Option<terminal::Resize>,
     panel_width: f32,
     sidebar_width: f32,
@@ -320,6 +322,7 @@ pub(crate) enum Menu {
     /// An image's context menu.
     Image,
     PanelAdd,
+    ProjectActions { id: u64 },
     /// What the changes panel shows.
     Comparison,
     /// The branch or commit the changes panel compares against.
@@ -603,6 +606,7 @@ impl Workspace {
             model_catalog: Default::default(),
             panels,
             terminals: HashMap::new(),
+            project_actions: Default::default(),
             terminal_resize: None,
             panel_width,
             sidebar_width,
@@ -733,6 +737,7 @@ impl Workspace {
     /// Reread the branches and redraw, which also brings the ages up to date.
     /// The icons follow once they are read.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload_project_commands();
         let branches: HashMap<_, _> = self
             .store
             .checkout_dirs()
@@ -925,6 +930,9 @@ impl Workspace {
             self.discard(old);
         }
         if switched {
+            if matches!(self.menu, Some(Menu::ProjectActions { .. })) {
+                self.menu = None;
+            }
             self.show_draft(cx);
         }
         self.save();
@@ -998,6 +1006,7 @@ impl Workspace {
         } else {
             thread.settled = false;
         }
+        if settled { self.project_commands_on_settle(id, cx); }
         self.offer_settle_undo(id, before, cx);
         self.leave_hidden_thread(cx);
         self.save();
@@ -1037,7 +1046,9 @@ impl Workspace {
     }
 
     pub(crate) fn remove_project(&mut self, p: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.store.projects.get(p).map(|p| p.dir.clone()) else { return };
         if self.store.remove_project(p) {
+            self.forget_project_commands(&project, cx);
             self.open_tools.retain(|&(id, _)| self.store.thread(id).is_some());
             self.open_tool_groups.retain(|&(id, _)| self.store.thread(id).is_some());
             self.attachment_errors.retain(|id, _| self.store.thread(*id).is_some());
@@ -1050,7 +1061,20 @@ impl Workspace {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_terminal(window, cx).is_some() {
+        if self.project_command_modal_open() {
+            if ev.keystroke.key == "escape" && !ev.is_held {
+                self.close_project_command_modal(window, cx);
+                cx.stop_propagation();
+            } else if ev.keystroke.key == "tab"
+                && self.cycle_project_action_field(ev.keystroke.modifiers.shift, window, cx)
+            {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.focused_terminal(window, cx).is_some()
+            || self.selected.is_some_and(|id| self.project_command_has_focus(id, window, cx))
+        {
             return;
         }
         if ev.keystroke.modifiers == Default::default() && self.command_menu(window, cx).is_some() {
@@ -1116,7 +1140,7 @@ impl Workspace {
             cx.stop_propagation();
             self.finish_rename(false, window, cx);
         } else if let Some(menu) = self.menu.take() {
-            if matches!(menu, Menu::Model { .. }) {
+            if matches!(menu, Menu::Model { .. } | Menu::ProjectActions { .. }) {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             cx.notify();
@@ -1199,6 +1223,7 @@ impl Workspace {
 
     /// Stop the thread's turn. It stays running until the process has exited.
     pub(crate) fn stop(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.stop_waiting_setup(id, cx);
         if let Some(turn) = self.turns.get(&id) {
             turn.stop();
             cx.notify();
@@ -1422,7 +1447,7 @@ impl Workspace {
     /// Run one agent turn and fold its events into the thread. A turn in the
     /// shared project checkout first learns what else is working there.
     fn start_turn(&mut self, id: u64, request: Prompt, cx: &mut Context<Self>) {
-        if self.turns.contains_key(&id) { return; }
+        if self.turns.contains_key(&id) || self.wait_for_project_setup(id, &request, cx) { return; }
         let Some(thread) = self.store.thread(id) else {
             return;
         };
@@ -2019,6 +2044,7 @@ impl Workspace {
                 let Some(thread) = this.store.thread_mut(id) else { return };
                 thread.touch(now());
                 thread.status = Status::Idle;
+                let locally_created = !resume && created.is_ok();
                 let mut next = None;
                 match created {
                     Ok(created) => {
@@ -2072,6 +2098,9 @@ impl Workspace {
                 }
                 this.save();
                 this.refresh(cx);
+                if locally_created {
+                    this.setup_created_checkout(id, cx);
+                }
                 if let Some(prompt) = next {
                     this.start_turn(id, prompt, cx);
                 }
@@ -2101,18 +2130,23 @@ impl Workspace {
     /// branch is kept.
     pub(crate) fn remove_worktree(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(repo) = self.store.project_dir_of(id) else { return };
-        let Some(thread) = self.store.thread_mut(id) else { return };
+        let Some(thread) = self.store.thread(id) else { return };
         let Checkout::Worktree { path, branch, .. } = thread.checkout.clone() else { return };
         if thread.status == Status::Running {
             return;
         }
-        thread.status = Status::Running;
+        if !self.begin_project_command_cleanup(&path, cx) {
+            self.setup_notice(id, "Stop the project commands in this worktree before removing it.".into(), false, cx);
+            return;
+        }
+        self.store.thread_mut(id).unwrap().status = Status::Running;
         cx.notify();
         let at = path.clone();
         let remove = cx.background_executor().spawn(async move { worktree::remove(&repo, &at) });
         cx.spawn(async move |this, cx| {
             let removed = remove.await;
             let _ = this.update(cx, |this, cx| {
+                this.finish_project_command_cleanup(&path, removed.is_ok());
                 let Some(thread) = this.store.thread_mut(id) else { return };
                 thread.status = Status::Idle;
                 thread.touch(now());
@@ -2623,7 +2657,7 @@ impl Workspace {
             } else {
                 self.idle_composer(thread).into_any_element()
             })
-            .children(self.terminal_drawer(id, window, cx))
+            .children(self.project_command_drawer(id, window, cx).or_else(|| self.terminal_drawer(id, window, cx)))
             .into_any_element()
     }
 }
@@ -2667,6 +2701,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_terminals(window, cx);
+        self.sync_project_commands();
         if window.focused(cx).is_none() {
             window.focus(&self.input.focus_handle(cx), cx);
         }
@@ -2682,7 +2717,9 @@ impl Render for Workspace {
             input.set_reference_paths(checkout, scratch);
             input.spelling_theme = Some(theme);
         });
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input] {
+        self.update_project_command_terminals(cx);
+        let project_input = self.project_actions.editor.iter().flat_map(|editor| [&editor.name, &editor.command, &editor.preview_url]);
+        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input].into_iter().chain(project_input) {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),
@@ -2728,6 +2765,8 @@ impl Render for Workspace {
             .children(self.delete_dialog(cx))
             .children(self.render_settings(cx))
             .children(self.render_palette(cx))
+            .children(self.project_command_editor(cx))
+            .children(self.project_command_review(cx))
             .children(self.render_image_lightbox(window, cx))
             .children(self.image_menu(window, cx))
             .children(self.save_notice())

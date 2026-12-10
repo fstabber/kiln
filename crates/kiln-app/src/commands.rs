@@ -58,6 +58,9 @@ actions!(
         GoToThread7,
         GoToThread8,
         GoToThread9,
+        ProjectCommand1,
+        ProjectCommand2,
+        ProjectCommand3,
     ]
 );
 
@@ -204,6 +207,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("]"), NavigateForward, outside_terminal),
         KeyBinding::new(key("w"), CloseTab, None),
         KeyBinding::new(key("shift-t"), ReopenClosedTab, outside_terminal),
+        KeyBinding::new(key("alt-1"), ProjectCommand1, outside_terminal),
+        KeyBinding::new(key("alt-2"), ProjectCommand2, outside_terminal),
+        KeyBinding::new(key("alt-3"), ProjectCommand3, outside_terminal),
         KeyBinding::new(key("1"), GoToThread1, outside_terminal),
         KeyBinding::new(key("2"), GoToThread2, outside_terminal),
         KeyBinding::new(key("3"), GoToThread3, outside_terminal),
@@ -308,6 +314,8 @@ pub fn set_menus(cx: &mut App) {
 #[derive(Clone)]
 enum Choice {
     Command(Command),
+    ProjectCommand(u64, String),
+    AddProjectAction(u64, bool),
     Thread(u64),
     Project(Option<usize>),
     AddProject,
@@ -330,7 +338,7 @@ pub(crate) struct Palette {
 
 impl Workspace {
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.settings_modal.is_some() || self.image_lightbox.is_some() {
+        if self.palette.is_some() || self.settings_modal.is_some() || self.image_lightbox.is_some() || self.project_command_modal_open() {
             return;
         }
         self.menu = None;
@@ -361,7 +369,7 @@ impl Workspace {
             Command::Hide => return cx.hide(),
             _ => {}
         }
-        if self.settings_modal.is_some() || self.image_lightbox.is_some() {
+        if self.settings_modal.is_some() || self.image_lightbox.is_some() || self.project_command_modal_open() {
             return;
         }
         self.close_palette(window, cx);
@@ -425,7 +433,7 @@ impl Workspace {
             Command::Back => self.navigate(true, cx),
             Command::Forward => self.navigate(false, cx),
             Command::CloseTab => {
-                if !self.close_focused_terminal(window, cx) {
+                if !self.close_focused_project_command(window, cx) && !self.close_focused_terminal(window, cx) {
                     self.close_active_tab(window, cx);
                 }
             }
@@ -544,6 +552,19 @@ impl Workspace {
                     ));
                 }
             }
+            if let Some(id) = self.selected.filter(|id| self.store.project_of(*id).is_some()) {
+                for (label, app_default) in [("Add project action", false), ("Add app default action", true)] {
+                    if matches(label) {
+                        choices.push((Choice::AddProjectAction(id, app_default), label.into(), None));
+                    }
+                }
+                for (name, shortcut) in self.project_command_choices(id) {
+                    let label = format!("Project command · {name}");
+                    if matches(&label) {
+                        choices.push((Choice::ProjectCommand(id, name), label.into(), shortcut));
+                    }
+                }
+            }
             for (index, id) in self.sidebar_thread_ids().into_iter().take(9).enumerate() {
                 let Some(thread) = self.store.thread(id) else { continue };
                 let label = format!("Go to thread {}: {}", index + 1, thread.title);
@@ -582,6 +603,14 @@ impl Workspace {
             Choice::Command(Command::NewThread) => self.set_palette_step(PaletteStep::Projects, cx),
             Choice::Command(Command::GoTo) => self.set_palette_step(PaletteStep::Threads, cx),
             Choice::Command(command) => self.run(command, window, cx),
+            Choice::ProjectCommand(id, name) => {
+                self.close_palette(window, cx);
+                self.run_project_action(id, &name, window, cx);
+            }
+            Choice::AddProjectAction(id, app_default) => {
+                self.close_palette(window, cx);
+                self.edit_project_commands(id, app_default, window, cx);
+            }
             Choice::Project(project) => {
                 self.close_palette(window, cx);
                 self.new_thread(project, cx);
@@ -687,6 +716,9 @@ impl Workspace {
         root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
             this.open_palette(window, cx);
         }))
+        .on_action(cx.listener(|this, _: &ProjectCommand1, window, cx| this.project_command_shortcut(1, window, cx)))
+        .on_action(cx.listener(|this, _: &ProjectCommand2, window, cx| this.project_command_shortcut(2, window, cx)))
+        .on_action(cx.listener(|this, _: &ProjectCommand3, window, cx| this.project_command_shortcut(3, window, cx)))
         .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_palette(-1, cx)))
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
         .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))

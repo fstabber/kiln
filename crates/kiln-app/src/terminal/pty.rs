@@ -10,13 +10,15 @@ use polling::{Event, PollMode, Poller};
 pub(super) struct OwnedPty {
     inner: Pty,
     reaped: bool,
+    command: bool,
 }
 
 impl OwnedPty {
-    pub fn new(inner: Pty) -> Self {
+    pub fn new(inner: Pty, command: bool) -> Self {
         Self {
             inner,
             reaped: false,
+            command,
         }
     }
 }
@@ -26,7 +28,10 @@ impl Drop for OwnedPty {
         if !self.reaped {
             // SAFETY: this is our child PID. Only this PTY can reap the child,
             // so the PID cannot be reused until the inner PTY is dropped.
-            unsafe { libc::kill(self.inner.child().id() as libc::pid_t, libc::SIGKILL) };
+            let pid = self.inner.child().id() as libc::pid_t;
+            // Command shells are session leaders. Terminate their process group,
+            // so a stopped build or dev server cannot survive the terminal.
+            unsafe { libc::kill(if self.command { -pid } else { pid }, libc::SIGKILL) };
         }
     }
 }

@@ -67,6 +67,11 @@ pub struct Store {
     next_id: u64,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub project_commands: std::collections::BTreeMap<PathBuf, crate::project_commands::LocalCommands>,
+    /// Checkouts created by Kiln that still need their configured setup.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub pending_setup: std::collections::BTreeSet<PathBuf>,
     /// Whether the sidebar hides settled threads.
     #[serde(default)]
     pub settled_collapsed: bool,

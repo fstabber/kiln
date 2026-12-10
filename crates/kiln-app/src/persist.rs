@@ -432,6 +432,9 @@ mod tests {
             context_meter: false,
             auto_compact_tokens: Some(250_000),
             thread_details: true,
+            project_commands: kiln_core::project_commands::CommandConfig::parse(
+                r#"{"commands":[{"name":"Test","command":"cargo test","icon":"test"}]}"#,
+            ).unwrap(),
             open_in: Some("dev.zed.Zed".into()),
             sidebar_width: Some(300),
             panel_width: Some(560),

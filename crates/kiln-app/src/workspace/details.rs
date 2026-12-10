@@ -20,7 +20,7 @@ impl Workspace {
     pub(super) fn corner_buttons(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let details = self.store.settings.thread_details;
         let button = |key, icon, on, label| self.toggle_button(key, icon, on, label);
-        self.toggle_pill()
+        let controls = self.toggle_pill()
             .children(self.terminal_button(thread.id, cx))
             .child(button("toggle-details", Icon::SquareMenu, details, "Thread details  ⌘I")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))))
@@ -28,7 +28,10 @@ impl Workspace {
             .when(self.panel_fits(window) && !self.panel_shown(thread.id, window), |d| {
                 d.child(button("toggle-panel", Icon::PanelRight, false, "Side panel  ⌘B")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))))
-            })
+            });
+        div().flex().flex_shrink_0().items_center().gap_2()
+            .children(self.project_run_control(thread.id, window, cx))
+            .child(controls)
     }
 
     /// The pill the corner toggles sit in.

@@ -337,7 +337,7 @@ impl Workspace {
             Some(Tab::Browser { id: tab, .. }) => {
                 if cfg!(target_os = "macos") {
                     let show = self.settings_modal.is_none() && self.palette.is_none()
-                        && self.image_lightbox.is_none() && self.menu.is_none() && self.resizing.is_none();
+                        && !self.project_command_modal_open() && self.image_lightbox.is_none() && self.menu.is_none() && self.resizing.is_none();
                     div().flex_1().min_h_0().when(show, |d| d.child(crate::browser::panel(*tab, &theme)))
                         .into_any_element()
                 } else {

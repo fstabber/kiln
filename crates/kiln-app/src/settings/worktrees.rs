@@ -165,10 +165,15 @@ impl Workspace {
     /// and the row asks for confirmation instead.
     fn remove_listed_worktree(&mut self, repo: PathBuf, path: PathBuf, discard: bool, cx: &mut Context<Self>) {
         if self.worktree_user(&path).is_some() { return; }
-        if let Some(modal) = &mut self.settings_modal {
-            if !modal.worktrees.removing.insert(path.clone()) {
-                return;
+        if !self.begin_project_command_cleanup(&path, cx) {
+            if let Some(modal) = &mut self.settings_modal {
+                modal.worktrees.errors.insert(path, "Stop the project commands in this worktree before removing it.".into());
             }
+            cx.notify();
+            return;
+        }
+        if let Some(modal) = &mut self.settings_modal {
+            modal.worktrees.removing.insert(path.clone());
             modal.worktrees.errors.remove(&path);
         }
         cx.notify();
@@ -179,6 +184,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let removed = remove.await;
             let _ = this.update(cx, |this, cx| {
+                this.finish_project_command_cleanup(&path, removed.is_ok());
                 if removed.is_ok() {
                     for thread in this.store.projects.iter_mut().flat_map(|p| &mut p.threads) {
                         if matches!(&thread.checkout, Checkout::Worktree { path: at, .. } if at == &path) {

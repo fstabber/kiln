@@ -111,7 +111,7 @@ impl Workspace {
             self.toggle_button(
                 "toggle-terminal",
                 Icon::SquareTerminal,
-                self.terminals.get(&id).is_some_and(|drawer| drawer.visible),
+                self.project_command_visible(id) || self.terminals.get(&id).is_some_and(|drawer| drawer.visible),
                 if cfg!(target_os = "macos") {
                     "Toggle terminal  ⌘J"
                 } else {
@@ -145,6 +145,7 @@ impl Workspace {
     }
 
     pub(crate) fn close_terminals(&mut self, cx: &mut Context<Self>) {
+        self.close_project_commands(cx);
         for (_, drawer) in self.terminals.drain() {
             for shell in drawer.groups.into_iter().flat_map(|group| group.shells) {
                 shell.view.update(cx, |terminal, _| terminal.close());
@@ -237,6 +238,10 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_command_visible(id) {
+            self.hide_project_command(id, window, cx);
+            return;
+        }
         if let Some(drawer) = self.terminals.get_mut(&id) {
             drawer.visible = !drawer.visible;
             if drawer.visible {

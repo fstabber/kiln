@@ -156,6 +156,7 @@ pub struct Settings {
     pub auto_compact_tokens: Option<u64>,
     /// The thread details card floats over the conversation.
     pub thread_details: bool,
+    pub project_commands: crate::project_commands::CommandConfig,
     /// Bundle id of the app folders open in; unset picks the first installed editor.
     pub open_in: Option<String>,
     /// Width of the thread sidebar in pixels, once the user has resized it.
@@ -206,6 +207,7 @@ impl Default for Settings {
             context_meter: true,
             auto_compact_tokens: Some(DEFAULT_AUTO_COMPACT_TOKENS),
             thread_details: false,
+            project_commands: Default::default(),
             open_in: None,
             sidebar_width: None,
             panel_width: None,

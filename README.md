@@ -22,6 +22,7 @@ See [installing and updating](docs/releases.md) for each platform's package and 
 Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code, the local `codex app-server` for Codex, and `opencode acp` for OpenCode. OpenCode decides what to ask about with its own permission rules; Kiln shows and answers those requests.
 
 The command palette (`Cmd+K`, or `Ctrl+K` on Windows and Linux) lists every command. See [keyboard shortcuts](docs/shortcuts.md) for the full set.
+Use [project commands](docs/project-commands.md) to set up worktrees and run builds, tests, and dev servers from Kiln.
 
 ## Privacy
 

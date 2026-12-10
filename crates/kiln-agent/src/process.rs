@@ -27,13 +27,19 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     #[cfg(target_os = "macos")]
     {
         let mut cmd = Command::new(program);
-        if let Some(path) = macos_path::get() {
+        if let Some(path) = shell_path() {
             cmd.env("PATH", path);
         }
         cmd
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     Command::new(program)
+}
+
+/// The PATH Kiln uses when the Mac app was launched outside a terminal.
+#[cfg(target_os = "macos")]
+pub fn shell_path() -> Option<&'static OsStr> {
+    macos_path::get().map(OsString::as_os_str)
 }
 
 /// Where [`command`] finds a bare `program` on `PATH`, or None when it is not
