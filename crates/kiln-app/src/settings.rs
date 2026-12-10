@@ -8,18 +8,18 @@ mod worktrees;
 
 use crate::theme::Theme;
 use crate::tooltip::tip;
-use crate::workspace::{permission_label, Workspace};
+use crate::workspace::{permission_label, Menu, Workspace};
 use crate::{
     assets::{icon, Icon},
     theme::MONO,
 };
 use gpui::{
-    actions, div, prelude::*, px, relative, rgba, transparent_black, AnyElement, App, Context, Div,
+    actions, anchored, deferred, div, prelude::*, px, relative, rgba, transparent_black, AnyElement, App, Context, Div,
     ElementId, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, PathPromptOptions, SharedString,
     Window,
 };
 use kiln_core::{
-    checkout::BranchPrefix, policy::Decision, Agent, Appearance, Fetch, FollowUp, Palette, Settings, Detail,
+    checkout::BranchPrefix, policy::Decision, settings::AgentModel, Agent, Appearance, Fetch, FollowUp, Palette, Settings, Detail,
 };
 use std::time::Duration;
 
@@ -107,6 +107,9 @@ impl Workspace {
         };
         self.prefix_input
             .update(cx, |input, cx| input.set_text(&custom, cx));
+        let instructions = self.store.settings.commit_instructions.clone();
+        self.commit_instructions_input
+            .update(cx, |input, cx| input.set_text(&instructions, cx));
         let focus = cx.focus_handle();
         let previous_focus = window.focused(cx);
         window.focus(&focus, cx);
@@ -147,7 +150,40 @@ impl Workspace {
         });
     }
 
+    /// Keep the typed commit message instructions, and write them once typing pauses.
+    pub(crate) fn keep_commit_instructions(&mut self, cx: &mut Context<Self>) {
+        let typed = self.commit_instructions_input.read(cx).text().to_owned();
+        if self.store.settings.commit_instructions == typed {
+            return;
+        }
+        self.store.settings.commit_instructions = typed;
+        cx.notify();
+        self.commit_instructions_save = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPED_SAVE).await;
+            let _ = this.update(cx, |this, _| this.save());
+        });
+    }
+
+    /// Give the keyboard back to the settings dialog, as a closed menu does.
+    pub(crate) fn focus_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.settings_modal {
+            window.focus(&modal.focus, cx);
+        }
+    }
+
+    /// The commit message model's display name, as the providers name it.
+    fn commit_model_name(&self, chosen: &AgentModel) -> String {
+        let advertised = match (&self.opencode_models, chosen.agent) {
+            (Some(Ok(models)), Agent::OpenCode) => models.iter().find(|m| m.id == chosen.model).map(|m| m.name.clone()),
+            _ => None,
+        };
+        advertised.unwrap_or_else(|| chosen.agent.model_name(&chosen.model).to_owned())
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::CommitModel { .. })) {
+            self.menu = None;
+        }
         // Closing ends the Undo notice, so a removal waiting on it happens now.
         self.finish_worktree_removal(cx);
         if let Some(modal) = self.settings_modal.take() {
@@ -193,7 +229,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let modal = self.settings_modal.as_ref()?;
         if modal.page == Page::Usage { return Some(self.usage_modal(cx)); }
         let theme = self.theme;
@@ -491,6 +527,96 @@ impl Workspace {
             )
         });
 
+        let picking = matches!(self.menu, Some(Menu::CommitModel { .. }));
+        let commit_button = settings_button("commit-model", theme, picking)
+            .gap_1p5()
+            .max_w(px(220.))
+            .map(|d| match &settings.commit_model {
+                Some(chosen) => d
+                    .child(crate::workspace::agent_icon(chosen.agent, 13., theme.text))
+                    .child(div().truncate().child(self.commit_model_name(chosen))),
+                None => d.child("Thread's model"),
+            })
+            .child(icon(Icon::ChevronDown, 13.).text_color(theme.muted))
+            .on_click(cx.listener(|this, _, window, cx| this.open_commit_model_picker(window, cx)));
+        let commit_menu = match self.menu {
+            Some(Menu::CommitModel { agent }) => {
+                let thread = self.selected.and_then(|id| self.store.thread(id));
+                let chosen = settings.commit_model.as_ref()
+                    .filter(|chosen| chosen.agent == agent)
+                    .map(|chosen| chosen.model.clone());
+                Some(self.model_menu(thread, false, agent, chosen, window, cx))
+            }
+            _ => None,
+        };
+        let commit_model = setting_row(
+            Some(row_icon(theme, Icon::Sparkles)),
+            "Commit message model",
+            Some(hint(
+                theme,
+                if settings.commit_model.is_some() {
+                    "Writes every generated commit message, at its lowest effort."
+                } else {
+                    "The thread's model writes the message, at its lowest effort."
+                },
+            )),
+            div()
+                .flex()
+                .gap_1p5()
+                .when(settings.commit_model.is_some(), |d| {
+                    d.child(
+                        settings_button("reset-commit-model", theme, false)
+                            .child("Use thread's")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.settings.commit_model = None;
+                                this.save();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    div().relative().child(commit_button).when_some(commit_menu, |d, menu| {
+                        d.child(self.backdrop(window, cx)).child(
+                            div().absolute().top_0().right_0().child(
+                                deferred(
+                                    anchored()
+                                        .anchor(gpui::Anchor::BottomRight)
+                                        .snap_to_window()
+                                        .child(menu.mb_1()),
+                                )
+                                .with_priority(2),
+                            ),
+                        )
+                    }),
+                ),
+        );
+
+        let commit_instructions = setting_row(
+            Some(row_icon(theme, Icon::GitCommitHorizontal)),
+            "Commit message instructions",
+            Some(hint(
+                theme,
+                "When you commit with an empty message, the commit message model writes one following these.",
+            )),
+            div(),
+        )
+        .child(
+            div()
+                .id("commit-instructions-input")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.commit_instructions_input.focus_handle(cx), cx)
+                }))
+                .min_h(px(56.))
+                .px_2p5()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.window)
+                .text_sm()
+                .child(self.commit_instructions_input.clone()),
+        );
+
         let chosen = crate::open_in::default(&self.apps, settings.open_in.as_deref()).map(|app| app.bundle);
         let open_in = (!self.apps.is_empty()).then(|| {
             setting_row(
@@ -567,7 +693,11 @@ impl Workspace {
                             match ev.keystroke.key.as_str() {
                                 "escape" => {
                                     cx.stop_propagation();
-                                    if !ev.is_held && !this.cancel_worktree_dialog(cx) {
+                                    if matches!(this.menu, Some(Menu::CommitModel { .. })) {
+                                        this.menu = None;
+                                        this.focus_settings(window, cx);
+                                        cx.notify();
+                                    } else if !ev.is_held && !this.cancel_worktree_dialog(cx) {
                                         this.close_settings(window, cx);
                                     }
                                 }
@@ -666,7 +796,7 @@ impl Workspace {
                                         self.provider_settings(cx),
                                     )),
                                     Page::Projects => d
-                                        .child(settings_card(theme, [projects, prefix, fetch]))
+                                        .child(settings_card(theme, [projects, prefix, fetch, commit_model, commit_instructions]))
                                         .child(settings_section(
                                             theme,
                                             "Worktrees",

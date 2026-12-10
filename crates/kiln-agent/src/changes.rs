@@ -1,14 +1,27 @@
 //! Checkout snapshots and commit comparisons, with explicit remote refresh.
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Output,
 };
 
-#[derive(Debug)]
+mod handoff;
+pub use handoff::{
+    checkout_status, commit_reviewed, destinations, transfer_commit, CheckoutStatus, Destination,
+};
+
+#[derive(Debug, Hash)]
 pub struct FileChange {
     pub path: String,
     pub lines: Vec<String>,
+}
+
+/// Identifies the contents shown in the Uncommitted comparison.
+pub fn review_fingerprint(files: &[FileChange]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    files.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
@@ -17,7 +30,9 @@ fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .args(args)
         .output()
 }
@@ -78,7 +93,8 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// The working tree against `base`, including new files.
 fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
-    checked(git(root, &["rev-parse", "--show-toplevel"])?)?;
+    let root = git_path(root, "--show-toplevel")?;
+    let root = root.as_path();
     let mut paths = checked(git(
         root,
         &[
@@ -104,11 +120,13 @@ fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
             git(
                 root,
                 &[
+                    "--literal-pathspecs",
                     "diff",
                     "--no-ext-diff",
                     "--no-textconv",
                     "--no-renames",
                     "--no-color",
+                    "--full-index",
                     base,
                     "--",
                     path,
@@ -122,6 +140,7 @@ fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
                     "--no-ext-diff",
                     "--no-textconv",
                     "--no-color",
+                    "--full-index",
                     "--no-index",
                     "--",
                     "/dev/null",
@@ -143,6 +162,20 @@ fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
         });
     }
     Ok(files)
+}
+
+fn git_path(root: &Path, option: &str) -> io::Result<PathBuf> {
+    let mut path = checked(git(root, &["rev-parse", "--path-format=absolute", option])?)?;
+    if path.last() == Some(&b'\n') {
+        path.pop();
+    }
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        Ok(PathBuf::from(OsString::from_vec(path)))
+    }
+    #[cfg(not(unix))]
+    Ok(PathBuf::from(String::from_utf8(path).map_err(io::Error::other)?))
 }
 
 /// Only `WorkingTree` and `Branch` include uncommitted files. A `None` ref is chosen automatically: the default branch for `Branch`, the

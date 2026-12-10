@@ -421,6 +421,11 @@ mod tests {
             web: Decision::Deny,
             branch_prefix: kiln_core::checkout::BranchPrefix::Custom("me".into()),
             fetch: kiln_core::Fetch::Always,
+            commit_instructions: "Write in English.".into(),
+            commit_model: Some(kiln_core::settings::AgentModel {
+                agent: kiln_core::Agent::Claude,
+                model: "claude-haiku-5-5".into(),
+            }),
             follow_up: kiln_core::FollowUp::Steer,
             detail: kiln_core::Detail::Answers,
             slash_skills: false,

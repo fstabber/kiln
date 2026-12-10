@@ -2,6 +2,7 @@
 
 use crate::checkout::BranchPrefix;
 use crate::policy::{Decision, PermissionMode, Policy};
+use crate::Agent;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -141,6 +142,10 @@ pub struct Settings {
     pub branch_prefix: BranchPrefix,
     /// Fetching before a new worktree is made.
     pub fetch: Fetch,
+    /// What the agent is told when it writes a commit message the user left empty.
+    pub commit_instructions: String,
+    /// The model that writes those commit messages; unset uses the thread's.
+    pub commit_model: Option<AgentModel>,
     /// What Enter does with a message typed while a turn runs.
     pub follow_up: FollowUp,
     /// How much tool activity the conversation shows.
@@ -172,6 +177,13 @@ pub struct Settings {
     pub check_for_updates: bool,
 }
 
+/// A model of a particular agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModel {
+    pub agent: Agent,
+    pub model: String,
+}
+
 /// A window's position and size in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowFrame {
@@ -199,6 +211,8 @@ impl Default for Settings {
             web: Policy::default().network,
             branch_prefix: BranchPrefix::default(),
             fetch: Fetch::default(),
+            commit_instructions: String::new(),
+            commit_model: None,
             follow_up: FollowUp::default(),
             detail: Detail::default(),
             slash_skills: true,

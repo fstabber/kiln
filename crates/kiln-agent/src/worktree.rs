@@ -324,12 +324,12 @@ pub fn list(repo: &Path, root: &Path) -> io::Result<Vec<Listed>> {
 
 /// All Git-registered worktrees, including ones created outside Kiln.
 pub fn list_all(repo: &Path) -> io::Result<Vec<Listed>> {
-    let out = run(git(repo).args(["worktree", "list", "--porcelain"]))?;
+    let out = run(git(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
     let mut trees = vec![];
-    for record in out.split("\n\n") {
+    for record in out.split("\0\0") {
         let mut path = None;
         let mut branch = None;
-        for line in record.lines() {
+        for line in record.split('\0') {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(PathBuf::from(p));
             } else if let Some(b) = line.strip_prefix("branch ") {

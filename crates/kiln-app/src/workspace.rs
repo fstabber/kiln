@@ -194,6 +194,7 @@ pub struct Workspace {
     pub(crate) input: Entity<TextInput>,
     /// The custom branch prefix in the settings dialog.
     pub(crate) prefix_input: Entity<TextInput>,
+    pub(crate) commit_instructions_input: Entity<TextInput>,
     focus: FocusHandle,
     /// Palette for the current appearance preference, refreshed every render.
     pub(crate) theme: Theme,
@@ -292,6 +293,7 @@ pub struct Workspace {
     recalled: Option<Recalled>,
     /// The pending write of a typed branch prefix.
     pub(crate) prefix_save: Task<()>,
+    pub(crate) commit_instructions_save: Task<()>,
     /// The last thread action, while it can be undone.
     undo: Option<undo::Undo>,
     undo_serial: u64,
@@ -311,6 +313,8 @@ impl Drop for Workspace {
 pub(crate) enum Menu {
     NewThread,
     Model { agent: Agent },
+    /// The model that writes commit messages, chosen in Settings.
+    CommitModel { agent: Agent },
     Effort,
     Permissions,
     Project,
@@ -532,6 +536,15 @@ impl Workspace {
             }
         })
         .detach();
+        let commit_instructions_input = cx.new(|cx| {
+            TextInput::new("Such as: use Conventional Commits and add a short body", window, cx)
+        });
+        cx.subscribe(&commit_instructions_input, |this, _, ev, cx| {
+            if let InputEvent::Changed = ev {
+                this.keep_commit_instructions(cx);
+            }
+        })
+        .detach();
         let palette_input =
             cx.new(|cx| TextInput::new("Type a command or a thread", window, cx));
         cx.subscribe_in(&palette_input, window, |this, _, ev, window, cx| match ev {
@@ -617,6 +630,7 @@ impl Workspace {
             panel_focus: cx.focus_handle(),
             input,
             prefix_input,
+            commit_instructions_input,
             focus: cx.focus_handle(),
             theme,
             settings_modal: None,
@@ -678,6 +692,7 @@ impl Workspace {
             attachment_errors: HashMap::new(),
             recalled: None,
             prefix_save: Task::ready(()),
+            commit_instructions_save: Task::ready(()),
             undo: None,
             undo_serial: 0,
             confirm_delete: None,
@@ -2480,11 +2495,11 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
-        if matches!(menu, Menu::Model { .. }) {
+        if matches!(menu, Menu::Model { .. } | Menu::CommitModel { .. }) {
             self.reset_model_scroll();
         }
         self.menu = (self.menu != Some(menu)).then_some(menu);
-        if let Some(Menu::Model { agent: Agent::OpenCode, .. }) = self.menu {
+        if let Some(Menu::Model { agent: Agent::OpenCode } | Menu::CommitModel { agent: Agent::OpenCode }) = self.menu {
             self.load_opencode_models(cx);
         }
         self.icon_rejected = false;
@@ -2496,7 +2511,9 @@ impl Workspace {
     pub(crate) fn backdrop(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.menu = None;
+            if matches!(this.menu.take(), Some(Menu::CommitModel { .. })) {
+                this.focus_settings(window, cx);
+            }
             // The menu that held the keyboard is going away.
             if this.menu_focus.is_focused(window) {
                 window.focus(&this.input.focus_handle(cx), cx);
@@ -2719,7 +2736,7 @@ impl Render for Workspace {
         });
         self.update_project_command_terminals(cx);
         let project_input = self.project_actions.editor.iter().flat_map(|editor| [&editor.name, &editor.command, &editor.preview_url]);
-        for input in [&self.input, &self.prefix_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input].into_iter().chain(project_input) {
+        for input in [&self.input, &self.prefix_input, &self.commit_instructions_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input].into_iter().chain(project_input) {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),
@@ -2763,7 +2780,7 @@ impl Render for Workspace {
             })
             .children(self.host().and_then(|id| self.inspector(id, window, cx)))
             .children(self.delete_dialog(cx))
-            .children(self.render_settings(cx))
+            .children(self.render_settings(window, cx))
             .children(self.render_palette(cx))
             .children(self.project_command_editor(cx))
             .children(self.project_command_review(cx))

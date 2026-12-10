@@ -9,6 +9,7 @@ use gpui::{
     Context, DispatchPhase, Focusable, FontWeight, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollStrategy, SharedString, Window,
 };
+use kiln_core::settings::AgentModel;
 use kiln_core::{Agent, Status, Thread};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -258,9 +259,16 @@ impl Workspace {
         }
     }
 
+    /// The commit message model the Settings picker shows as chosen for `agent`.
+    fn commit_model_selected(&self, agent: Agent) -> Option<String> {
+        self.store.settings.commit_model.as_ref()
+            .filter(|chosen| chosen.agent == agent)
+            .map(|chosen| chosen.model.clone())
+    }
+
     /// The agent's models as (id, name), preferring what it advertised at runtime.
-    fn model_source(&self, thread: &Thread, agent: Agent) -> Option<Vec<(String, String)>> {
-        let advertised = if agent == thread.agent && !thread.choices.is_empty() {
+    fn model_source(&self, thread: Option<&Thread>, agent: Agent) -> Option<Vec<(String, String)>> {
+        let advertised = if let Some(thread) = thread.filter(|thread| agent == thread.agent && !thread.choices.is_empty()) {
             Some(&thread.choices)
         } else if agent == Agent::OpenCode {
             match &self.opencode_models {
@@ -276,7 +284,7 @@ impl Workspace {
         })
     }
 
-    fn model_catalog(&self, thread: &Thread, agent: Agent) -> Option<Rc<Catalog>> {
+    fn model_catalog(&self, thread: Option<&Thread>, agent: Agent) -> Option<Rc<Catalog>> {
         let source = self.model_source(thread, agent)?;
         let mut hasher = DefaultHasher::new();
         agent.label().hash(&mut hasher);
@@ -303,19 +311,27 @@ impl Workspace {
         chosen.or_else(|| rows.iter().position(|row| matches!(row, Row::Model(_))))
     }
 
-    fn model_rows(&self, cx: &Context<Self>) -> Option<(Thread, Agent, Rc<Catalog>, Vec<Row>)> {
-        let thread = self.selected.and_then(|id| self.store.thread(id))?.clone();
-        let agent = self.picker_agent(&thread);
-        let catalog = self.model_catalog(&thread, agent)?;
+    /// The open picker's rows: the thread it changes (none for the commit
+    /// message model), its provider, the chosen model and the catalog.
+    #[allow(clippy::type_complexity)]
+    fn model_rows(&self, cx: &Context<Self>) -> Option<(Option<u64>, Agent, Option<String>, Rc<Catalog>, Vec<Row>)> {
+        let thread = self.selected.and_then(|id| self.store.thread(id));
+        let (target, agent, selected) = match self.menu {
+            Some(Menu::CommitModel { agent }) => (None, agent, self.commit_model_selected(agent)),
+            _ => {
+                let thread = thread?;
+                (Some(thread.id), self.picker_agent(thread), Some(thread.model().to_owned()))
+            }
+        };
+        let catalog = self.model_catalog(thread, agent)?;
         let rows = catalog.rows(self.model_search.read(cx).text());
-        Some((thread, agent, catalog, rows))
+        Some((target, agent, selected, catalog, rows))
     }
 
     pub(super) fn move_model_highlight(&mut self, step: isize, cx: &mut Context<Self>) {
-        let Some((thread, _, catalog, rows)) = self.model_rows(cx) else { return };
-        let selected = Some(thread.model());
+        let Some((_, _, selected, catalog, rows)) = self.model_rows(cx) else { return };
         let searching = !self.model_search.read(cx).text().trim().is_empty();
-        let Some(start) = self.model_highlighted(&rows, &catalog, selected, searching) else { return };
+        let Some(start) = self.model_highlighted(&rows, &catalog, selected.as_deref(), searching) else { return };
         let mut index = start as isize;
         loop {
             index += step;
@@ -333,22 +349,50 @@ impl Workspace {
 
     /// Choose the highlighted model, as Enter in the search field does.
     pub(super) fn choose_highlighted_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((thread, agent, catalog, rows)) = self.model_rows(cx) else { return };
-        let Some(Row::Model(index)) = self.model_highlighted(&rows, &catalog, Some(thread.model()), !self.model_search.read(cx).text().trim().is_empty()).map(|row| rows[row]) else {
+        let Some((target, agent, selected, catalog, rows)) = self.model_rows(cx) else { return };
+        let Some(Row::Model(index)) = self.model_highlighted(&rows, &catalog, selected.as_deref(), !self.model_search.read(cx).text().trim().is_empty()).map(|row| rows[row]) else {
             return;
         };
         let model = catalog.models[index].id.clone();
-        self.choose_model_row(thread.id, agent, &model, window, cx);
+        self.choose_model_row(target, agent, &model, window, cx);
     }
 
-    fn choose_model_row(&mut self, thread: u64, agent: Agent, model: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give the thread the model, or with no thread make it the commit message model.
+    fn choose_model_row(&mut self, target: Option<u64>, agent: Agent, model: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.set_model(thread, agent, model, cx);
-        window.focus(&self.input.focus_handle(cx), cx);
+        match target {
+            Some(thread) => {
+                self.set_model(thread, agent, model, cx);
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
+            None => {
+                self.store.settings.commit_model = Some(AgentModel { agent, model: model.to_owned() });
+                self.save();
+                self.focus_settings(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Open the model picker that chooses the commit message model.
+    pub(crate) fn open_commit_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.menu, Some(Menu::CommitModel { .. })) {
+            self.menu = None;
+            self.focus_settings(window, cx);
+            return cx.notify();
+        }
+        let agent = self.store.settings.commit_model.as_ref().map(|chosen| chosen.agent)
+            .or_else(|| self.selected.and_then(|id| self.store.thread(id)).map(|thread| thread.agent))
+            .unwrap_or_default();
+        self.toggle_menu(Menu::CommitModel { agent }, cx);
+        self.model_menu_opened(window, cx);
     }
 
     fn switch_picker_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Some(Menu::Model { agent });
+        self.menu = Some(match self.menu {
+            Some(Menu::CommitModel { .. }) => Menu::CommitModel { agent },
+            _ => Menu::Model { agent },
+        });
         self.reset_model_scroll();
         self.model_highlight.set(FIRST_MATCH);
         self.model_reveal.set(true);
@@ -371,10 +415,27 @@ impl Workspace {
         if self.menu != Some(state) {
             return self.footer_picker(button, None, window, cx);
         }
+        let selected = (agent == thread.agent).then(|| thread.model().to_owned());
+        let menu = self.model_menu(Some(thread), true, agent, selected, window, cx);
+        self.footer_picker(button, Some(menu), window, cx)
+    }
 
+    /// The picker's menu: search, providers, and the chosen provider's models.
+    /// For a thread it changes that thread's model; otherwise it chooses the
+    /// commit message model, and `thread` only lends the models it advertised.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn model_menu(
+        &self,
+        thread: Option<&Thread>,
+        for_thread: bool,
+        agent: Agent,
+        selected: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
         let catalog = self.model_catalog(thread, agent);
         let rows = Rc::new(catalog.as_ref().map(|catalog| catalog.rows(self.model_search.read(cx).text())).unwrap_or_default());
-        let selected = (agent == thread.agent).then(|| thread.model().to_owned());
         let highlight = catalog.as_ref().and_then(|catalog| self.model_highlighted(&rows, catalog, selected.as_deref(), !self.model_search.read(cx).text().trim().is_empty()));
         if self.model_reveal.take() {
             if let Some(row) = highlight {
@@ -399,16 +460,16 @@ impl Workspace {
             .border_r_1().border_color(theme.border)
             .children(Agent::ALL.map(|provider| {
                 let missing = self.provider_missing(provider);
-                let unavailable = thread.status == Status::Running && provider != thread.agent;
+                let unavailable = for_thread && thread.is_some_and(|thread| thread.status == Status::Running && provider != thread.agent);
                 let count = if missing {
                     "Not installed".to_owned()
-                } else if provider == Agent::OpenCode && !(provider == thread.agent && !thread.choices.is_empty()) {
+                } else if let Some(thread) = thread.filter(|thread| provider == thread.agent && !thread.choices.is_empty()) {
+                    thread.choices.len().to_string()
+                } else if provider == Agent::OpenCode {
                     match &self.opencode_models {
                         Some(Ok(models)) => models.len().to_string(),
                         _ => String::new(),
                     }
-                } else if provider == thread.agent && !thread.choices.is_empty() {
-                    thread.choices.len().to_string()
                 } else {
                     provider.models().len().to_string()
                 };
@@ -441,12 +502,12 @@ impl Workspace {
             notice("No matching models".into(), theme.muted).into_any_element()
         } else {
             let catalog = catalog.clone().expect("rows come from a catalog");
-            let thread_id = thread.id;
+            let target = thread.filter(|_| for_thread).map(|thread| thread.id);
             let row_count = rows.len();
             let list_rows = rows.clone();
             let overflows = px(MENU_ROW_HEIGHT * row_count as f32) > list_height;
             let list = uniform_list("model-list", row_count, cx.processor(move |this, range: Range<usize>, _, cx| {
-                range.map(|row| this.model_list_row(&catalog, list_rows[row], row, highlight, selected.as_deref(), thread_id, agent, cx))
+                range.map(|row| this.model_list_row(&catalog, list_rows[row], row, highlight, selected.as_deref(), target, agent, cx))
                     .collect::<Vec<_>>()
             }))
             .track_scroll(&self.model_scroll)
@@ -458,7 +519,7 @@ impl Workspace {
                 .into_any_element()
         };
 
-        let switching = !missing && agent != thread.agent && !thread.can_change_agent();
+        let switching = thread.filter(|thread| for_thread && !missing && agent != thread.agent && !thread.can_change_agent());
         let hint_id = catalog.as_ref().zip(highlight).and_then(|(catalog, row)| match rows.get(row) {
             Some(Row::Model(index)) => Some(catalog.models[*index].id.clone()),
             _ => None,
@@ -469,23 +530,22 @@ impl Workspace {
             .child("Enter choose")
             .child("Esc close")
             .child(div().flex_1())
-            .when(switching, |d| d.child(div().text_color(theme.warn).child(if thread.status == Status::Running {
+            .when_some(switching, |d, thread| d.child(div().text_color(theme.warn).child(if thread.status == Status::Running {
                 "Switch providers after this turn".to_owned()
             } else {
                 format!("Continues this thread in {}", agent.name())
             })))
-            .when(!switching, |d| d.when_some(hint_id, |d, id| {
+            .when(switching.is_none(), |d| d.when_some(hint_id, |d, id| {
                 d.child(div().max_w(px(260.)).truncate().font_family("monospace").child(id))
             }));
 
-        let menu = self.menu_surface("model-menu").w(px(PICKER_WIDTH)).p_0().overflow_hidden()
+        self.menu_surface("model-menu").w(px(PICKER_WIDTH)).p_0().overflow_hidden()
             .key_context("ModelPicker")
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_model_highlight(-1, cx)))
             .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_model_highlight(1, cx)))
             .child(search)
             .child(div().flex().h(list_height).child(rail).child(div().flex_1().min_w_0().h_full().child(list)))
-            .child(footer);
-        self.footer_picker(button, Some(menu), window, cx)
+            .child(footer)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -496,7 +556,7 @@ impl Workspace {
         index: usize,
         highlight: Option<usize>,
         selected: Option<&str>,
-        thread: u64,
+        thread: Option<u64>,
         agent: Agent,
         cx: &mut Context<Self>,
     ) -> AnyElement {

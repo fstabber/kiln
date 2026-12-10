@@ -3,7 +3,10 @@ use gpui::{AnyElement, Hsla};
 use crate::tooltip::tip;
 use assets::Icon;
 use gpui::Anchor;
-use kiln_agent::changes::{BranchStatus, Comparison, FileChange};
+use kiln_agent::changes::{self as git, BranchStatus, CheckoutStatus, Comparison, FileChange};
+
+mod handoff;
+use handoff::Handoff;
 
 pub(super) struct Changes {
     pub root: Option<PathBuf>,
@@ -12,6 +15,8 @@ pub(super) struct Changes {
     init_task: Task<()>,
     comparison: Comparison,
     pub status: BranchStatus,
+    checkout: Option<CheckoutStatus>,
+    handoff: Handoff,
     fetching: bool,
     fetched: Option<std::time::Instant>,
     fetch_task: Task<()>,
@@ -36,6 +41,8 @@ impl Changes {
             init_task: Task::ready(()),
             comparison: Comparison::WorkingTree,
             status: BranchStatus::default(),
+            checkout: None,
+            handoff: Handoff::default(),
             fetching: false,
             fetched: None,
             fetch_task: Task::ready(()),
@@ -64,6 +71,8 @@ impl Changes {
             self.repository = None;
             self.comparison = Comparison::WorkingTree;
             self.status = BranchStatus::default();
+            self.checkout = None;
+            self.handoff.clear();
             self.fetched = None;
             self.files.clear();
             self.file_list.reset(0);
@@ -116,15 +125,21 @@ impl Workspace {
                 } else {
                     BranchStatus::default()
                 };
-                (repository.ok(), result, status, root, comparison)
+                let checkout = if matches!(repository, Ok(true)) {
+                    git::checkout_status(&root).ok()
+                } else {
+                    None
+                };
+                (repository.ok(), result, status, checkout, root, comparison)
             });
         self.changes.load = cx.spawn(async move |this, cx| {
-            let (repository, result, status, root, comparison) = read.await;
+            let (repository, result, status, checkout, root, comparison) = read.await;
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.changes;
                 if state.root.as_ref() != Some(&root) || state.comparison != comparison { return; }
                 state.repository = repository;
                 state.status = status;
+                state.checkout = checkout;
                 let selected = state.files.get(state.selected).map(|f| f.path.clone());
                 match result {
                     Ok((files, rows, counts)) => {
@@ -350,6 +365,7 @@ impl Workspace {
     }
 
     pub(super) fn select_comparison(&mut self, comparison: Comparison, cx: &mut Context<Self>) {
+        self.changes.handoff.clear();
         self.changes.files.clear();
         self.changes.rows.clear();
         self.changes.counts.clear();
@@ -614,7 +630,7 @@ impl Workspace {
 
         // Where the changes go from and to, in grey: `feature → origin/main`.
         let status = &state.status;
-        let branch = state.root.as_ref().and_then(|root| self.branches.get(root)).cloned().unwrap_or_else(|| "HEAD".into());
+        let branch = state.checkout.as_ref().and_then(|status| status.branch.clone()).unwrap_or_else(|| "HEAD".into());
         let base_open = self.menu == Some(Menu::ComparisonBase);
         let base_button = |label: String, cx: &mut Context<Self>| {
             let button = div().id("comparison-base").flex().items_center().gap_1().min_w_0().h(px(28.)).px_1p5().rounded_md()
@@ -678,6 +694,7 @@ impl Workspace {
             .min_h_0()
             .flex_shrink_0()
             .bg(theme.window)
+            .child(self.changes_handoff(window, cx))
             .child(controls)
             .when(diff_path.is_none() && !state.files.is_empty(), |d| {
                 d.child(header(
