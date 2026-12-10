@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.7](https://github.com/fstabber/kiln/compare/v0.1.6...v0.1.7) (2026-12-10)
+
+
+### Features
+
+* **app:** add trusted project actions ([ace9ad3](https://github.com/fstabber/kiln/commit/ace9ad31cb97f76572acf6b529eed4a4f57e9a4f))
+* **app:** commit reviewed changes and hand them off between checkouts ([bc391c2](https://github.com/fstabber/kiln/commit/bc391c28672f5675a7bf3337ac56af9e2869b967))
+
+
+### Fixes
+
+* **app:** improve image attachments in chat ([96b24af](https://github.com/fstabber/kiln/commit/96b24afde219905480938d8424c823cc7d77a7d6))
+
+
+### Performance
+
+* **nix:** speed up Kiln installs and updates ([678851b](https://github.com/fstabber/kiln/commit/678851b0abf19535a21f6073db75bdf9a0c25dee))
+
 ## [0.1.6](https://github.com/fstabber/kiln/compare/v0.1.5...v0.1.6) (2026-12-08)
 
 
