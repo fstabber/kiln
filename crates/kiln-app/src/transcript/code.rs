@@ -1,7 +1,11 @@
 //! Bounded syntax coloring for fenced code, cached independently of frame rendering.
 use crate::theme::{Theme, MONO};
-use gpui::{font, rgb, SharedString, StyledText, TextRun};
-use std::{cell::RefCell, collections::VecDeque, sync::OnceLock};
+use gpui::{
+    canvas, fill, font, point, prelude::*, px, rgb, size, Bounds, CursorStyle, DispatchPhase,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    SharedString, StyledText, TextRun, Window,
+};
+use std::{cell::{Cell, RefCell}, collections::VecDeque, rc::Rc, sync::OnceLock};
 use syntect::{
     easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet, util::LinesWithEndings,
 };
@@ -16,6 +20,85 @@ struct Cached {
 }
 thread_local! {
     static CACHE: RefCell<VecDeque<Cached>> = const { RefCell::new(VecDeque::new()) };
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Scroll {
+    pub handle: ScrollHandle,
+    grab: Rc<Cell<Option<Pixels>>>,
+}
+
+impl Scroll {
+    pub(super) fn bar(self, theme: Theme) -> impl IntoElement {
+        let Self { handle, grab } = self;
+        canvas(
+            {
+                let handle = handle.clone();
+                move |bounds, window, _| {
+                    (handle.max_offset().x > px(0.) && bounds.size.width > px(16.))
+                        .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                }
+            },
+            move |bounds, hitbox, window, _| {
+                let Some(hitbox) = hitbox else { return };
+                let overflow = handle.max_offset().x;
+                let viewport = handle.bounds().size.width;
+                let width = bounds.size.width;
+                let thumb_width = (width * (viewport / (viewport + overflow))).max(px(16.));
+                let travel = width - thumb_width;
+                let left = bounds.left();
+                let thumb_left = left + travel * (-handle.offset().x / overflow);
+                let mut thumb = fill(
+                    Bounds::new(point(thumb_left, bounds.bottom() - px(7.)), size(thumb_width, px(3.))),
+                    theme.muted.alpha(if grab.get().is_some() || hitbox.is_hovered(window) { 0.85 } else { 0.56 }),
+                );
+                thumb.corner_radii = px(1.5).into();
+                window.paint_quad(thumb);
+                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+
+                let scroll_to = move |x: Pixels, anchor: Pixels, window: &mut Window| {
+                    let progress = ((x - left - anchor) / travel).clamp(0., 1.);
+                    handle.set_offset(point(-overflow * progress, px(0.)));
+                    window.refresh();
+                };
+                let drag_scroll = scroll_to.clone();
+                let start_grab = grab.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || event.button != MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let within_thumb = event.position.x - thumb_left;
+                    let anchor = if (px(0.)..=thumb_width).contains(&within_thumb) {
+                        within_thumb
+                    } else {
+                        thumb_width / 2.
+                    };
+                    start_grab.set(Some(anchor));
+                    scroll_to(event.position.x, anchor, window);
+                    cx.stop_propagation();
+                });
+                let moving_grab = grab.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
+                        if let Some(anchor) = moving_grab.get() {
+                            drag_scroll(event.position.x, anchor, window);
+                            cx.stop_propagation();
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left
+                        && grab.take().is_some()
+                    {
+                        window.refresh();
+                    }
+                });
+            },
+        )
+        .absolute().left_4().right_4().bottom_0().h(px(12.))
+    }
 }
 
 pub fn render(language: &str, text: SharedString, theme: Theme) -> StyledText {

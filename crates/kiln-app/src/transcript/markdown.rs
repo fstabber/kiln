@@ -420,8 +420,11 @@ impl Painter<'_> {
         let icon = if copied { assets::Icon::Check } else { assets::Icon::Copy };
         let tooltip = if copied { "Copied" } else { "Copy code" };
         let scroll_id = self.id("code-scroll");
+        let scroll = self.window
+            .use_keyed_state(scroll_id.clone(), self.cx, |_, _| super::code::Scroll::default())
+            .read(self.cx).clone();
         let styled = super::code::render(language, code.clone(), theme);
-        self.document.track(code.clone(), &styled, Vec::new());
+        self.document.track_code(code.clone(), &styled, scroll.handle.clone());
         let language = if language.is_empty() { "code" } else { language };
         div().flex().flex_col().w_full().min_w_0().my_1().rounded(px(8.)).bg(theme.fill)
             .overflow_hidden()
@@ -439,10 +442,16 @@ impl Painter<'_> {
                     ),
             )
             .child(
-                div().id(scroll_id).w_full().overflow_x_scroll()
-                    .child(div().px_4().pt_1().pb_4().font_family(MONO).text_size(px(13.))
-                        .line_height(relative(1.65)).whitespace_nowrap()
-                        .text_color(theme.text).child(styled)),
+                div().relative().w_full()
+                    .child(
+                        div().id(scroll_id).flex().w_full().overflow_x_scroll()
+                            .track_scroll(&scroll.handle)
+                            .child(div().flex_shrink_0().flex_grow_1().px_4().pt_1().pb_4()
+                                .font_family(MONO).text_size(px(13.))
+                                .line_height(relative(1.65)).whitespace_nowrap()
+                                .text_color(theme.text).child(styled)),
+                    )
+                    .child(scroll.bar(theme)),
             )
     }
 

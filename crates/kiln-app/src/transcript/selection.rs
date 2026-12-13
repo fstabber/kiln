@@ -3,8 +3,8 @@
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, CursorStyle,
     DispatchPhase, Div, FocusHandle, Hitbox, HitboxBehavior, Hsla, KeyBinding, LineLayout,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
-    TextLayout, Window,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
+    StyledText, TextLayout, Window,
 };
 use super::find::Highlight;
 use crate::{assets, theme::Theme};
@@ -14,6 +14,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 gpui::actions!(transcript, [FocusCite]);
 
@@ -215,6 +216,7 @@ struct Fragment {
     text: SharedString,
     layout: TextLayout,
     chips: Vec<(Range<usize>, String)>,
+    scroll: Option<ScrollHandle>,
 }
 
 impl Document {
@@ -279,11 +281,26 @@ impl Document {
         styled: &StyledText,
         chips: Vec<(Range<usize>, String)>,
     ) {
+        self.push_fragment(text, styled, chips, None);
+    }
+
+    pub fn track_code(&mut self, text: SharedString, styled: &StyledText, scroll: ScrollHandle) {
+        self.push_fragment(text, styled, Vec::new(), Some(scroll));
+    }
+
+    fn push_fragment(
+        &mut self,
+        text: SharedString,
+        styled: &StyledText,
+        chips: Vec<(Range<usize>, String)>,
+        scroll: Option<ScrollHandle>,
+    ) {
         if !text.is_empty() {
             self.fragments.push(Fragment {
                 text,
                 layout: styled.layout().clone(),
                 chips,
+                scroll,
             });
         }
     }
@@ -317,15 +334,23 @@ impl Document {
                 move |event, window, cx| {
                     let hit = fragments
                         .iter()
-                        .any(|f| f.layout.bounds().contains(&event.position));
-                    if hit {
-                        let at = locate(&fragments, event.position);
+                        .position(|f| f.visible_bounds().contains(&event.position));
+                    if let Some(fragment) = hit {
+                        let hit = &fragments[fragment];
+                        let at = locate_in(fragment, hit, event.position);
+                        let multi_click = event.click_count > 1 && hit.scroll.is_some();
+                        let (anchor, head) = if multi_click {
+                            let range = code_selection(&hit.text, at.byte, event.click_count);
+                            (Position { byte: range.start, ..at }, Position { byte: range.end, ..at })
+                        } else {
+                            (at, at)
+                        };
                         *selection.active.borrow_mut() = Some(Drag {
                             message,
-                            anchor: at,
-                            head: at,
-                            pressed: true,
-                            moved: false,
+                            anchor,
+                            head,
+                            pressed: !multi_click,
+                            moved: multi_click,
                             fragments: fragments.clone(),
                         });
                         selection.focus.focus(window, cx);
@@ -359,7 +384,10 @@ impl Document {
                             rows.clear();
                             for fragment in fragments.iter() {
                                 fragment.rows(|_, _, _, bounds| {
-                                    rows.push(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                                    let bounds = fragment.clip(bounds);
+                                    if !bounds.is_empty() {
+                                        rows.push(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                                    }
                                 });
                             }
                         }
@@ -393,7 +421,7 @@ impl Document {
                                 }
                             }
                         }
-                        let left = fragments.iter().map(|f| f.layout.bounds().left()).min().unwrap_or(bounds.left());
+                        let left = fragments.iter().map(|f| f.visible_bounds().left()).min().unwrap_or(bounds.left());
                         selection.extent.set(extent.map(|(top, bottom)| (top, bottom, left)));
                         if !drag.pressed {
                             return;
@@ -527,7 +555,7 @@ fn locate(fragments: &[Fragment], at: Point<Pixels>) -> Position {
         .iter()
         .enumerate()
         .min_by_key(|(_, f)| {
-            let bounds = f.layout.bounds();
+            let bounds = f.visible_bounds();
             let dy = (bounds.top() - at.y)
                 .max(at.y - bounds.bottom())
                 .max(px(0.));
@@ -537,6 +565,10 @@ fn locate(fragments: &[Fragment], at: Point<Pixels>) -> Position {
             (dy, dx)
         })
         .expect("a selectable message has text");
+    locate_in(fragment, hit, at)
+}
+
+fn locate_in(fragment: usize, hit: &Fragment, at: Point<Pixels>) -> Position {
     let origin = hit.layout.bounds().origin;
     let height = hit.layout.line_height();
     let mut top = origin.y;
@@ -565,7 +597,30 @@ fn locate(fragments: &[Fragment], at: Point<Pixels>) -> Position {
     }
 }
 
+fn code_selection(text: &str, byte: usize, clicks: usize) -> Range<usize> {
+    let byte = text.floor_char_boundary(byte.min(text.len()));
+    let start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[byte..].find('\n').map_or(text.len(), |i| byte + i);
+    if clicks == 2 && start < end {
+        let at = (byte - start).min(end - start - 1);
+        if let Some((offset, word)) = text[start..end].split_word_bound_indices()
+            .find(|&(offset, word)| at < offset + word.len())
+        {
+            return start + offset..start + offset + word.len();
+        }
+    }
+    start..end
+}
+
 impl Fragment {
+    fn visible_bounds(&self) -> Bounds<Pixels> {
+        self.clip(self.layout.bounds())
+    }
+
+    fn clip(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.scroll.as_ref().map_or(bounds, |scroll| bounds.intersect(&scroll.bounds()))
+    }
+
     /// Visits each visual row of the text with its line's layout, the line's
     /// byte offset in the fragment, the row's byte range within the line, and
     /// the bounds of the row's glyphs.
@@ -603,11 +658,13 @@ impl Fragment {
             if start < end {
                 let left = layout.x_for_index(start) - layout.x_for_index(row.start);
                 let right = layout.x_for_index(end) - layout.x_for_index(row.start);
-                let bounds = Bounds::new(
+                let bounds = self.clip(Bounds::new(
                     point(bounds.left() + left, bounds.top()),
                     size(right - left, bounds.size.height),
-                );
-                window.paint_quad(fill(bounds, color));
+                ));
+                if !bounds.is_empty() {
+                    window.paint_quad(fill(bounds, color));
+                }
                 first.get_or_insert(bounds);
                 bottom = bounds.bottom();
             }
