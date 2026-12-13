@@ -49,6 +49,8 @@ const GOAL_POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 20
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
+    /// Not used: OpenCode does not take Kiln's MCP tools, so it cannot ask for secrets.
+    pub secrets: Option<PathBuf>,
     pub dir: PathBuf,
     pub prompt: String,
     pub attachments: Vec<Attachment>,
@@ -793,7 +795,7 @@ mod tests {
 
     fn turn() -> Turn {
         Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: std::env::current_dir().unwrap().canonicalize().unwrap(),
             prompt: "Continue.".into(),
             attachments: vec![],
@@ -1183,7 +1185,7 @@ mod tests {
         let mut resume = None;
         for (prompt, expected) in [("Reply with the single word: ok", "ok"), ("Reply with the single word: two", "two")] {
             let turn = Turn {
-                browser_socket: None,
+                browser_socket: None, secrets: None,
                 dir: dir.clone(),
                 prompt: prompt.into(),
                 attachments: vec![],
@@ -1229,7 +1231,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let objective = "reply with the single word pineapple, then you are done";
         let turn = Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: dir.clone(),
             prompt: format!("/goal {objective}"),
             attachments: vec![],
@@ -1266,7 +1268,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let objective = "create files f1.txt through f8.txt in the current directory, each containing its own number, creating exactly one file per tool call, then say FINISHED";
         let turn = Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: dir.clone(),
             prompt: format!("/goal {objective}"),
             attachments: vec![],

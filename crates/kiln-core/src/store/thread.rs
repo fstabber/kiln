@@ -1,7 +1,7 @@
 use super::agent::{Agent, Effort, ModelChoice};
 use super::message::{Attachment, Message, Prompt, Quote, Role};
 use crate::checkout::Checkout;
-use crate::goal::Goal;
+use crate::goal::{Goal, GoalState};
 use crate::policy::{Grant, PermissionMode, Policy};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -245,6 +245,53 @@ impl Thread {
 
     /// What a side chat is called until the user renames it.
     pub const SIDE_CHAT_TITLE: &str = "Side chat";
+
+    /// What a side chat's first turn is told, so it answers rather than carries on.
+    pub const SIDE_CHAT_NOTE: &str = "<kiln-context>\nYou are in a side chat beside the main thread. \
+        The main thread may still be running in the same checkout. Answer the user's messages; do not \
+        continue or redo the main thread's task.\n</kiln-context>";
+
+    /// Fold the provider's report of the goal into the thread, saying what changed.
+    pub fn apply_goal(&mut self, new: Option<Goal>, now: u64) {
+        if self.goal == new {
+            return;
+        }
+        // Another check of the same goal changes the count, not the story.
+        if let (Some(old), Some(goal)) = (&self.goal, &new) {
+            if old.text == goal.text && old.state == goal.state {
+                self.goal = new;
+                return;
+            }
+        }
+        let note = match (&self.goal, &new) {
+            (None, None) => return,
+            (_, None) => "Goal cleared".to_string(),
+            (Some(old), Some(goal)) if old.text == goal.text => match goal.state {
+                GoalState::Active => "Goal resumed".to_string(),
+                GoalState::Paused => "Goal paused".to_string(),
+                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
+            },
+            (_, Some(goal)) => match goal.state {
+                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
+                _ => format!("Goal set: {}", goal.text),
+            },
+        };
+        self.goal = new;
+        self.messages.push(Message::notice(note).at(now));
+    }
+
+    /// A Codex or OpenCode turn that ends without the goal being met leaves it
+    /// waiting for the user. Claude keeps its goal set and checks it again
+    /// after the next message.
+    pub fn pause_goal_after_stop(&mut self, now: u64) {
+        if self.agent == Agent::Claude {
+            return;
+        }
+        if let Some(goal) = self.goal.as_mut().filter(|goal| goal.is_active()) {
+            goal.state = GoalState::Paused;
+            self.messages.push(Message::notice("Goal paused").at(now));
+        }
+    }
 
     /// The conversation a recap hands to a new provider session: what a side
     /// chat inherited from its parent, then its own messages.

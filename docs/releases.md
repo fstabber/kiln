@@ -13,6 +13,7 @@ maturity](#versions-and-maturity) for how that changes.
 | Windows 10 or later | `Kiln-<version>-windows-x86_64-setup.exe` | In the app |
 | Linux | `Kiln-<version>-linux-<arch>.AppImage` | In the app |
 | Nix | `nix run github:fstabber/kiln` | Update the flake input |
+| Kiln Server (Linux) | `kiln-server-<version>-linux-<arch>.tar.gz` | See [Kiln Server](server.md#data-and-upgrades) |
 
 The AppImage is built for `x86_64` and `aarch64` and needs glibc 2.35 or later
 (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
@@ -159,7 +160,7 @@ updates to `1.0.0`.
 
 The workflow needs the `MINISIGN_SECRET_KEY` secret: the contents of the
 minisign secret key whose public half is in
-`crates/kiln-app/src/update/release.rs`. macOS builds are signed and notarized
+`crates/kiln-core/src/release.rs`. macOS builds are signed and notarized
 when `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD`
 are set, and signed ad hoc otherwise.

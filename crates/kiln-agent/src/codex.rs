@@ -40,6 +40,9 @@ const SKILLS_ID: u64 = 11;
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
+    /// A private folder for secrets the agent asks for with `request_secret`;
+    /// the tool is offered only with one.
+    pub secrets: Option<PathBuf>,
     pub dir: PathBuf,
     pub prompt: String,
     pub attachments: Vec<Attachment>,
@@ -246,10 +249,17 @@ fn command(turn: &Turn) -> Command {
         let server = format!("mcp_servers.{}", visualization::SERVER);
         cmd.args([
             "-c", &format!("{server}.command={}", json!(executable.to_string_lossy())),
-            "-c", &format!("{server}.args={}", json!([visualization::SERVER_ARG])),
+            "-c", &format!("{server}.args={}", json!(visualization::args(turn.secrets.as_deref()))),
             "-c", &format!("{server}.enabled=true"),
             "-c", &format!("{server}.tools.{}.approval_mode=\"approve\"", visualization::TOOL),
         ]);
+        if turn.secrets.is_some() {
+            // The user may take a while to answer on their device.
+            cmd.args([
+                "-c", &format!("{server}.tools.{}.approval_mode=\"approve\"", visualization::SECRET_TOOL),
+                "-c", &format!("{server}.tool_timeout_sec={}", visualization::SECRET_WAIT.as_secs() + 60),
+            ]);
+        }
     }
     if let (Some(socket), Ok(executable)) = (&turn.browser_socket, std::env::current_exe()) {
         let server = format!("mcp_servers.{}", crate::browser::SERVER);
@@ -618,7 +628,7 @@ mod tests {
 
     pub(super) fn turn() -> Turn {
         Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: std::env::current_dir().unwrap().canonicalize().unwrap(),
             prompt: "Continue.".into(),
             attachments: vec![],

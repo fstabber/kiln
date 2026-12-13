@@ -24,6 +24,8 @@ Install and sign in to the CLI for the agent you want to use and make sure it is
 The command palette (`Cmd+K`, or `Ctrl+K` on Windows and Linux) lists every command. See [keyboard shortcuts](docs/shortcuts.md) for the full set.
 Use [project commands](docs/project-commands.md) to set up worktrees and run builds, tests, and dev servers from Kiln.
 
+To keep agents working while your computer sleeps, run [Kiln Server](docs/server.md) on a Linux machine of your own. Devices pair with it directly, with no account or relay.
+
 ## Privacy
 
 - No analytics, crash reports, or remote config.
@@ -72,6 +74,7 @@ Composer**.
 | `crates/kiln-core` | Domain model, permission policy, and saved state |
 | `crates/kiln-agent` | Adapters that run agents as child processes |
 | `crates/kiln-app` | The GPUI application (binary `kiln`) |
+| `crates/kiln-server` | The headless, self-hosted server (binary `kiln-server`) |
 
 Run `cargo clippy --all-targets` and `cargo test` before committing. Set `KILN_STATE_DIR` to a scratch folder to keep development runs away from your real data.
 

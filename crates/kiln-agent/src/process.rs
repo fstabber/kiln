@@ -32,8 +32,53 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         }
         cmd
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = Command::new(program);
+        child_oom::apply(&mut cmd);
+        cmd
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     Command::new(program)
+}
+
+/// Start helper processes with this out-of-memory score adjustment rather than
+/// Kiln's own. Kiln Server, shielded from the OOM killer, uses it so a runaway
+/// agent or build is the one stopped, not the server. Linux only.
+#[cfg(target_os = "linux")]
+pub fn set_child_oom_score_adj(score: i32) {
+    child_oom::SCORE.store(score, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+pub mod child_oom {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// Unset while it is `i32::MIN`.
+    pub(super) static SCORE: AtomicI32 = AtomicI32::new(i32::MIN);
+
+    /// Have `cmd` set its score as it starts, when a score is set.
+    pub fn apply(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        let score = SCORE.load(Ordering::Relaxed);
+        if score == i32::MIN {
+            return;
+        }
+        let text = format!("{score}\n");
+        // SAFETY: the closure only makes system calls (open, write, close) on
+        // memory prepared before the fork, which is safe in the child.
+        unsafe {
+            cmd.pre_exec(move || {
+                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd >= 0 {
+                    // Raising the score needs no privilege; a failure leaves the inherited one.
+                    libc::write(fd, text.as_ptr().cast(), text.len());
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+    }
 }
 
 /// The PATH Kiln uses when the Mac app was launched outside a terminal.

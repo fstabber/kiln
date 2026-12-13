@@ -128,12 +128,28 @@ let
       buildPhaseCargoCommand = "cargoWithProfile build ${commonArgs.cargoExtraArgs}";
     }
   );
+
+  # The headless server links none of the GUI libraries and builds its own,
+  # much smaller, dependency set.
+  server = craneLib.buildPackage {
+    pname = "kiln-server";
+    inherit src version cargoVendorDir;
+    doCheck = false;
+    cargoExtraArgs = "--locked --package kiln-server";
+    meta = {
+      description = "Self-hosted Kiln Server that keeps coding agents running";
+      homepage = "https://github.com/fstabber/kiln";
+      license = lib.licenses.asl20;
+      mainProgram = "kiln-server";
+      platforms = lib.platforms.linux ++ lib.platforms.darwin;
+    };
+  };
 in
 craneLib.buildPackage (
   commonArgs
   // {
     inherit src version cargoArtifacts;
-    passthru = { inherit cargoArtifacts; };
+    passthru = { inherit cargoArtifacts server; };
 
     postInstall =
       lib.optionalString stdenv.hostPlatform.isLinux ''

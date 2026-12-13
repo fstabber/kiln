@@ -30,6 +30,9 @@ const BLOCKED: &str = "Kiln's permission policy blocks this action.";
 
 pub struct Turn {
     pub browser_socket: Option<PathBuf>,
+    /// A private folder for secrets the agent asks for with `request_secret`;
+    /// the tool is offered only with one.
+    pub secrets: Option<PathBuf>,
     pub dir: PathBuf,
     pub prompt: String,
     pub attachments: Vec<Attachment>,
@@ -176,7 +179,7 @@ pub fn fixture(
     let mut cmd = Command::new("sh");
     cmd.current_dir(&dir).args(["-c", script]);
     let turn = Turn {
-        browser_socket: None, dir, prompt: String::new(), attachments: Vec::new(), resume: None,
+        browser_socket: None, secrets: None, dir, prompt: String::new(), attachments: Vec::new(), resume: None,
         model: None, effort: None, permission_mode: PermissionMode::Manual, policy: Policy::default(), compact: false, fork: false,
     };
     run_command(cmd, turn)
@@ -199,7 +202,7 @@ fn command(turn: &Turn) -> Command {
     let mut allowed = Vec::new();
     if let Ok(executable) = std::env::current_exe() {
         let mut config = json!({ "mcpServers": { (visualization::SERVER): {
-            "type": "stdio", "command": executable, "args": [visualization::SERVER_ARG]
+            "type": "stdio", "command": executable, "args": visualization::args(turn.secrets.as_deref())
         }}});
         if let Some(socket) = &turn.browser_socket {
             config["mcpServers"][crate::browser::SERVER] = json!({"type":"stdio", "command":executable,
@@ -209,6 +212,10 @@ fn command(turn: &Turn) -> Command {
         }
         cmd.args(["--mcp-config", &config.to_string()]);
         allowed.push(visualization::CLAUDE_TOOL);
+        if turn.secrets.is_some() {
+            // Asking is harmless: the user decides on their device.
+            allowed.push(visualization::CLAUDE_SECRET_TOOL);
+        }
     }
     // Ask Kiln over stdin instead of refusing what would need a prompt. Claude
     // asks its questions this way in every mode.
@@ -483,7 +490,7 @@ mod tests {
 
     fn turn(permission_mode: PermissionMode) -> Turn {
         Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: ".".into(),
             prompt: "Continue.".into(),
             attachments: vec![],
@@ -822,7 +829,7 @@ mod live {
 
     fn turn(dir: &Path, prompt: &str, resume: Option<String>) -> Turn {
         Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: dir.to_path_buf(),
             prompt: prompt.into(),
             attachments: vec![],
@@ -921,7 +928,7 @@ mod live {
         let dir = std::env::temp_dir().join(format!("kiln-claude-goal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let turn = Turn {
-            browser_socket: None,
+            browser_socket: None, secrets: None,
             dir: dir.canonicalize().unwrap(),
             prompt: "/goal list three fruits, one per reply turn, then say DONE".into(),
             attachments: vec![],

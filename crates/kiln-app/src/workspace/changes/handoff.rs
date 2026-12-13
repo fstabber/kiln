@@ -812,7 +812,7 @@ impl Writer {
         let mode = PermissionMode::Manual;
         let (process, _client, events) = match self.agent {
             Agent::Claude => claude::run(claude::Turn {
-                browser_socket: None,
+                browser_socket: None, secrets: None,
                 dir,
                 prompt,
                 attachments: Vec::new(),
@@ -825,7 +825,7 @@ impl Writer {
                 fork: false,
             }),
             Agent::Codex => codex::run(codex::Turn {
-                browser_socket: None,
+                browser_socket: None, secrets: None,
                 dir,
                 prompt,
                 attachments: Vec::new(),
@@ -839,7 +839,7 @@ impl Writer {
                 goal: None,
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
-                browser_socket: None,
+                browser_socket: None, secrets: None,
                 dir,
                 prompt,
                 attachments: Vec::new(),

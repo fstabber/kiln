@@ -155,10 +155,14 @@ jobs:
         env:
           # Runners have no FUSE to mount appimagetool with.
           APPIMAGE_EXTRACT_AND_RUN: 1
+      - name: Package Kiln Server
+        run: packaging/server/package.sh ${{ needs.release-please.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.runner }}
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/kiln-server-*.tar.gz
 
   windows:
     needs: release-please
@@ -204,7 +208,7 @@ jobs:
           minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS -t "Kiln $VERSION"
           rm "$RUNNER_TEMP/minisign.key"
           # The key the app trusts, so a wrong secret fails here rather than in the app.
-          key=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";/\1/p' ../crates/kiln-app/src/update/release.rs)
+          key=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";/\1/p' ../crates/kiln-core/src/release.rs)
           minisign -V -P "$key" -m SHA256SUMS
       - name: Publish
         env:

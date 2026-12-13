@@ -10,11 +10,6 @@ use crate::{assets, media, workspace::sidebar::now};
 use gpui::{div, prelude::*, px, Context, FontWeight, IntoElement, Window};
 use kiln_core::{Attachment, AttachmentContent, Prompt, Role, Status, Thread};
 
-/// What a side chat's first turn is told, so it answers rather than carries on.
-pub(super) const NOTE: &str = "<kiln-context>\nYou are in a side chat beside the main thread. \
-    The main thread may still be running in the same checkout. Answer the user's messages; do not \
-    continue or redo the main thread's task.\n</kiln-context>";
-
 /// Longest transcript added to the parent's message, in bytes.
 const ADDED_LIMIT: usize = 48 * 1024;
 

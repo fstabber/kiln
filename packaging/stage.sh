@@ -4,7 +4,7 @@
 #   packaging/stage.sh label <version>       Pre-alpha, Alpha, Beta, Release candidate, or nothing
 #   packaging/stage.sh prerelease <version>  true or false
 #
-# Keep in step with `stage` in crates/kiln-app/src/update/release.rs.
+# Keep in step with `stage` in crates/kiln-core/src/release.rs.
 set -euo pipefail
 
 what=$1

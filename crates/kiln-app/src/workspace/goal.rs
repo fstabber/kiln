@@ -5,7 +5,7 @@ use super::{centered, Run, Workspace};
 use crate::tooltip::tip;
 use crate::{assets, media, workspace::sidebar::now};
 use gpui::{div, prelude::*, px, Context, FontWeight, IntoElement};
-use kiln_core::goal::{Command, Goal, GoalState};
+use kiln_core::goal::{self, Command, Goal, GoalState};
 use kiln_core::{Agent, Message, Prompt, Status, Thread, NEW_THREAD_TITLE};
 
 impl Workspace {
@@ -26,36 +26,7 @@ impl Workspace {
     ) -> Result<(), String> {
         let running = self.turns.contains_key(&id);
         let thread = self.store.thread(id).ok_or("")?;
-        let agent = thread.agent;
-        let goal = thread.goal.clone();
-        if command == Command::Show {
-            return Err(goal.as_ref().map_or_else(
-                || "No goal is set. Use /goal followed by what you want done.".to_string(),
-                Goal::summary,
-            ));
-        }
-        if thread.handoff {
-            return Err("Send a message first so the new agent has the conversation, then set the goal.".into());
-        }
-        // Claude holds a goal until it is met or cleared. It cannot pause one, so
-        // a paused goal is resumed by setting it again.
-        let command = match (agent, command) {
-            (Agent::Claude, Command::Pause) => {
-                return Err("Claude cannot pause a goal. Use /goal clear to end it.".into());
-            }
-            (Agent::Claude, Command::Resume) => match goal.as_ref().filter(|goal| goal.state == GoalState::Paused) {
-                Some(goal) => Command::Set(goal.text.clone()),
-                None => return Err("There is no paused goal to resume.".into()),
-            },
-            (_, Command::Resume) if !goal.as_ref().is_some_and(|goal| goal.state == GoalState::Paused) => {
-                return Err("There is no paused goal to resume.".into());
-            }
-            (_, Command::Pause) if !goal.as_ref().is_some_and(Goal::is_active) => {
-                return Err("The goal is not active.".into());
-            }
-            (_, Command::Clear) if goal.is_none() => return Err("No goal is set.".into()),
-            (_, command) => command,
-        };
+        let command = goal::prepare(thread.agent, thread.goal.as_ref(), thread.handoff, command)?;
         if running {
             // A goal command cannot join a turn as guidance, except for Codex
             // changing the goal it is working on.
@@ -74,11 +45,7 @@ impl Workspace {
             // Nothing in the provider to change before its first turn.
             Command::Pause | Command::Resume | Command::Clear if !known => {
                 let thread = self.store.thread_mut(id).ok_or("")?;
-                match command {
-                    Command::Clear => thread.goal = None,
-                    Command::Pause => thread.goal.iter_mut().for_each(|goal| goal.state = GoalState::Paused),
-                    _ => thread.goal.iter_mut().for_each(|goal| goal.state = GoalState::Active),
-                }
+                goal::change_locally(&mut thread.goal, &command);
                 Ok(())
             }
             command => self.start_goal(id, command, cx),
@@ -98,13 +65,7 @@ impl Workspace {
                 "Could not open the thread's scratch directory at {}.", scratch_dir.display()
             )),
         };
-        let typed = match &command {
-            Command::Set(text) => format!("/goal {text}"),
-            Command::Clear => "/goal clear".to_string(),
-            Command::Pause => "/goal pause".to_string(),
-            Command::Resume => "/goal resume".to_string(),
-            Command::Show => String::new(),
-        };
+        let typed = goal::typed(&command);
         if let Command::Set(text) = &command {
             if thread.title == NEW_THREAD_TITLE {
                 thread.title = text.chars().take(40).collect();
@@ -122,47 +83,6 @@ impl Workspace {
         };
         self.launch(id, dir.map(|dir| (dir, prompt)), Run::Goal(command), cx);
         Ok(())
-    }
-
-    /// Fold the provider's report of the goal into the thread, saying what changed.
-    pub(super) fn apply_goal(thread: &mut Thread, new: Option<Goal>) {
-        if thread.goal == new {
-            return;
-        }
-        // Another check of the same goal changes the count, not the story.
-        if let (Some(old), Some(goal)) = (&thread.goal, &new) {
-            if old.text == goal.text && old.state == goal.state {
-                thread.goal = new;
-                return;
-            }
-        }
-        let note = match (&thread.goal, &new) {
-            (None, None) => return,
-            (_, None) => "Goal cleared".to_string(),
-            (Some(old), Some(goal)) if old.text == goal.text => match goal.state {
-                GoalState::Active => "Goal resumed".to_string(),
-                GoalState::Paused => "Goal paused".to_string(),
-                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
-            },
-            (_, Some(goal)) => match goal.state {
-                GoalState::Achieved => format!("Goal achieved: {}", goal.text),
-                _ => format!("Goal set: {}", goal.text),
-            },
-        };
-        thread.goal = new;
-        thread.messages.push(Message::notice(note).at(now()));
-    }
-
-    /// A Codex turn that ends without the goal being met leaves it waiting for
-    /// the user. Claude keeps its goal set and checks it again after the next message.
-    pub(super) fn pause_goal_after_stop(thread: &mut Thread) {
-        if thread.agent == Agent::Claude {
-            return;
-        }
-        if let Some(goal) = thread.goal.as_mut().filter(|goal| goal.is_active()) {
-            goal.state = GoalState::Paused;
-            thread.messages.push(Message::notice("Goal paused").at(now()));
-        }
     }
 
     /// The goal, shown above the composer with the ways to change it.

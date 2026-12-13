@@ -5,7 +5,12 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { crane, nixpkgs, ... }:
+    {
+      self,
+      crane,
+      nixpkgs,
+      ...
+    }:
     let
       forAllSystems =
         f:
@@ -28,12 +33,20 @@
         in
         {
           default = kiln;
+          kiln-server = kiln.server;
           inherit (kiln) cargoArtifacts;
         }
       );
 
+      nixosModules.kiln-server = import ./packaging/nix/server-module.nix { kilnPackages = self.packages; };
+      homeManagerModules.kiln-server = import ./packaging/nix/server-module.nix {
+        kilnPackages = self.packages;
+        home = true;
+      };
+
       overlays.default = final: _: {
         kiln = kilnFor final;
+        kiln-server = (kilnFor final).server;
       };
 
       devShells = forAllSystems (

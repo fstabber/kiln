@@ -6,6 +6,8 @@ pub mod commands;
 pub mod goal;
 pub mod policy;
 pub mod project_commands;
+pub mod release;
+pub mod remote;
 pub mod settings;
 pub mod store;
 pub mod title;

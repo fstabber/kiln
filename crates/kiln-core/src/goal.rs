@@ -1,5 +1,6 @@
 //! A standing objective for a thread. It lives in the provider: Kiln hands
 //! `/goal` to the agent's own goal feature and mirrors the state it reports.
+use crate::store::Agent;
 use serde::{Deserialize, Serialize};
 
 /// Longest goal kept, in characters.
@@ -92,6 +93,57 @@ pub fn parse_command(input: &str) -> Option<Command> {
         "clear" => Command::Clear,
         text => Command::Set(clean(text)?),
     })
+}
+
+/// Check `command` against a thread's goal before it goes to the provider:
+/// the command to send, or what to tell the user instead. `/goal` alone shows
+/// the goal, which also comes back as the message.
+pub fn prepare(agent: Agent, goal: Option<&Goal>, handoff: bool, command: Command) -> Result<Command, String> {
+    if command == Command::Show {
+        return Err(goal.map_or_else(
+            || "No goal is set. Use /goal followed by what you want done.".to_string(),
+            Goal::summary,
+        ));
+    }
+    if handoff {
+        return Err("Send a message first so the new agent has the conversation, then set the goal.".into());
+    }
+    let paused = goal.is_some_and(|goal| goal.state == GoalState::Paused);
+    // Claude holds a goal until it is met or cleared. It cannot pause one, so
+    // a paused goal is resumed by setting it again.
+    match (agent, command) {
+        (Agent::Claude, Command::Pause) => Err("Claude cannot pause a goal. Use /goal clear to end it.".into()),
+        (Agent::Claude, Command::Resume) => match goal.filter(|_| paused) {
+            Some(goal) => Ok(Command::Set(goal.text.clone())),
+            None => Err("There is no paused goal to resume.".into()),
+        },
+        (_, Command::Resume) if !paused => Err("There is no paused goal to resume.".into()),
+        (_, Command::Pause) if !goal.is_some_and(Goal::is_active) => Err("The goal is not active.".into()),
+        (_, Command::Clear) if goal.is_none() => Err("No goal is set.".into()),
+        (_, command) => Ok(command),
+    }
+}
+
+/// Change the goal where the provider has nothing to change yet: before the
+/// thread's first turn. Setting a goal always runs a turn.
+pub fn change_locally(goal: &mut Option<Goal>, command: &Command) {
+    match command {
+        Command::Clear => *goal = None,
+        Command::Pause => goal.iter_mut().for_each(|goal| goal.state = GoalState::Paused),
+        Command::Resume => goal.iter_mut().for_each(|goal| goal.state = GoalState::Active),
+        Command::Set(_) | Command::Show => {}
+    }
+}
+
+/// How the command is typed, which is how it reaches a provider.
+pub fn typed(command: &Command) -> String {
+    match command {
+        Command::Set(text) => format!("/goal {text}"),
+        Command::Clear => "/goal clear".to_string(),
+        Command::Pause => "/goal pause".to_string(),
+        Command::Resume => "/goal resume".to_string(),
+        Command::Show => "/goal".to_string(),
+    }
 }
 
 fn clean(raw: &str) -> Option<String> {

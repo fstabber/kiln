@@ -1506,7 +1506,7 @@ impl Workspace {
         } else {
             prompt
         };
-        let prompt = if side_note { format!("{}\n\n{prompt}", side_chat::NOTE) } else { prompt };
+        let prompt = if side_note { format!("{}\n\n{prompt}", Thread::SIDE_CHAT_NOTE) } else { prompt };
         let running = if shared { self.store.running_beside(id) } else { vec![] };
         let prefix = self.store.settings.branch_prefix.clone();
         let fetches = self.store.settings.fetch == Fetch::Always;
@@ -1712,18 +1712,18 @@ impl Workspace {
         let browser_socket = None;
         let started = match agent {
             Agent::Claude => claude::run(claude::Turn {
-                browser_socket: browser_socket.clone(),
+                browser_socket: browser_socket.clone(), secrets: None,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()), effort: Some(effort),
                 permission_mode, policy, compact, fork,
             }),
             Agent::Codex => codex::run(codex::Turn {
-                browser_socket,
+                browser_socket, secrets: None,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact, fork,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
-                browser_socket,
+                browser_socket, secrets: None,
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
@@ -2266,7 +2266,7 @@ impl Workspace {
                 }
                 self.remeasure_activity(id);
             }
-            AgentEvent::Goal(goal) => Self::apply_goal(thread, goal),
+            AgentEvent::Goal(goal) => thread.apply_goal(goal, now()),
             AgentEvent::Image(image) => {
                 let mut message = Message::agent("").at(now());
                 message.attachments.push(image);
@@ -2366,7 +2366,7 @@ impl Workspace {
                 if let Some(e) = error {
                     thread.status = Status::NeedsInput;
                     thread.messages.push(Message::notice(format!("Error: {e}")));
-                    Self::pause_goal_after_stop(thread);
+                    thread.pause_goal_after_stop(now());
                 } else {
                     thread.status = Status::Idle;
                 }
@@ -2375,7 +2375,7 @@ impl Workspace {
                 log::debug!("thread {id}: turn stopped");
                 thread.touch(now());
                 thread.stop_turn();
-                Self::pause_goal_after_stop(thread);
+                thread.pause_goal_after_stop(now());
             }
         }
     }

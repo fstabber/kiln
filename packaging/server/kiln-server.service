@@ -1,0 +1,29 @@
+# Runs Kiln Server at boot as the `kiln` account, with no one logged in.
+# Install with: sudo install -Dm644 kiln-server.service /etc/systemd/system/kiln-server.service
+# See docs/server.md for setting up the account, its agents, and the certificate.
+
+[Unit]
+Description=Kiln Server
+Documentation=https://github.com/fstabber/kiln/blob/main/docs/server.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=kiln
+Group=kiln
+ExecStart=/usr/local/bin/kiln-server serve
+Environment=KILN_SERVER_DIR=/var/lib/kiln/server
+# Agent command line tools installed for the kiln account, such as `claude`.
+Environment=PATH=/var/lib/kiln/.local/bin:/var/lib/kiln/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/var/lib/kiln
+UMask=0077
+Restart=on-failure
+RestartSec=5
+# Signal only the server first, so it stops agents itself and records their
+# turns as interrupted; whatever is left is ended when it exits.
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
