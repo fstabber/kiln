@@ -378,6 +378,16 @@ pub(crate) fn run() {
         println!("kiln preview [--scene conversation|empty|home|readme] [--theme dark|light] [--palette kiln|graphite|sage] [--size 1280x800] [--view workspace|thread|composer|sidebar] [--crop X,Y,W,H] [--script steps.json] [--output preview.png|demo.gif|demo.mp4]");
         return;
     }
+    if let Some(at) = args.iter().position(|arg| arg == "--server-script") {
+        let script = args.get(at + 1).map(PathBuf::from).unwrap_or_default();
+        let dark = !args.windows(2).any(|pair| pair[0] == "--theme" && pair[1] == "light");
+        let (width, height) = args.windows(2).find(|pair| pair[0] == "--size")
+            .and_then(|pair| pair[1].split_once('x'))
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .unwrap_or((1100, 720));
+        crate::remote_server::preview::run(script, dark, width, height);
+        return;
+    }
     let options = Options::parse(args.into_iter()).unwrap_or_else(|error| {
         eprintln!("kiln preview: {error}");
         std::process::exit(2)

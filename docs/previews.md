@@ -131,3 +131,17 @@ open browsers. Views and replies use the actual production renderers.
 One hidden window and its render caches are reused for the entire script. Start
 with a small view, moderate size, and few frames; capture time grows with the
 number of changed frames. Playback durations are encoded without sleeping.
+
+## Kiln Server view
+
+`--server-script steps.json` drives the real Kiln Server view against a live
+server instead of fixtures. Set `KILN_STATE_DIR` to a temporary folder: the
+desktop's pairing is saved there. Each step is an object with a `step` field:
+`pair` (`url`, `code`, optional `cert`), `wait` (`until`: `connected`,
+`thread`, `approval`, `secret`, `idle`, `changes`, `unpaired` or `text:…`;
+optional `seconds`), `select` (`thread`), `add_project` (`dir`), `new_thread`
+(`project`), `send` (`text`), `answer` (`decision`: `allow`, `always` or
+`deny`), `secret` (`value`; empty declines), `changes`, `stop`, `forget`, and
+`capture` (`output`). Steps act through the same methods as the view's buttons.
+The run fails when a wait times out. Where the platform cannot read pixels back
+offscreen, `capture` still draws the view but saves no image.

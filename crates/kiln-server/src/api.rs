@@ -357,7 +357,7 @@ impl Api {
                 return (200, format!(r#"{{"epoch":{epoch},"seq":{seq},"events":{events}}}"#).into_bytes());
             }
             if self.auth.authenticate(token).is_err() {
-                return (401, error_body("unauthorized", "This device's pairing was revoked."));
+                return (401, error_body("unauthorized", "This device's pairing was revoked or expired. Pair it again with a new code from `kiln-server pair`."));
             }
         }
     }

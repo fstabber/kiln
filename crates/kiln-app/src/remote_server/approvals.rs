@@ -217,6 +217,14 @@ impl RemoteServer {
         }
     }
 
+    /// Answer the first request of the shown thread, as its buttons do.
+    #[cfg(feature = "preview")]
+    pub(super) fn answer_first(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        let Some(request) = self.live.as_ref().and_then(|live| live.detail.as_ref())
+            .and_then(|detail| detail.approvals.first().map(|approval| Request::new(detail, approval.id))) else { return };
+        self.answer_request(request, Answer { decision: Some(decision), answers: None }, cx);
+    }
+
     fn answer_request(&mut self, request: Request, answer: Answer, cx: &mut Context<Self>) {
         if !self.connected || self.busy || !self.can(Scope::ThreadsWrite) {
             return;

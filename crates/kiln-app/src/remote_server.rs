@@ -4,6 +4,8 @@ mod approvals;
 mod changes;
 mod client;
 mod live;
+#[cfg(feature = "preview")]
+pub(crate) mod preview;
 mod secrets;
 
 use crate::text_input::{Colors, InputEvent, TextInput};
@@ -399,7 +401,11 @@ impl RemoteServer {
 
     fn connection_failed(&mut self, error: &Error, cx: &mut Context<Self>) {
         self.connected = false;
-        self.connection_notice = Some(error.to_string());
+        self.connection_notice = Some(if error.status() == Some(ureq::http::StatusCode::UNAUTHORIZED) {
+            format!("{error} Choose Forget device, then pair with the new code.")
+        } else {
+            error.to_string()
+        });
         cx.notify();
     }
 

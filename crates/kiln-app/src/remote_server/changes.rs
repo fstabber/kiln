@@ -16,6 +16,13 @@ pub(super) struct Review {
     _load: Task<()>,
 }
 
+impl Review {
+    #[cfg(feature = "preview")]
+    pub(super) fn ready(&self) -> bool {
+        !self.loading
+    }
+}
+
 impl RemoteServer {
     pub(super) fn toggle_checkout_changes(&mut self, thread: u64, cx: &mut Context<Self>) {
         if self.checkout_changes.take().is_none() {
