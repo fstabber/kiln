@@ -4,6 +4,7 @@ mod approvals;
 mod changes;
 mod client;
 mod live;
+mod secrets;
 
 use crate::text_input::{Colors, InputEvent, TextInput};
 use crate::theme::Theme;
@@ -58,6 +59,9 @@ struct RemoteServer {
     composer: Entity<TextInput>,
     project_path: Entity<TextInput>,
     answer_input: Entity<TextInput>,
+    secret_value: Entity<TextInput>,
+    secret_reference: Entity<TextInput>,
+    secret_for: Option<String>,
     questions: Option<approvals::QuestionDraft>,
     checkout_changes: Option<changes::Review>,
     new_thread_project: Option<String>,
@@ -73,7 +77,7 @@ struct RemoteServer {
     action_notice: Option<String>,
     pending: Option<SendMessage>,
     transcript: ListState,
-    _input_subscriptions: [Subscription; 4],
+    _input_subscriptions: [Subscription; 5],
 }
 
 impl RemoteServer {
@@ -102,7 +106,15 @@ impl RemoteServer {
         let composer = make_input("Message the agent on the server", window, cx);
         let project_path = make_input("/path/on/server", window, cx);
         let answer_input = make_input("Type an answer", window, cx);
+        let secret_value = make_input("Secret value", window, cx);
+        secret_value.update(cx, |input, _| input.masked = true);
+        let secret_reference = make_input("op://Vault/Item/field", window, cx);
         let subscriptions = [
+            cx.subscribe(&secret_value, |this, _, event, cx| {
+                if matches!(event, InputEvent::Submit) {
+                    this.answer_secret(None, cx);
+                }
+            }),
             cx.subscribe(&answer_input, |this, _, event, cx| match event {
                 InputEvent::Changed => this.type_answer(cx),
                 InputEvent::Submit => this.advance_questions(cx),
@@ -131,6 +143,9 @@ impl RemoteServer {
             composer,
             project_path,
             answer_input,
+            secret_value,
+            secret_reference,
+            secret_for: None,
             questions: None,
             checkout_changes: None,
             new_thread_project: None,
@@ -227,6 +242,10 @@ impl RemoteServer {
         self.selected = None;
         self.saved = None;
         self.clear_questions(cx);
+        self.secret_for = None;
+        self.secret_value.update(cx, |input, cx| input.clear(cx));
+        self.secret_reference
+            .update(cx, |input, cx| input.clear(cx));
         self.checkout_changes = None;
         self.pending = None;
         self.pending_thread = None;
@@ -242,6 +261,10 @@ impl RemoteServer {
         if self.selected != Some(id) && !self.busy && self.pending.is_none() {
             self.selected = Some(id);
             self.clear_questions(cx);
+            self.secret_for = None;
+            self.secret_value.update(cx, |input, cx| input.clear(cx));
+            self.secret_reference
+                .update(cx, |input, cx| input.clear(cx));
             self.checkout_changes = None;
             if let Some(live) = &mut self.live {
                 live.detail = None;
@@ -278,6 +301,7 @@ impl RemoteServer {
                             this.transcript.reset(transcript_len(live.detail.as_ref()));
                             this.live = Some(live);
                             this.sync_questions(cx);
+                            this.sync_secrets(cx);
                             this.connected = true;
                             this.connection_notice = None;
                             if let Some(saved) = this
@@ -347,6 +371,7 @@ impl RemoteServer {
                             this.transcript.splice(keep..old, new - keep);
                             let cursor = (live.snapshot.epoch.clone(), live.snapshot.seq);
                             this.sync_questions(cx);
+                            this.sync_secrets(cx);
                             cx.notify();
                             Some(cursor)
                         });
@@ -990,6 +1015,7 @@ impl RemoteServer {
             })
             .when(self.checkout_changes.is_none(), |pane| pane.child(messages))
             .child(self.request_cards(detail, cx))
+            .child(self.secret_cards(detail, cx))
             .child(self.background_output(detail))
             .when(can_write, |area| {
                 area.child(

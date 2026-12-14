@@ -177,6 +177,12 @@ approval is enabled, approve the code the desktop shows on the server.
 The server view keeps its own project list and transcript. You can add a
 folder that exists on the server, create a thread with an installed agent,
 and open an existing thread to follow, message, stop, or resume its work.
+Approval requests and agent questions appear above the composer. If another
+device answers first, the desktop says so and shows the current requests.
+**Changes** shows the checkout's uncommitted changes on the server. When an
+agent asks for a secret, a device with the `secrets:write` scope can type it
+into a masked field or name an allowed 1Password reference. The value goes to
+a private file on the server, not into the thread.
 The desktop remembers one paired server in its own data directory.
 **Forget device** removes the desktop's saved connection. Use the server's
 session controls to revoke the credential on the host.

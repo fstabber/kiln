@@ -210,6 +210,8 @@ pub struct TextInput {
     /// Pastes that would take the text past this many bytes are refused.
     pub max_len: Option<usize>,
     pub file_references: bool,
+    /// Draw every character as `*` and keep the text off the clipboard, as for a password.
+    pub masked: bool,
     pub spelling_theme: Option<Theme>,
     dictionaries: Dictionaries,
     misspellings: Vec<Range<usize>>,
@@ -264,6 +266,7 @@ impl TextInput {
             large_paste: None,
             max_len: None,
             file_references: false,
+            masked: false,
             spelling_theme: None,
             dictionaries: Dictionaries::default(),
             misspellings: vec![],
@@ -698,6 +701,9 @@ impl TextInput {
     }
 
     fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        if self.masked {
+            return false;
+        }
         let text = self.buffer.selected_text();
         if !text.is_empty() {
             // Chips carry their quotes, so pasting them elsewhere brings them back.
@@ -1187,6 +1193,9 @@ impl Element for TextElement {
         let style = window.text_style();
         let (mut text, color) = if input.buffer.is_empty() {
             (input.placeholder.clone(), input.colors.placeholder)
+        } else if input.masked {
+            // One mark per byte keeps every offset where the buffer expects it.
+            (SharedString::from("*".repeat(input.buffer.len())), input.colors.text)
         } else {
             (SharedString::from(input.buffer.text().to_string()), input.colors.text)
         };
