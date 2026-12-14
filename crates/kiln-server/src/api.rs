@@ -216,7 +216,7 @@ impl Api {
             ("GET", ["threads", id]) => Ok(json(200, &self.host.thread(thread_id(id)?)?)),
             ("POST", ["threads", id, "messages"]) => {
                 let sent = self.host.send(thread_id(id)?, parse(&request.body)?)?;
-                Ok(json(200, &serde_json::json!({ "sent": sent })))
+                Ok(json(200, &remote::SendResponse { sent }))
             }
             ("POST", ["threads", id, "approvals", approval]) => {
                 let approval = approval.parse().map_err(|_| Refusal::Invalid("Bad request id.".into()))?;

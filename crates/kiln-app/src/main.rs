@@ -16,6 +16,7 @@ mod persist;
 mod notifications;
 mod open_in;
 mod terminal;
+mod remote_server;
 mod settings;
 mod spelling;
 mod text_input;

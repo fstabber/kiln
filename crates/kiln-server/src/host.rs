@@ -1041,6 +1041,11 @@ impl Host {
                 let turn = inner.turns.remove(&id).expect("checked above");
                 if let Some(thread) = inner.store.thread_mut(id) {
                     thread.record_work(turn.started.elapsed());
+                    if let Some((index, message)) = thread.messages.iter().enumerate().rev()
+                        .find(|(_, message)| message.role == Role::User)
+                    {
+                        inner.log.push(Change::MessageChanged { thread: id, index, message: message.clone() });
+                    }
                     // A reply cut short by a stop or a failure keeps what was written.
                     let partial = shown_text(&turn.text);
                     if !partial.is_empty() {

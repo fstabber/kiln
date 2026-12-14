@@ -12,8 +12,8 @@ contacts no service run by the Kiln project. Agents still send your prompts and
 the context they read to their model providers, as they do on the desktop.
 
 > [!NOTE]
-> Kiln Server is alpha, like the desktop app. The desktop app cannot connect to a
-> server yet. Until it can, you can drive the server with the [HTTP API](#http-api).
+> Kiln Server and the desktop connection are alpha. The [HTTP API](#http-api)
+> also supports server features that are still being added to the desktop view.
 
 ## Requirements
 
@@ -165,6 +165,21 @@ ssh -N -L 127.0.0.1:7443:127.0.0.1:7443 user@server
 Kiln uses direct HTTPS. For setup errors, check the bind address, firewall,
 name and certificate trust with `kiln-server doctor --dry-run` and
 `kiln-server status --json`. Use `doctor --fix` to apply the available repairs.
+
+## Connect from Kiln desktop
+
+Open **Kiln Server** in the sidebar and enter the server's HTTPS address and
+the code from `kiln-server pair`. For a self-signed certificate, use
+**Choose certificate…** to select a copy of the server's verified `cert.pem`.
+The address must match a name or IP in the certificate. If extra device
+approval is enabled, approve the code the desktop shows on the server.
+
+The server view keeps its own project list and transcript. You can add a
+folder that exists on the server, create a thread with an installed agent,
+and open an existing thread to follow, message, stop, or resume its work.
+The desktop remembers one paired server in its own data directory.
+**Forget device** removes the desktop's saved connection. Use the server's
+session controls to revoke the credential on the host.
 
 ## Pairing devices
 

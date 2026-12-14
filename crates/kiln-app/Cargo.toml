@@ -41,7 +41,8 @@ tree-sitter-bash = "0.25"
 tree-sitter-highlight = "0.26"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 unicode-segmentation = "1"
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v4"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "json"] }
 kiln-core = { path = "../kiln-core" }
 kiln-agent = { path = "../kiln-agent" }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-fancy"] }

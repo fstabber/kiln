@@ -316,6 +316,11 @@ fn two_devices_follow_one_thread_and_the_first_answer_wins() {
     assert_eq!(texts.iter().filter(|b| b.contains("ASK to touch")).count(), 1, "{texts:?}");
     assert!(texts.iter().any(|b| b == "It was allowed"), "{texts:?}");
     assert_eq!(server.thread(&b, id)["messages"], thread["messages"]);
+    let updates = server.get(Some(&b), &format!("/v1/events?epoch={epoch}&after={seq}&wait=0")).1;
+    assert!(updates["events"].as_array().unwrap().iter().any(|event| {
+        event["type"] == "message_changed" && event["thread"] == id
+            && event["index"] == 0 && event["message"] == thread["messages"][0]
+    }), "{updates}");
 
     // A plain reply names the thread, and both devices see it.
     server.post(Some(&a), &format!("/v1/threads/{id}/messages"), json!({ "text": "Hello" }));
