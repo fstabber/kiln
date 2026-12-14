@@ -214,6 +214,7 @@ impl Api {
             }
             ("POST", ["threads"]) => Ok(json(201, &self.host.new_thread(parse(&request.body)?)?)),
             ("GET", ["threads", id]) => Ok(json(200, &self.host.thread(thread_id(id)?)?)),
+            ("GET", ["threads", id, "changes"]) => Ok(json(200, &self.host.checkout_changes(thread_id(id)?)?)),
             ("POST", ["threads", id, "messages"]) => {
                 let sent = self.host.send(thread_id(id)?, parse(&request.body)?)?;
                 Ok(json(200, &remote::SendResponse { sent }))
@@ -221,6 +222,14 @@ impl Api {
             ("POST", ["threads", id, "approvals", approval]) => {
                 let approval = approval.parse().map_err(|_| Refusal::Invalid("Bad request id.".into()))?;
                 self.host.answer(thread_id(id)?, approval, parse(&request.body)?)?;
+                Ok((204, Vec::new()))
+            }
+            ("POST", ["threads", id, "approvals", approval, "answer"]) => {
+                let request: remote::ApprovalAnswer = parse(&request.body)?;
+                if request.epoch != self.host.epoch {
+                    return Err(Refusal::Conflict("The server restarted. Review its current requests before answering.".into()));
+                }
+                self.host.answer(thread_id(id)?, thread_id(approval)?, request.answer)?;
                 Ok((204, Vec::new()))
             }
             ("POST", ["threads", id, "stop"]) => {

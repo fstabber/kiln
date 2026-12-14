@@ -367,6 +367,47 @@ impl Host {
         })
     }
 
+    /// Inspect the known checkout without holding the host lock during Git I/O.
+    pub fn checkout_changes(&self, id: u64) -> Result<remote::CheckoutChanges> {
+        let (_, dir) = scope(&self.lock(), id)?;
+        use kiln_agent::changes;
+        if !changes::is_work_tree(&dir).map_err(|error| {
+            Refusal::Conflict(format!("Could not inspect the server checkout: {error}"))
+        })? {
+            return Err(Refusal::Conflict("This checkout is not in a Git working tree.".into()));
+        }
+        let files = changes::read(&dir).map_err(|error| {
+            Refusal::Conflict(format!("Could not read the server checkout changes: {error}"))
+        })?;
+        let mut response = remote::CheckoutChanges { files: Vec::new(), truncated: false };
+        let mut remaining: usize = 512 * 1024;
+        for file in files {
+            let Some(budget) = remaining.checked_sub(file.path.len() + 1) else {
+                response.truncated = true;
+                break;
+            };
+            let mut patch = String::new();
+            for line in file.lines {
+                let available = budget - patch.len();
+                if line.len() >= available {
+                    if patch.is_empty() {
+                        patch.push_str(&line[..line.floor_char_boundary(available)]);
+                    }
+                    response.truncated = true;
+                    break;
+                }
+                patch.push_str(&line);
+                patch.push('\n');
+            }
+            remaining = budget - patch.len();
+            response.files.push(remote::CheckoutFileChange { path: file.path, patch });
+            if response.truncated {
+                break;
+            }
+        }
+        Ok(response)
+    }
+
     /// The changes after `after`, waiting up to `wait` for one. `None` when the
     /// client must take a new snapshot. The result is a JSON array.
     pub fn changes(&self, epoch: &str, after: u64, wait: Duration) -> Option<(u64, String)> {

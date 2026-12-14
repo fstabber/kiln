@@ -1,5 +1,7 @@
 //! A native view of work owned by a paired Kiln Server.
 
+mod approvals;
+mod changes;
 mod client;
 mod live;
 
@@ -55,6 +57,9 @@ struct RemoteServer {
     code: Entity<TextInput>,
     composer: Entity<TextInput>,
     project_path: Entity<TextInput>,
+    answer_input: Entity<TextInput>,
+    questions: Option<approvals::QuestionDraft>,
+    checkout_changes: Option<changes::Review>,
     new_thread_project: Option<String>,
     pending_thread: Option<NewThread>,
     certificate: Option<PathBuf>,
@@ -68,7 +73,7 @@ struct RemoteServer {
     action_notice: Option<String>,
     pending: Option<SendMessage>,
     transcript: ListState,
-    _input_subscriptions: [Subscription; 3],
+    _input_subscriptions: [Subscription; 4],
 }
 
 impl RemoteServer {
@@ -96,7 +101,13 @@ impl RemoteServer {
         let code = make_input("ABCDE-FGHJK", window, cx);
         let composer = make_input("Message the agent on the server", window, cx);
         let project_path = make_input("/path/on/server", window, cx);
+        let answer_input = make_input("Type an answer", window, cx);
         let subscriptions = [
+            cx.subscribe(&answer_input, |this, _, event, cx| match event {
+                InputEvent::Changed => this.type_answer(cx),
+                InputEvent::Submit => this.advance_questions(cx),
+                _ => {}
+            }),
             cx.subscribe(&code, |this, _, event, cx| {
                 if matches!(event, InputEvent::Submit) {
                     this.pair(cx);
@@ -119,6 +130,9 @@ impl RemoteServer {
             code,
             composer,
             project_path,
+            answer_input,
+            questions: None,
+            checkout_changes: None,
             new_thread_project: None,
             pending_thread: None,
             certificate: None,
@@ -212,6 +226,8 @@ impl RemoteServer {
         self.live = None;
         self.selected = None;
         self.saved = None;
+        self.clear_questions(cx);
+        self.checkout_changes = None;
         self.pending = None;
         self.pending_thread = None;
         self.new_thread_project = None;
@@ -225,6 +241,8 @@ impl RemoteServer {
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.selected != Some(id) && !self.busy && self.pending.is_none() {
             self.selected = Some(id);
+            self.clear_questions(cx);
+            self.checkout_changes = None;
             if let Some(live) = &mut self.live {
                 live.detail = None;
             }
@@ -259,6 +277,7 @@ impl RemoteServer {
                         .update(cx, |this, cx| {
                             this.transcript.reset(transcript_len(live.detail.as_ref()));
                             this.live = Some(live);
+                            this.sync_questions(cx);
                             this.connected = true;
                             this.connection_notice = None;
                             if let Some(saved) = this
@@ -322,12 +341,14 @@ impl RemoteServer {
                                 cx.notify();
                                 return None;
                             }
-                            cx.notify();
                             let old = this.transcript.item_count();
                             let new = transcript_len(live.detail.as_ref());
                             let keep = old.min(new).saturating_sub(1);
                             this.transcript.splice(keep..old, new - keep);
-                            Some((live.snapshot.epoch.clone(), live.snapshot.seq))
+                            let cursor = (live.snapshot.epoch.clone(), live.snapshot.seq);
+                            this.sync_questions(cx);
+                            cx.notify();
+                            Some(cursor)
                         });
                         match applied {
                             Ok(Some(next)) => cursor = next,
@@ -937,27 +958,39 @@ impl RemoteServer {
                                 ),
                             )),
                     )
-                    .children(action.filter(|_| can_write).map(|(action, label)| {
-                        button(theme, action, label, writable).on_click(
-                            cx.listener(move |this, _, _, cx| this.turn_action(id, action, cx)),
-                        )
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button(
+                                    theme,
+                                    "checkout-changes",
+                                    if self.checkout_changes.is_some() {
+                                        "Conversation"
+                                    } else {
+                                        "Changes"
+                                    },
+                                    self.connected || self.checkout_changes.is_some(),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.toggle_checkout_changes(id, cx),
+                                )),
+                            )
+                            .children(action.filter(|_| can_write).map(|(action, label)| {
+                                button(theme, action, label, writable).on_click(cx.listener(
+                                    move |this, _, _, cx| this.turn_action(id, action, cx),
+                                ))
+                            })),
+                    ),
             )
-            .child(messages)
-            .children(detail.approvals.iter().map(|approval| {
-                div()
-                    .mx_4()
-                    .mb_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(theme.fill)
-                    .text_sm()
-                    .child(format!(
-                        "Waiting for {} · {}",
-                        approval.tool, approval.summary
-                    ))
-            }))
+            .when(self.checkout_changes.is_some(), |pane| {
+                pane.child(self.checkout_review(detail, cx))
+            })
+            .when(self.checkout_changes.is_none(), |pane| pane.child(messages))
+            .child(self.request_cards(detail, cx))
+            .child(self.background_output(detail))
             .when(can_write, |area| {
                 area.child(
                     div()

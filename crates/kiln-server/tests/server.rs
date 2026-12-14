@@ -722,3 +722,39 @@ fn one_password_references_fill_the_environment_and_answer_requests() {
     assert_eq!(texts.last().unwrap(), "The key has 10 bytes");
     assert!(texts.iter().any(|b| b == "You gave the secret API_KEY from 1Password (op://Kiln/stripe/key)."), "{texts:?}");
 }
+
+#[test]
+fn answers_name_the_server_run_and_checkouts_show_their_changes() {
+    let server = Server::new();
+    let (_, a) = server.pair("Laptop");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&server.project)
+            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    std::fs::write(server.project.join("notes.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "start"]);
+    let id = server.new_thread(&a);
+    let changes = server.get(Some(&a), &format!("/v1/threads/{id}/changes")).1;
+    assert_eq!(changes["files"], json!([]));
+    std::fs::write(server.project.join("notes.txt"), "one\ntwo\n").unwrap();
+    let changes = server.get(Some(&a), &format!("/v1/threads/{id}/changes")).1;
+    assert_eq!(changes["files"][0]["path"], "notes.txt", "{changes}");
+    assert!(changes["files"][0]["patch"].as_str().unwrap().contains("+two"), "{changes}");
+    assert_eq!(changes["truncated"], false);
+
+    server.post(Some(&a), &format!("/v1/threads/{id}/messages"), json!({ "text": "ASK to touch" }));
+    let thread = server.wait_thread(&a, id, |t| t["approvals"].as_array().is_some_and(|a| !a.is_empty()));
+    let approval = thread["approvals"][0]["id"].as_u64().unwrap();
+    let path = format!("/v1/threads/{id}/approvals/{approval}/answer");
+    let (status, body) = server.post(Some(&a), &path, json!({ "epoch": "an-earlier-run", "decision": "allow" }));
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = server.post(Some(&a), &path, json!({ "epoch": thread["epoch"], "decision": "allow" }));
+    assert_eq!(status, 204, "{body}");
+    let thread = server.wait_thread(&a, id, |t| t["thread"]["status"] == "Idle");
+    assert_eq!(bodies(&thread).last().unwrap(), "It was allowed");
+}

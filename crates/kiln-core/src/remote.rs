@@ -417,6 +417,27 @@ pub struct Answer {
     pub answers: Option<Vec<Vec<String>>>,
 }
 
+/// An answer tied to the server process that issued the approval ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    pub epoch: String,
+    #[serde(flatten)]
+    pub answer: Answer,
+}
+
+/// Uncommitted changes from a thread's server-side checkout.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckoutChanges {
+    pub files: Vec<CheckoutFileChange>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckoutFileChange {
+    pub path: String,
+    pub patch: String,
+}
+
 /// Change a thread's goal. Sending a message that starts with `/goal` does the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]

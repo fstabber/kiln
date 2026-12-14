@@ -169,7 +169,7 @@ impl Client {
         self.get(&format!("events?epoch={epoch}&after={seq}&wait=5"))
     }
 
-    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.decode(
             self.agent
                 .get(format!("{}/v1/{path}", self.url))
