@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8](https://github.com/fstabber/kiln/compare/v0.1.7...v0.1.8) (2026-12-15)
+
+
+### Fixes
+
+* **release:** bump kiln-server with the other crates ([05c83e6](https://github.com/fstabber/kiln/commit/05c83e6abdf9f05b3610dd79d3b3fb6f019d062a))
+
 ## [0.1.7](https://github.com/fstabber/kiln/compare/v0.1.6...v0.1.7) (2026-12-15)
 
 
