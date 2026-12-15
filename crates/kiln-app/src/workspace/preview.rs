@@ -63,6 +63,7 @@ impl Workspace {
                 let id = self.selected.ok_or("panel needs a conversation scene")?;
                 self.panel_mut(id).open = *open;
             }
+            Action::Changes { split, wide } => self.preview_changes(*split, *wide, cx)?,
             Action::Scroll { pixels } => {
                 if let Some(view) = self.selected.and_then(|id| self.views.get(&id)) {
                     view.list.scroll_by(px(*pixels));

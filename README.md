@@ -24,6 +24,8 @@ Install and sign in to the CLI for the agent you want to use and make sure it is
 The command palette (`Cmd+K`, or `Ctrl+K` on Windows and Linux) lists every command. See [keyboard shortcuts](docs/shortcuts.md) for the full set.
 Use [project commands](docs/project-commands.md) to set up worktrees and run builds, tests, and dev servers from Kiln.
 
+Use the [Changes panel](docs/review.md) to review patches, commit, push, and follow a pull request from its thread.
+
 To keep agents working while your computer sleeps, run [Kiln Server](docs/server.md) on a Linux machine of your own. Devices pair with it directly, with no account or relay.
 
 ## Privacy

@@ -143,3 +143,6 @@ optional `seconds`), `select` (`thread`), `add_project` (`dir`), `new_thread`
 `deny`), `secret` (`value`; empty declines), `changes`, `stop`, `forget`, and
 `capture` (`output`). Steps act through the same methods as the view's buttons.
 The run fails when a wait times out.
+
+The `changes` script action opens a sample checkout diff. Set `split: true`
+to compare both sides and `wide: true` to show file navigation beside the patch.

@@ -125,6 +125,15 @@ impl Default for SpellingSettings {
 /// Where a thread's context is compacted unless the user says otherwise.
 pub const DEFAULT_AUTO_COMPACT_TOKENS: u64 = 400_000;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffSettings {
+    pub split: bool,
+    pub hide_whitespace: bool,
+    pub colorblind: bool,
+    pub collapsed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -146,6 +155,7 @@ pub struct Settings {
     pub commit_instructions: String,
     /// The model that writes those commit messages; unset uses the thread's.
     pub commit_model: Option<AgentModel>,
+    pub diff: DiffSettings,
     /// What Enter does with a message typed while a turn runs.
     pub follow_up: FollowUp,
     /// How much tool activity the conversation shows.
@@ -213,6 +223,7 @@ impl Default for Settings {
             fetch: Fetch::default(),
             commit_instructions: String::new(),
             commit_model: None,
+            diff: DiffSettings::default(),
             follow_up: FollowUp::default(),
             detail: Detail::default(),
             slash_skills: true,

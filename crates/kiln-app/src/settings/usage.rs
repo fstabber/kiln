@@ -91,6 +91,23 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 let report = blocking::unblock(move || kiln_agent::usage::read(agent)).await;
                 let _ = this.update(cx, |this, cx| {
+                    let mut changed = false;
+                    if let Some(usage) = report.as_ref().ok().filter(|usage| !usage.windows.is_empty()) {
+                        let reset = usage.windows.iter().filter(|window| window.used_percent >= 100)
+                            .filter_map(|window| window.resets_at)
+                            .filter(|&at| at > now()).max();
+                        for thread in this.store.projects.iter_mut().flat_map(|project| &mut project.threads) {
+                            for limit in thread.subscription_limits.iter_mut().filter(|limit| limit.agent == agent) {
+                                if limit.resets_at != reset {
+                                    limit.resets_at = reset;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        this.save();
+                    }
                     let usage = &mut this.usage;
                     usage.reports[i] = Some(report);
                     usage.pending -= 1;

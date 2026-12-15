@@ -413,6 +413,7 @@ mod tests {
         store.settled_collapsed = true;
         store.projects[0].icon = Some("/pictures/mark.png".into());
         store.settings = Settings {
+            diff: Default::default(),
             system_notifications: false,
             keep_awake: true,
             appearance: Appearance::Dark,

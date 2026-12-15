@@ -7,15 +7,13 @@ use std::{
 };
 
 mod handoff;
+pub mod turn;
+pub mod publish;
 pub use handoff::{
     checkout_status, commit_reviewed, destinations, transfer_commit, CheckoutStatus, Destination,
 };
 
-#[derive(Debug, Hash)]
-pub struct FileChange {
-    pub path: String,
-    pub lines: Vec<String>,
-}
+pub use kiln_core::FilePatch as FileChange;
 
 /// Identifies the contents shown in the Uncommitted comparison.
 pub fn review_fingerprint(files: &[FileChange]) -> u64 {
@@ -83,18 +81,23 @@ fn checked(output: Output) -> io::Result<Vec<u8>> {
 
 /// Uncommitted changes: the working tree against HEAD, including new files.
 pub fn read(root: &Path) -> io::Result<Vec<FileChange>> {
+    read_working(root, false)
+}
+
+fn read_working(root: &Path, ignore_whitespace: bool) -> io::Result<Vec<FileChange>> {
     let head = git(root, &["rev-parse", "--verify", "HEAD"])?
         .status
         .success();
-    read_since(root, if head { "HEAD" } else { EMPTY_TREE })
+    read_since(root, if head { "HEAD" } else { EMPTY_TREE }, ignore_whitespace)
 }
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// The working tree against `base`, including new files.
-fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
+fn read_since(root: &Path, base: &str, ignore_whitespace: bool) -> io::Result<Vec<FileChange>> {
     let root = git_path(root, "--show-toplevel")?;
     let root = root.as_path();
+    let whitespace = if ignore_whitespace { "--ignore-all-space" } else { "--no-color" };
     let mut paths = checked(git(
         root,
         &[
@@ -126,6 +129,7 @@ fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
                     "--no-textconv",
                     "--no-renames",
                     "--no-color",
+                    whitespace,
                     "--full-index",
                     base,
                     "--",
@@ -140,6 +144,7 @@ fn read_since(root: &Path, base: &str) -> io::Result<Vec<FileChange>> {
                     "--no-ext-diff",
                     "--no-textconv",
                     "--no-color",
+                    whitespace,
                     "--full-index",
                     "--no-index",
                     "--",
@@ -191,6 +196,8 @@ pub enum Comparison {
     /// Commits on HEAD that the ref does not have.
     Outgoing(Option<String>),
     Commit(String),
+    /// A snapshot stored with the desktop thread.
+    Turn(u64),
 }
 
 #[derive(Debug, Default)]
@@ -231,7 +238,7 @@ pub fn branch_status(root: &Path) -> io::Result<BranchStatus> {
         status.behind = counts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     }
     status.default_base = default_base(root, &status.refs)?;
-    let log = git(root, &["log", "-50", "--format=%H %s"])?;
+    let log = git(root, &["log", "-100", "--format=%H %s"])?;
     if log.status.success() {
         status.commits = String::from_utf8_lossy(&log.stdout)
             .lines()
@@ -335,8 +342,13 @@ fn resolve(root: &Path, reference: &str) -> io::Result<String> {
 }
 
 pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChange>> {
+    compare_with_whitespace(root, comparison, false)
+}
+
+pub fn compare_with_whitespace(root: &Path, comparison: &Comparison, ignore_whitespace: bool) -> io::Result<Vec<FileChange>> {
+    let whitespace = if ignore_whitespace { "--ignore-all-space" } else { "--no-color" };
     if *comparison == Comparison::WorkingTree {
-        return read(root);
+        return read_working(root, ignore_whitespace);
     }
     if let Comparison::Branch(reference) = comparison {
         let reference = match reference {
@@ -345,11 +357,11 @@ pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChang
         };
         // With nothing to compare with, the branch's changes are the uncommitted ones.
         let Some(reference) = reference else {
-            return read(root);
+            return read_working(root, ignore_whitespace);
         };
         let other = resolve(root, &reference)?;
         let base = checked(git(root, &["merge-base", "HEAD", &other])?)?;
-        return read_since(root, String::from_utf8_lossy(&base).trim());
+        return read_since(root, String::from_utf8_lossy(&base).trim(), ignore_whitespace);
     }
     let head = resolve(root, "HEAD")?;
     let merge_base = |other: &str| -> io::Result<String> {
@@ -379,6 +391,7 @@ pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChang
             (base, tip)
         }
         Comparison::WorkingTree | Comparison::Branch(_) => unreachable!(),
+        Comparison::Turn(_) => return Err(io::Error::other("Turn changes are read from the thread history.")),
     };
     let paths = checked(git(
         root,
@@ -406,6 +419,7 @@ pub fn compare(root: &Path, comparison: &Comparison) -> io::Result<Vec<FileChang
                     "--no-textconv",
                     "--no-renames",
                     "--no-color",
+                    whitespace,
                     &base,
                     &tip,
                     "--",

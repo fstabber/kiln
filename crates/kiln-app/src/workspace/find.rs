@@ -46,6 +46,10 @@ impl Workspace {
         {
             return;
         }
+        if self.diff_has_focus(window, cx) {
+            self.open_diff_find(window, cx);
+            return;
+        }
         self.menu = None;
         self.find.open = true;
         self.find.input.update(cx, |input, cx| input.select_everything(cx));

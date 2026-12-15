@@ -79,6 +79,12 @@ const DRAFT_SAVE: Duration = Duration::from_secs(1);
 /// How long a window drag pauses before its frame is written to disk.
 const WINDOW_SAVE: Duration = Duration::from_millis(500);
 
+type TurnCapture = (
+    kiln_agent::changes::turn::Capture,
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+);
+
 /// What a provider process is started to do.
 #[derive(Clone, PartialEq)]
 enum Run {
@@ -181,6 +187,9 @@ pub struct Workspace {
     resizing: Option<panel::Edge>,
     /// Takes the launcher's and the + menu's single-key shortcuts.
     panel_focus: FocusHandle,
+    diff_find_input: Entity<TextInput>,
+    diff_find_focus: FocusHandle,
+    turn_captures: HashMap<u64, (PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub(crate) store: Store,
     /// None disables saving (e.g. the existing file could not be read).
     saver: Option<persist::SaveWorker>,
@@ -456,6 +465,13 @@ impl Workspace {
             })
             .detach();
             cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                if this.update(cx, |this, cx| this.refresh_pull_requests(None, cx)).is_err() {
+                    break;
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(REFRESH).await;
                 if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
                     break;
@@ -558,6 +574,13 @@ impl Workspace {
             InputEvent::Changed => this.palette_changed(cx),
         })
         .detach();
+        let diff_find = cx.new(|cx| TextInput::new("Find in changes", window, cx).with_tab_stop());
+        cx.subscribe(&diff_find, |this, _, event, cx| match event {
+            InputEvent::Changed => this.search_diff(0, cx),
+            InputEvent::Submit => this.search_diff(1, cx),
+            InputEvent::SubmitAlternate => this.search_diff(-1, cx),
+            _ => {}
+        }).detach();
         let find_input = cx.new(|cx| TextInput::new("Find in conversation", window, cx));
         cx.subscribe(&find_input, |this, _, ev, cx| match ev {
             InputEvent::Changed => this.find_changed(cx),
@@ -633,6 +656,9 @@ impl Workspace {
             open_in_expanded: false,
             resizing: None,
             panel_focus: cx.focus_handle(),
+            diff_find_input: diff_find,
+            diff_find_focus: cx.focus_handle(),
+            turn_captures: HashMap::new(),
             input,
             prefix_input,
             commit_instructions_input,
@@ -950,6 +976,7 @@ impl Workspace {
             self.discard(old);
         }
         if switched {
+            self.reset_changes_selection();
             if matches!(self.menu, Some(Menu::ProjectActions { .. })) {
                 self.menu = None;
             }
@@ -1168,6 +1195,8 @@ impl Workspace {
             self.dismissed_file_query = self.input.read(cx).reference_query();
             self.file_suggestions.clear();
             cx.notify();
+        } else if self.close_diff_find(window, cx) {
+            cx.stop_propagation();
         } else if self.find.open {
             self.close_find(window, cx);
         } else if let Some(id) = self.selected {
@@ -1453,6 +1482,9 @@ impl Workspace {
     fn resume(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.turns.contains_key(&id) { return; }
         let Some(thread) = self.store.thread_mut(id) else { return };
+        if thread.subscription_limits.iter().any(|limit| limit.blocks(thread.agent, now())) {
+            return;
+        }
         let Some(prompt) = thread.resume_prompt() else { return };
         // A resent request is already in the thread; a nudge is a new message.
         if thread.session_id.is_some() {
@@ -1518,6 +1550,20 @@ impl Workspace {
         }
         self.save();
         cx.notify();
+        let capture_token = dir.as_ref().map(|dir| {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let mut overlap = false;
+            for (other, token) in self.turn_captures.values() {
+                if other == dir {
+                    token.store(true, Ordering::Relaxed);
+                    overlap = true;
+                }
+            }
+            let token = std::sync::Arc::new(AtomicBool::new(overlap));
+            self.turn_captures.insert(id, (dir.clone(), token.clone()));
+            token
+        });
+        let capture_label = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
         let prepare = cx.background_executor().spawn(async move {
             let scratch = std::fs::create_dir_all(&scratch_dir)
                 .ok().and_then(|()| media::scratch_root(&scratch_dir));
@@ -1589,11 +1635,18 @@ impl Workspace {
                 Some(scratch) if matches!(agent, Agent::Codex | Agent::OpenCode) => media::save_documents(scratch, &prompt, &attachments)?,
                 _ => prompt,
             };
-            Ok((dir, Prompt { body: prompt, attachments, quotes: vec![] }))
+            let capture = capture_token.and_then(|token| {
+                (!token.load(std::sync::atomic::Ordering::Relaxed)).then(|| kiln_agent::changes::turn::Capture::start(&dir).ok()).flatten()
+                    .map(|capture| (capture, capture_label, token))
+            });
+            Ok(((dir, Prompt { body: prompt, attachments, quotes: vec![] }), capture))
         });
         cx.spawn(async move |this, cx| {
-            let prepared = prepare.await;
-            let _ = this.update(cx, |this, cx| this.launch(id, prepared, Run::Turn, cx));
+            let (prepared, capture) = match prepare.await {
+                Ok((prepared, capture)) => (Ok(prepared), capture),
+                Err(error) => (Err(error), None),
+            };
+            let _ = this.update(cx, |this, cx| this.launch_captured(id, prepared, Run::Turn, capture, cx));
         })
         .detach();
     }
@@ -1676,6 +1729,20 @@ impl Workspace {
         run: Run,
         cx: &mut Context<Self>,
     ) {
+        self.launch_captured(id, prepared, run, None, cx);
+    }
+
+    fn launch_captured(
+        &mut self,
+        id: u64,
+        prepared: Result<(PathBuf, Prompt), String>,
+        run: Run,
+        capture: Option<TurnCapture>,
+        cx: &mut Context<Self>,
+    ) {
+        if capture.is_none() && run == Run::Turn {
+            self.turn_captures.remove(&id);
+        }
         let Some(thread) = self.store.thread_mut(id) else {
             return;
         };
@@ -1733,6 +1800,7 @@ impl Workspace {
         let (process, client, rx) = match started {
             Ok(started) => started,
             Err(e) => {
+                self.turn_captures.remove(&id);
                 log::warn!("thread {id}: could not start {}: {e}", agent.name());
                 let error = Some(format!("Could not start {}: {e}", agent.name()));
                 if self.store.settings.system_notifications {
@@ -1756,6 +1824,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let mut slice = Instant::now();
             let mut events = events::Events::new(rx);
+            let mut capture = capture;
             while let Some(mut ev) = events.next().await {
                 // Receiving an already-ready event does not yield to input.
                 if slice.elapsed() >= Duration::from_millis(3) {
@@ -1794,6 +1863,22 @@ impl Workspace {
                     }).await;
                 }
                 let done = matches!(ev, AgentEvent::Done { .. } | AgentEvent::Stopped);
+                let captured = if done {
+                    if let Some((capture, label, overlap)) = capture.take() {
+                        blocking::unblock(move || {
+                            use std::sync::atomic::Ordering;
+                            if overlap.load(Ordering::Relaxed) {
+                                return None;
+                            }
+                            let changes = capture.finish(label).ok()?;
+                            (!overlap.load(Ordering::Relaxed)).then_some(changes)
+                        }).await
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let delta = matches!(ev, AgentEvent::TextDelta(_));
                 let _ = this.update(cx, |this, cx| {
                     if !this.turns.contains_key(&id) { return; }
@@ -1816,6 +1901,7 @@ impl Workspace {
                         _ => None,
                     };
                     if done {
+                        this.turn_captures.remove(&id);
                         let turn = this.turns.remove(&id);
                         let projectless = this.store.project_of(id).is_none();
                         if let (Some(turn), Some(thread)) = (turn, this.store.thread_mut(id)) {
@@ -1824,6 +1910,13 @@ impl Workspace {
                                 if let Some(reason) = turn.recovery.label() {
                                     *error = format!("{reason} The turn ended: {error}");
                                 }
+                            }
+                            if let Some(mut changes) = captured.filter(|changes| !changes.files.is_empty() || changes.truncated) {
+                                changes.id = thread.turn_changes.last().map_or(1, |turn| turn.id + 1);
+                                if thread.turn_changes.len() >= 12 {
+                                    thread.turn_changes.remove(0);
+                                }
+                                thread.turn_changes.push(changes);
                             }
                             thread.record_work(turn.started.elapsed());
                             // A reply cut short by a stop or a failure keeps what was written.
@@ -1844,7 +1937,12 @@ impl Workspace {
                     let shown = |this: &Self| this.turns.get(&id).map(|turn| turn.stream.shown);
                     let before = shown(this);
                     let waiting = this.turns.get(&id).and_then(|turn| turn.recovery.label());
+                    let limited = matches!(&ev, AgentEvent::Done { error: Some(error) }
+                        if this.store.thread(id).is_some_and(|thread| kiln_core::usage::SubscriptionLimit::from_error(thread.agent, error).is_some()));
                     this.apply(id, ev, permission_mode);
+                    if limited {
+                        this.refresh_usage(cx);
+                    }
                     if steer_unconfirmed {
                         this.hold_unconfirmed_queue(id);
                     }
@@ -2365,9 +2463,14 @@ impl Workspace {
                 thread.touch(now());
                 if let Some(e) = error {
                     thread.status = Status::NeedsInput;
+                    if let Some(limit) = kiln_core::usage::SubscriptionLimit::from_error(thread.agent, &e) {
+                        thread.subscription_limits.retain(|prior| prior.agent != limit.agent);
+                        thread.subscription_limits.push(limit);
+                    }
                     thread.messages.push(Message::notice(format!("Error: {e}")));
                     thread.pause_goal_after_stop(now());
                 } else {
+                    thread.subscription_limits.retain(|limit| limit.agent != thread.agent);
                     thread.status = Status::Idle;
                 }
             }

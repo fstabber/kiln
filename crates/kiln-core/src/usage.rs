@@ -1,5 +1,37 @@
 //! How much of a provider subscription's allowance is used, as the provider reports it.
 
+/// A subscription limit that interrupted work on this thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SubscriptionLimit {
+    pub agent: crate::Agent,
+    pub resets_at: Option<u64>,
+}
+
+impl SubscriptionLimit {
+    pub fn from_error(agent: crate::Agent, error: &str) -> Option<Self> {
+        let error = error.to_ascii_lowercase();
+        let limit = [
+            "usage limit", "usage_limit_reached", "usage cap", "subscription limit",
+            "you’ve hit your limit", "you've hit your limit", "usage has been exceeded",
+            "weekly limit", "session limit reached", "5-hour limit", "five-hour limit",
+            "rate_limit_error",
+        ].iter().any(|phrase| error.contains(phrase));
+        limit.then_some(Self { agent, resets_at: None })
+    }
+
+    pub fn blocks(self, agent: crate::Agent, now: u64) -> bool {
+        self.agent == agent && self.resets_at.is_some_and(|at| at > now)
+    }
+
+    pub fn summary(self, now: u64) -> String {
+        match self.resets_at {
+            Some(at) if at > now => format!("{} reached its usage limit. Resume in about {} min.", self.agent.name(), (at - now).div_ceil(60)),
+            Some(_) => format!("{}’s usage window has reset. Resume to continue.", self.agent.name()),
+            None => format!("{} reached a usage limit. Check Usage for reset information or select another provider.", self.agent.name()),
+        }
+    }
+}
+
 /// The allowance windows one subscription reports.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SubscriptionUsage {
@@ -92,6 +124,16 @@ pub fn parse_timestamp(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_limits_block_only_the_limited_provider_until_reset() {
+        let mut limit = SubscriptionLimit::from_error(crate::Agent::Claude, "You've hit your 5-hour limit").unwrap();
+        limit.resets_at = Some(42);
+        assert!(limit.blocks(crate::Agent::Claude, 41));
+        assert!(!limit.blocks(crate::Agent::Codex, 41));
+        assert!(!limit.blocks(crate::Agent::Claude, 42));
+        assert!(SubscriptionLimit::from_error(crate::Agent::Claude, "connection reset").is_none());
+    }
 
     #[test]
     fn parses_provider_timestamps() {

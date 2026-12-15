@@ -103,6 +103,15 @@ pub struct Thread {
     /// cannot copy a session. The first turn recaps it, and it is dropped after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherited: Vec<Message>,
+    /// The pull request the thread's work went into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<crate::pull_request::PullRequest>,
+    /// Subscription windows that interrupted this thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscription_limits: Vec<crate::usage::SubscriptionLimit>,
+    /// The most recent recorded turn diffs for this thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_changes: Vec<crate::TurnChanges>,
 }
 
 /// Tokens in a provider session's context, as the provider last reported them.
@@ -173,6 +182,9 @@ impl Thread {
             side_of: None,
             fork_from: None,
             inherited: vec![],
+            pull_request: None,
+            subscription_limits: Vec::new(),
+            turn_changes: Vec::new(),
         }
     }
 

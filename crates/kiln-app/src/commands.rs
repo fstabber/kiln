@@ -191,6 +191,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("f"), FindInConversation, Some("Thread && !Terminal")),
         KeyBinding::new(key("g"), FindNext, Some("Thread && !Terminal")),
         KeyBinding::new(key("shift-g"), FindPrevious, Some("Thread && !Terminal")),
+        KeyBinding::new(key("f"), FindInConversation, Some("DiffReview")),
+        KeyBinding::new(key("g"), FindNext, Some("DiffReview")),
+        KeyBinding::new(key("shift-g"), FindPrevious, Some("DiffReview")),
         KeyBinding::new(key("j"), ToggleTerminal, Some("Thread")),
         KeyBinding::new(key("n"), NewTerminal, Some("Terminal")),
         KeyBinding::new(key("d"), SplitTerminal, Some("Terminal")),
@@ -226,6 +229,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", PaletteDown, Some("Palette > TextInput")),
         KeyBinding::new("ctrl-s", PaletteToggleSettled, Some("Palette > TextInput")),
         KeyBinding::new("shift-enter", FindPrevious, Some("FindBar > TextInput")),
+        KeyBinding::new("shift-enter", FindPrevious, Some("DiffReview > TextInput")),
         KeyBinding::new("up", PaletteUp, Some("ModelPicker > TextInput")),
         KeyBinding::new("down", PaletteDown, Some("ModelPicker > TextInput")),
     ]);
@@ -723,13 +727,17 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
         .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
         .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| this.undo_shortcut(window, cx)))
-        .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(1, cx)))
+        .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+            if this.diff_has_focus(window, cx) { this.search_diff(1, cx); } else { this.step_find(1, cx); }
+        }))
         .on_action(cx.listener(|this, _: &NewTerminal, window, cx| this.terminal_shortcut(None, window, cx)))
         .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| this.terminal_shortcut(Some(false), window, cx)))
         .on_action(cx.listener(|this, _: &SplitTerminalVertically, window, cx| this.terminal_shortcut(Some(true), window, cx)))
         .on_action(cx.listener(|this, _: &NextTerminal, window, cx| this.cycle_terminal(false, window, cx)))
         .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| this.cycle_terminal(true, window, cx)))
-        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.step_find(-1, cx)))
+        .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+            if this.diff_has_focus(window, cx) { this.search_diff(-1, cx); } else { this.step_find(-1, cx); }
+        }))
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {

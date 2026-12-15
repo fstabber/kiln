@@ -585,7 +585,8 @@ mod tests {
         let checkout = tempfile::tempdir().unwrap();
         let (engine, events, _) = Engine::start(
             checkout.path(),
-            Some("(sleep 1; touch survived) & touch ready; wait"),
+            // Use a POSIX shell for the fixture even when the login shell is fish.
+            Some("sh -c '(sleep 1; touch survived) & touch ready; wait'"),
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

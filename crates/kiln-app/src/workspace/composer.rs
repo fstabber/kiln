@@ -1,4 +1,5 @@
 use super::pickers::Pick;
+use super::now;
 use super::{centered, permission_label, FileIndex, Menu, Workspace, MENU_ROW_HEIGHT, REFRESH};
 use crate::commands::hint;
 use crate::theme::Theme;
@@ -631,14 +632,19 @@ impl Workspace {
 
     pub(super) fn resume_button(&self, id: u64, label: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        let blocked = self.store.thread(id).is_some_and(|thread| {
+            thread.subscription_limits.iter().any(|limit| limit.blocks(thread.agent, now()))
+        });
         div().id("resume").flex().flex_shrink_0().items_center().justify_center().gap_1p5()
             .h(px(28.)).rounded_full().text_xs().font_weight(FontWeight::MEDIUM)
             .when(label, |d| d.px_3())
             .when(!label, |d| d.w(px(28.)))
-            .bg(theme.accent).text_color(theme.on_accent).cursor_pointer().hover(|h| h.opacity(0.85))
+            .bg(theme.accent).text_color(theme.on_accent)
+            .when(blocked, |d| d.opacity(0.45))
+            .when(!blocked, |d| d.cursor_pointer().hover(|h| h.opacity(0.85)))
             .child(assets::icon(assets::Icon::Play, 12.))
             .when(label, |d| d.child("Resume"))
-            .tooltip(tip("Resume", self.theme))
+            .tooltip(tip(if blocked { "Choose another provider or wait for the usage reset" } else { "Resume" }, self.theme))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.resume(id, cx);
                 window.focus(&this.input.focus_handle(cx), cx);
@@ -721,6 +727,10 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                     this.add_files(id, files.paths().to_vec(), cx);
                 }))
+                .children(thread.subscription_limits.iter()
+                    .find(|limit| limit.agent == thread.agent)
+                    .filter(|_| stopped)
+                    .map(|limit| div().px_2().pt_1().text_xs().text_color(theme.warn).child(limit.summary(now()))))
                 .when(!thread.draft_attachments.is_empty(), |d| {
                     d.child(div().flex().flex_wrap().gap_2().px_2().pt_2()
                         .children(thread.draft_attachments.iter().enumerate().map(|(i, attachment)| {

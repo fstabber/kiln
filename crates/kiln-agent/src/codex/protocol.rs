@@ -134,11 +134,16 @@ pub(super) fn turn_result(turn: &Value) -> io::Result<()> {
     match turn["status"].as_str() {
         Some("completed") => Ok(()),
         Some("interrupted") => Err(io::Error::other("Codex interrupted the turn")),
-        _ => Err(io::Error::other(
-            turn["error"]["message"]
-                .as_str()
-                .unwrap_or("Codex turn failed"),
-        )),
+        _ => {
+            let error = &turn["error"];
+            let message = error["message"].as_str().unwrap_or("Codex turn failed");
+            let message = if error["codexErrorInfo"] == "usageLimitExceeded" {
+                format!("Subscription usage limit reached. {message}")
+            } else {
+                message.to_owned()
+            };
+            Err(io::Error::other(message))
+        }
     }
 }
 

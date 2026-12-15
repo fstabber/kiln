@@ -23,6 +23,8 @@ pub(crate) enum Action {
     Theme { theme: Appearance },
     View { view: View },
     Panel { open: bool },
+    /// Show a checkout review with sample file changes.
+    Changes { #[serde(default)] split: bool, #[serde(default)] wide: bool },
     Scroll { pixels: f32 },
     /// Find `text` in the conversation, then step `next` occurrences on.
     Find {

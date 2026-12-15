@@ -1,11 +1,12 @@
 use super::*;
-use gpui::{AnyElement, Hsla};
+use gpui::{AnyElement, App};
 use crate::tooltip::tip;
 use assets::Icon;
 use gpui::Anchor;
 use kiln_agent::changes::{self as git, BranchStatus, CheckoutStatus, Comparison, FileChange};
 
 mod handoff;
+mod pull_request;
 use handoff::Handoff;
 
 pub(super) struct Changes {
@@ -17,10 +18,16 @@ pub(super) struct Changes {
     pub status: BranchStatus,
     checkout: Option<CheckoutStatus>,
     handoff: Handoff,
+    pull_requests: pull_request::Watch,
     fetching: bool,
     fetched: Option<std::time::Instant>,
     fetch_task: Task<()>,
     files: Vec<FileChange>,
+    review_files: Vec<FileChange>,
+    viewed: HashMap<String, u64>,
+    find_open: bool,
+    matches: Vec<(usize, usize)>,
+    current_match: Option<usize>,
     /// The file whose diff `lines` shows.
     selected: usize,
     rows: Vec<Vec<DiffLine>>,
@@ -43,10 +50,16 @@ impl Changes {
             status: BranchStatus::default(),
             checkout: None,
             handoff: Handoff::default(),
+            pull_requests: pull_request::Watch::default(),
             fetching: false,
             fetched: None,
             fetch_task: Task::ready(()),
             files: vec![],
+            review_files: vec![],
+            viewed: HashMap::new(),
+            find_open: false,
+            matches: Vec::new(),
+            current_match: None,
             selected: 0,
             rows: vec![],
             counts: vec![],
@@ -75,6 +88,11 @@ impl Changes {
             self.handoff.clear();
             self.fetched = None;
             self.files.clear();
+            self.review_files.clear();
+            self.viewed.clear();
+            self.find_open = false;
+            self.matches.clear();
+            self.current_match = None;
             self.file_list.reset(0);
             self.rows.clear();
             self.counts.clear();
@@ -96,29 +114,120 @@ impl Changes {
 }
 
 impl Workspace {
+    #[cfg(feature = "preview")]
+    pub(super) fn preview_changes(&mut self, split: bool, wide: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let id = self.selected.ok_or("changes needs a conversation scene")?;
+        self.store.settings.diff.split = split;
+        self.panel_width = if wide { 630. } else { 350. };
+        let state = &mut self.changes;
+        state.repository = Some(true);
+        state.checkout = Some(CheckoutStatus {
+            branch: Some("review/keyboard-shortcuts".into()),
+            head: None,
+            dirty: true,
+            busy: false,
+        });
+        state.files = vec![
+            FileChange {
+                path: "src/shortcuts.rs".into(),
+                lines: "@@ -18,4 +18,6 @@ pub fn shortcuts() {
+     let mut shortcuts = Vec::new();
+-    shortcuts.push(Key::Escape);
++    shortcuts.push(Key::Enter);
++    shortcuts.push(Key::ArrowDown);
++    shortcuts.push(Key::ArrowUp);
+     shortcuts
+ }"
+                    .lines().map(str::to_owned).collect(),
+            },
+            FileChange {
+                path: "docs/keyboard.md".into(),
+                lines: "new file mode 100644
+@@ -0,0 +1,2 @@
++# Keyboard shortcuts
++Use the arrow keys to navigate."
+                    .lines().map(str::to_owned).collect(),
+            },
+        ];
+        state.review_files.clone_from(&state.files);
+        state.rows = state.files.iter().map(diff_lines)
+            .map(|lines| if split { split_rows(lines) } else { lines }).collect();
+        state.counts = vec![(3, 1), (2, 0)];
+        state.lines.reset(state.rows[0].len());
+        state.file_list.reset(state.files.len());
+        self.open_tab(id, Tab::Diff("src/shortcuts.rs".into()), cx);
+        self.changes.loading = false;
+        Ok(())
+    }
+
+    pub(super) fn reset_changes_selection(&mut self) {
+        self.changes.handoff.clear();
+        self.changes.find_open = false;
+        self.changes.matches.clear();
+        self.changes.current_match = None;
+        self.changes.viewed.clear();
+        if matches!(self.changes.comparison, Comparison::Turn(_)) {
+            self.changes.comparison = Comparison::WorkingTree;
+        }
+    }
+
     pub(super) fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let root = self.selected.and_then(|id| self.checkout_dir(id));
         self.changes.set_root(root.clone());
+        if let Comparison::Turn(turn_id) = self.changes.comparison {
+            if !self.selected.and_then(|id| self.store.thread(id))
+                .is_some_and(|thread| thread.turn_changes.iter().any(|turn| turn.id == turn_id)) {
+                self.changes.comparison = Comparison::WorkingTree;
+            }
+        }
         let Some(root) = root else { return };
         if self.changes.initializing { return; }
         self.changes.loading = true;
         let comparison = self.changes.comparison.clone();
+        let diff_settings = self.store.settings.diff.clone();
+        let selected_thread = self.selected;
+        let turn = match comparison {
+            Comparison::Turn(index) => self.selected.and_then(|id| self.store.thread(id))
+                .and_then(|thread| thread.turn_changes.iter().find(|turn| turn.id == index)).cloned(),
+            _ => None,
+        };
         let read = cx
             .background_executor()
             .spawn(async move {
                 let repository = kiln_agent::changes::is_work_tree(&root);
                 let result = match &repository {
+                    Ok(true) if matches!(comparison, Comparison::Turn(_)) => Ok(turn.as_ref().map_or_else(Vec::new, |turn| turn.files.clone())),
                     Ok(true) => kiln_agent::changes::compare(&root, &comparison),
                     Ok(false) => Ok(vec![]),
                     Err(error) => Err(std::io::Error::other(error.to_string())),
-                }.map(|files| {
-                    let rows: Vec<_> = files.iter().map(diff_lines).collect();
+                }.and_then(|review_files| {
+                    let filtered = diff_settings.hide_whitespace && matches!(repository, Ok(true)) && turn.is_none()
+                        && !matches!(comparison, Comparison::Turn(_));
+                    let files = if filtered {
+                        git::compare_with_whitespace(&root, &comparison, true)?
+                            .into_iter().filter(|file| !file.lines.is_empty()).collect()
+                    } else {
+                        review_files.clone()
+                    };
+                    let (files, rows): (Vec<_>, Vec<_>) = files.into_iter().filter_map(|file| {
+                        let mut rows = diff_lines(&file);
+                        if diff_settings.hide_whitespace && turn.is_some() {
+                            rows = hide_turn_whitespace(rows);
+                            if rows.is_empty() {
+                                return None;
+                            }
+                        }
+                        if diff_settings.split {
+                            rows = split_rows(rows);
+                        }
+                        Some((file, rows))
+                    }).unzip();
                     let counts: Vec<_> = rows.iter().map(|rows| {
                         rows.iter().fold((0, 0), |(a, r), l| {
-                            (a + usize::from(l.kind == '+'), r + usize::from(l.kind == '-'))
+                            (a + usize::from(l.kind == '+' || l.pair.is_some()), r + usize::from(l.kind == '-'))
                         })
                     }).collect();
-                    (files, rows, counts)
+                    Ok((files, review_files, rows, counts))
                 });
                 let status = if matches!(repository, Ok(true)) {
                     kiln_agent::changes::branch_status(&root).unwrap_or_default()
@@ -130,19 +239,21 @@ impl Workspace {
                 } else {
                     None
                 };
-                (repository.ok(), result, status, checkout, root, comparison)
+                (repository.ok(), result, status, checkout, root, comparison, diff_settings, turn.is_some_and(|turn| turn.truncated))
             });
         self.changes.load = cx.spawn(async move |this, cx| {
-            let (repository, result, status, checkout, root, comparison) = read.await;
+            let (repository, result, status, checkout, root, comparison, diff_settings, truncated) = read.await;
             let _ = this.update(cx, |this, cx| {
+                if this.selected != selected_thread { return; }
                 let state = &mut this.changes;
-                if state.root.as_ref() != Some(&root) || state.comparison != comparison { return; }
+                if state.root.as_ref() != Some(&root) || state.comparison != comparison
+                    || this.store.settings.diff != diff_settings { return; }
                 state.repository = repository;
                 state.status = status;
                 state.checkout = checkout;
                 let selected = state.files.get(state.selected).map(|f| f.path.clone());
                 match result {
-                    Ok((files, rows, counts)) => {
+                    Ok((files, review_files, rows, counts)) => {
                         state.selected = selected
                             .as_ref()
                             .and_then(|p| files.iter().position(|f| &f.path == p))
@@ -150,9 +261,12 @@ impl Workspace {
                         state.rows = rows;
                         state.counts = counts;
                         state.files = files;
+                        state.review_files = review_files;
+                        state.error = truncated.then(|| "Turn changes reached the preview size limit.".into());
                     }
                     Err(error) => {
                         state.files.clear();
+                        state.review_files.clear();
                         state.rows.clear();
                         state.counts.clear();
                         state.error = Some(error.to_string());
@@ -160,9 +274,12 @@ impl Workspace {
                 }
                 state.file_list.reset(state.files.len());
                 state.loading = false;
-                state
-                    .lines
-                    .reset(state.rows.get(state.selected).map_or(0, Vec::len));
+                let lines = state.rows.get(state.selected).map_or(0, Vec::len);
+                if state.lines.item_count() != lines {
+                    state.lines.reset(lines);
+                } else {
+                    state.lines.remeasure_items(0..lines);
+                }
                 // Diffs of files that are no longer changed close.
                 if let (Some(id), true) = (this.selected, this.changes.error.is_none()) {
                     let files = &this.changes.files;
@@ -174,6 +291,7 @@ impl Workspace {
                     }
                 }
                 this.sync_diff();
+                this.update_diff_matches(cx);
                 cx.notify();
             });
         });
@@ -221,6 +339,9 @@ impl Workspace {
             Comparison::Branch(Some(r)) | Comparison::Incoming(Some(r)) | Comparison::Outgoing(Some(r)) => short_ref(r).to_owned(),
             Comparison::Branch(None) => status.default_base.as_deref().map_or_else(|| "default branch".into(), |r| short_ref(r).to_owned()),
             Comparison::Incoming(None) | Comparison::Outgoing(None) => upstream(),
+            Comparison::Turn(index) => self.selected.and_then(|id| self.store.thread(id))
+                .and_then(|thread| thread.turn_changes.iter().find(|turn| turn.id == *index))
+                .map_or_else(|| "Choose a turn".into(), |turn| turn.prompt.clone()),
             Comparison::Commit(hash) => {
                 let subject = status.commits.iter().find(|(h, _)| h == hash).map_or("", |(_, s)| s.as_str());
                 format!("{} {subject}", &hash[..7.min(hash.len())])
@@ -244,6 +365,10 @@ impl Workspace {
         let status = &state.status;
         let current = std::mem::discriminant(&state.comparison);
         let mut sources = vec![(Comparison::WorkingTree, None)];
+        if let Some(index) = self.selected.and_then(|id| self.store.thread(id))
+            .and_then(|thread| thread.turn_changes.last().map(|turn| turn.id)) {
+            sources.push((Comparison::Turn(index), None));
+        }
         if status.default_base.is_some() {
             sources.push((Comparison::Branch(None), None));
         }
@@ -279,7 +404,16 @@ impl Workspace {
         let query = self.comparison_input.read(cx).text().to_lowercase();
         let matches = |label: &str| query.is_empty() || label.to_lowercase().contains(&query);
         let mut rows = vec![];
-        if let Comparison::Commit(selected) = &state.comparison {
+        if let Comparison::Turn(selected) = &state.comparison {
+            if let Some(thread) = self.selected.and_then(|id| self.store.thread(id)) {
+                for turn in thread.turn_changes.iter().rev().filter(|turn| matches(&turn.prompt)) {
+                    let index = turn.id;
+                    rows.push(self.menu_row(format!("compare-turn-{index}").into(), Icon::FileDiff,
+                        div().truncate().child(turn.prompt.clone()).into_any_element(), None, index == *selected)
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_comparison(Comparison::Turn(index), cx))));
+                }
+            }
+        } else if let Comparison::Commit(selected) = &state.comparison {
             for (i, (hash, subject)) in state.status.commits.iter().enumerate().filter(|(_, (h, s))| h.starts_with(&query) || matches(s)) {
                 let label = div().flex().gap_2().min_w_0()
                     .child(div().flex_shrink_0().font_family(MONO).text_xs().text_color(theme.muted).child(hash[..7.min(hash.len())].to_owned()))
@@ -397,9 +531,74 @@ impl Workspace {
         });
     }
 
+    pub(crate) fn diff_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.diff_find_focus.contains_focused(window, cx)
+            || self.diff_find_input.focus_handle(cx).contains_focused(window, cx)
+    }
+
+    pub(super) fn open_diff_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.find_open = true;
+        let input = self.diff_find_input.clone();
+        input.update(cx, |input, cx| input.select_everything(cx));
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_diff_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.changes.find_open || !self.diff_has_focus(window, cx) { return false; }
+        self.changes.find_open = false;
+        window.focus(&self.diff_find_focus, cx);
+        cx.notify();
+        true
+    }
+
+    fn update_diff_matches(&mut self, cx: &App) {
+        let changes = &mut self.changes;
+        let query = self.diff_find_input.read(cx).text().trim().to_lowercase();
+        let previous = changes.current_match.and_then(|index| changes.matches.get(index)).copied();
+        changes.matches.clear();
+        if !query.is_empty() {
+            for (file, lines) in changes.rows.iter().enumerate() {
+                for (line, row) in lines.iter().enumerate() {
+                    if row.text.to_lowercase().contains(&query)
+                        || row.pair.as_ref().is_some_and(|pair| pair.text.to_lowercase().contains(&query)) {
+                        changes.matches.push((file, line));
+                    }
+                }
+            }
+        }
+        changes.current_match = previous.and_then(|previous| changes.matches.iter().position(|&pair| pair == previous));
+    }
+
+    pub(crate) fn search_diff(&mut self, step: i32, cx: &mut Context<Self>) {
+        if step == 0 {
+            self.changes.current_match = None;
+            self.update_diff_matches(cx);
+        }
+        let count = self.changes.matches.len();
+        if count > 0 {
+            let index = match self.changes.current_match {
+                Some(index) if step > 0 => (index + 1) % count,
+                Some(index) if step < 0 => (index + count - 1) % count,
+                _ if step < 0 => count - 1,
+                _ => 0,
+            };
+            self.changes.current_match = Some(index);
+            let (file, line) = self.changes.matches[index];
+            if let Some(file) = self.changes.files.get(file) {
+                self.changes.viewed.remove(&file.path);
+            }
+            self.open_diff(file, cx);
+            self.changes.lines.scroll_to(gpui::ListOffset { item_ix: line, offset_in_item: px(0.) });
+        }
+        cx.notify();
+    }
+
     fn open_diff(&mut self, index: usize, cx: &mut Context<Self>) {
         let (Some(id), Some(file)) = (self.selected, self.changes.files.get(index)) else { return };
         let path = file.path.clone();
+        self.changes.selected = index;
+        self.changes.lines.reset(self.changes.rows[index].len());
         self.open_tab(id, Tab::Diff(path), cx);
     }
 
@@ -433,6 +632,16 @@ impl Workspace {
             .unwrap_or(std::path::Path::new(""))
             .to_string_lossy()
             .into_owned();
+        let viewed = state.viewed.get(&file.path) == Some(&git::review_fingerprint(std::slice::from_ref(file)));
+        let status = if viewed {
+            ("✓", theme.muted)
+        } else if file.lines.iter().any(|line| line.starts_with("new file mode ")) {
+            ("A", theme.ok)
+        } else if file.lines.iter().any(|line| line.starts_with("deleted file mode ")) {
+            ("D", theme.danger)
+        } else {
+            ("M", theme.muted)
+        };
         div()
             .id(("changed-file", index))
             .flex()
@@ -441,9 +650,12 @@ impl Workspace {
             .px_2()
             .h(px(28.))
             .rounded_md()
+            .when(index == state.selected, |row| row.bg(theme.selected))
             .cursor_pointer()
             .text_xs()
             .hover(|d| d.bg(theme.hover))
+            .child(div().w(px(14.)).flex_shrink_0().text_center().font_family(MONO)
+                .text_color(status.1).child(status.0))
             .child(
                 assets::icon(file_reference::file_icon(path).0, 13.)
                     .text_color(theme.muted),
@@ -457,7 +669,8 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .truncate()
                             .text_color(theme.text)
                             .child(name),
                     )
@@ -530,51 +743,41 @@ impl Workspace {
                 else {
                     return div().into_any_element();
                 };
-                let row = div()
-                    .flex()
-                    .w_full()
-                    .overflow_hidden()
-                    .font_family(MONO)
-                    .text_size(px(11.))
-                    .line_height(px(20.));
+                let prefs = &this.store.settings.diff;
+                let active = this.changes.find_open
+                    && this.changes.current_match.and_then(|i| this.changes.matches.get(i))
+                        == Some(&(this.changes.selected, index));
+                let row = div().flex().w_full().overflow_hidden().font_family(MONO)
+                    .text_size(px(11.)).line_height(px(20.))
+                    .when(active, |row| row.bg(theme.accent.opacity(0.24)));
                 if line.kind == '@' {
-                    return row
-                        .mt_1()
-                        .bg(theme.fill)
-                        .text_color(theme.muted)
-                        .child(div().w(px(44.)).flex_shrink_0())
-                        .child(div().px_2().whitespace_nowrap().child(line.text.clone()))
+                    return row.mt_1().bg(theme.fill).text_color(theme.muted)
+                        .child(div().px_3().whitespace_nowrap().child(line.text.clone()))
                         .into_any_element();
                 }
-                let tint = match line.kind {
-                    '+' => Some(theme.ok),
-                    '-' => Some(theme.danger),
-                    _ => None,
+                let add = if prefs.colorblind { gpui::rgb(0x4888da) } else { theme.ok };
+                let remove = if prefs.colorblind { gpui::rgb(0xcf8b2a) } else { theme.danger };
+                let cell = |text, number: Option<usize>, tint: Option<gpui::Rgba>| {
+                    div().flex().flex_1().min_w_0().overflow_hidden()
+                        .when_some(tint, |cell, tint| cell.bg(tint.opacity(0.12)))
+                        .child(div().w(px(37.)).flex_shrink_0().pr_2().text_right()
+                            .text_color(tint.unwrap_or(theme.muted))
+                            .child(number.map_or(String::new(), |n| n.to_string())))
+                        .child(div().flex_1().min_w_0().px_1().whitespace_normal().text_color(theme.text).child(text))
                 };
-                row.when_some(tint, |d, c| d.bg(c.opacity(0.1)))
-                    .child(
-                        div()
-                            .w(px(44.))
-                            .flex_shrink_0()
-                            .pr_2()
-                            .text_right()
-                            .border_l_2()
-                            .border_color(tint.map_or(gpui::transparent_black(), Hsla::from))
-                            .text_color(tint.unwrap_or(theme.muted).opacity(0.7))
-                            .child(
-                                line.new
-                                    .or(line.old)
-                                    .map_or(String::new(), |n| n.to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .whitespace_nowrap()
-                            .text_color(theme.text)
-                            .child(line.text.clone()),
-                    )
-                    .into_any_element()
+                if prefs.split {
+                    let left = (line.kind != '+').then(|| (line.text.clone(), line.old));
+                    let right = line.pair.as_ref().map(|pair| (pair.text.clone(), pair.new))
+                        .or_else(|| (line.kind != '-').then(|| (line.text.clone(), line.new)));
+                    let ((left, old), (right, new)) = (left.unwrap_or_default(), right.unwrap_or_default());
+                    row.child(cell(left, old, (line.kind == '-').then_some(remove)))
+                        .child(div().w(px(1.)).bg(theme.border))
+                        .child(cell(right, new, (line.kind == '+' || line.pair.is_some()).then_some(add)))
+                        .into_any_element()
+                } else {
+                    let tint = match line.kind { '+' => Some(add), '-' => Some(remove), _ => None };
+                    row.child(cell(line.text.clone(), line.new.or(line.old), tint)).into_any_element()
+                }
             })
         })
         .flex_1()
@@ -651,12 +854,13 @@ impl Workspace {
         let (from, arrow) = match &state.comparison {
             Comparison::WorkingTree => (plain("working tree".into()), Icon::ArrowRight),
             Comparison::Incoming(_) => (plain(branch), Icon::ArrowLeft),
+            Comparison::Turn(_) => (plain("Turn".into()), Icon::ArrowRight),
             Comparison::Commit(hash) => (plain(format!("{}^", &hash[..7.min(hash.len())])), Icon::ArrowRight),
             _ => (plain(branch), Icon::ArrowRight),
         };
         let route = div().flex().items_center().gap_0p5().min_w_0().text_sm().text_color(theme.muted)
-            .child(from)
-            .child(assets::icon(arrow, 13.).flex_shrink_0())
+            .when(self.panel_width >= 440., |route| route.child(from)
+                .child(assets::icon(arrow, 13.).flex_shrink_0()))
             .child(base);
 
         // Commits to push and to pull, in grey; a click shows them.
@@ -686,6 +890,41 @@ impl Workspace {
             .when_some(state.error.clone().filter(|_| !state.files.is_empty()), |d, error| d.child(
                 div().flex().items_center().gap_2().px_4().py_1p5().text_xs().text_color(theme.danger)
                     .child(assets::icon(Icon::CircleAlert, 12.)).child(div().truncate().child(error))));
+        let prefs = &self.store.settings.diff;
+        let toggle = |id, label: &'static str, description: &'static str, active, update: fn(&mut kiln_core::settings::DiffSettings)| {
+            div().id(id).px_2().py_1().rounded_md().cursor_pointer()
+                .text_color(if active { theme.text } else { theme.muted })
+                .when(active, |button| button.bg(theme.selected))
+                .hover(|button| button.bg(theme.hover))
+                .tooltip(tip(description, theme))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    update(&mut this.store.settings.diff);
+                    this.save();
+                    this.refresh_changes(cx);
+                }))
+        };
+        let tools = div().flex().flex_wrap().items_center().gap_1().px_3().py_1()
+            .border_b_1().border_color(theme.border).text_xs()
+            .child(toggle("split-diff", "Split", "Use a side-by-side diff", prefs.split, |prefs| prefs.split = !prefs.split))
+            .child(toggle("diff-space", "Ignore space", "Hide whitespace-only changes", prefs.hide_whitespace, |prefs| prefs.hide_whitespace = !prefs.hide_whitespace))
+            .child(toggle("diff-colors", "Colors", "Use colorblind-friendly diff colors", prefs.colorblind, |prefs| prefs.colorblind = !prefs.colorblind))
+            .child(toggle("diff-collapsed", "Collapse", "Collapse file previews by default", prefs.collapsed, |prefs| prefs.collapsed = !prefs.collapsed))
+            .child(icon_button("find-diff", Icon::Search, "Find in changes".into())
+                .on_click(cx.listener(|this, _, window, cx| this.open_diff_find(window, cx))));
+        let search = state.find_open.then(|| {
+            div().key_context("DiffReview").flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(theme.border).text_xs()
+                .child(div().flex_1().min_w_0().px_2().py_1().rounded_md().bg(theme.fill).child(self.diff_find_input.clone()))
+                .child(div().text_color(theme.muted).child(state.current_match.map_or_else(
+                    || format!("{} matches", state.matches.len()),
+                    |index| format!("{} of {}", index + 1, state.matches.len()),
+                )))
+                .child(icon_button("diff-prev", Icon::ArrowUp, "Previous match".into()).on_click(cx.listener(|this, _, _, cx| this.search_diff(-1, cx))))
+                .child(icon_button("diff-next", Icon::ArrowDown, "Next match".into()).on_click(cx.listener(|this, _, _, cx| this.search_diff(1, cx))))
+                .child(icon_button("close-diff-find", Icon::X, "Close find".into()).on_click(cx.listener(|this, _, window, cx| {
+                    this.close_diff_find(window, cx);
+                })))
+        });
         div()
             .flex()
             .flex_col()
@@ -695,60 +934,55 @@ impl Workspace {
             .flex_shrink_0()
             .bg(theme.window)
             .child(self.changes_handoff(window, cx))
+            .child(self.pull_request_controls(window, cx))
             .child(controls)
-            .when(diff_path.is_none() && !state.files.is_empty(), |d| {
-                d.child(header(
-                    div()
-                        .child(if state.loading {
-                            "Refreshing…".to_owned()
-                        } else if state.files.len() == 1 {
-                            "1 file changed".to_owned()
-                        } else {
-                            format!("{} files changed", state.files.len())
-                        })
-                        .into_any_element(),
-                    counts(total, 11.).into_any_element(),
-                ))
-                .child(
-                    div()
-                        .id("changed-files")
-                        .flex_1()
-                        .min_h_0()
-                        .p_1p5()
-                        .child({
-                            let entity = cx.entity();
-                            list(state.file_list.clone(), move |index, _, cx| {
-                                entity.update(cx, |this, cx| this.changed_file_row(index, cx))
-                            }).size_full()
-                        }),
-                )
-            })
-            .when(diff_path.is_some() && !state.files.is_empty(), |d| {
-                let path = state
-                    .files
-                    .get(state.selected)
-                    .map_or("", |f| f.path.as_str());
-                d.child(header(
-                    div().truncate().child(path.to_owned()).into_any_element(),
-                    counts(
-                        state
-                            .counts
-                            .get(state.selected)
-                            .copied()
-                            .unwrap_or_default(),
-                        11.,
-                    )
-                    .into_any_element(),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .py_1()
-                        .child(diff),
-                )
+            .child(tools)
+            .children(search)
+            .when(!state.files.is_empty(), |d| {
+                let current = state.files.get(state.selected);
+                let wide = self.panel_width >= 590. && window.viewport_size().width > px(1100.);
+                let show_files = diff_path.is_none() || wide;
+                let show_patch = diff_path.is_some() || !prefs.collapsed;
+                let mut review = div().key_context("DiffReview").flex().flex_1().min_h_0()
+                    .when(!wide, |review| review.flex_col())
+                    .track_focus(&self.diff_find_focus)
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                        window.focus(&this.diff_find_focus, cx);
+                    }));
+                if show_files {
+                    let entity = cx.entity();
+                    let files = list(state.file_list.clone(), move |index, _, cx| {
+                        entity.update(cx, |this, cx| this.changed_file_row(index, cx))
+                    }).size_full();
+                    let title = if state.loading { "Refreshing…".to_owned() } else { format!("{} changed", state.files.len()) };
+                    review = review.child(div().flex().flex_col().min_h_0().bg(theme.sidebar)
+                        .when(wide, |d| d.w(px(185.)).flex_shrink_0().border_r_1().border_color(theme.border))
+                        .when(!wide, |d| d.flex_1().when(show_patch, |d| d.max_h(px(150.))))
+                        .child(header(div().child(title).into_any_element(), counts(total, 11.).into_any_element()))
+                        .child(div().id("changed-files").flex_1().min_h_0().p_1p5().child(files)));
+                }
+                if let Some(file) = current.filter(|_| show_patch) {
+                    let viewed = state.viewed.get(&file.path) == Some(&git::review_fingerprint(std::slice::from_ref(file)));
+                    let label = if viewed { "Show diff" } else { "Mark as viewed" };
+                    let viewed_button = icon_button("mark-diff-viewed", Icon::Check, label.into())
+                        .when(viewed, |button| button.bg(theme.selected))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let changes = &mut this.changes;
+                            if let Some(file) = changes.files.get(changes.selected) {
+                                if viewed {
+                                    changes.viewed.remove(&file.path);
+                                } else {
+                                    changes.viewed.insert(file.path.clone(), git::review_fingerprint(std::slice::from_ref(file)));
+                                }
+                            }
+                            cx.notify();
+                        }));
+                    review = review.child(div().flex().flex_col().flex_1().min_w_0().min_h_0()
+                        .child(header(div().min_w_0().truncate().child(file.path.clone()).into_any_element(), viewed_button.into_any_element()))
+                        .when(viewed, |d| d.child(div().px_4().py_2().text_xs().text_color(theme.muted).child("Reviewed")))
+                        .when(!viewed, |d| d.child(div().flex().flex_col().flex_1().min_h_0().py_1().child(diff))));
+                }
+                d.child(review)
             })
             .when(state.files.is_empty(), |d| {
                 d.child(
@@ -788,7 +1022,8 @@ fn source_label(comparison: &Comparison) -> &'static str {
         Comparison::Branch(_) => "Branch",
         Comparison::Incoming(_) => "Incoming",
         Comparison::Outgoing(_) => "Outgoing",
-        Comparison::Commit(_) => "Commit",
+        Comparison::Commit(_) => "Commits",
+        Comparison::Turn(_) => "Turn changes",
     }
 }
 
@@ -799,6 +1034,7 @@ fn comparison_icon(comparison: &Comparison) -> Icon {
         Comparison::Incoming(_) => Icon::ArrowDownToLine,
         Comparison::Outgoing(_) => Icon::ArrowUpFromLine,
         Comparison::Commit(_) => Icon::GitCommitHorizontal,
+        Comparison::Turn(_) => Icon::FileDiff,
     }
 }
 
@@ -810,7 +1046,7 @@ fn with_ref(comparison: &Comparison, reference: Option<String>) -> Comparison {
         Comparison::WorkingTree | Comparison::Branch(_) => Comparison::Branch(reference),
         Comparison::Incoming(_) => Comparison::Incoming(reference),
         Comparison::Outgoing(_) => Comparison::Outgoing(reference),
-        Comparison::Commit(_) => comparison.clone(),
+        Comparison::Commit(_) | Comparison::Turn(_) => comparison.clone(),
     }
 }
 
@@ -847,11 +1083,70 @@ fn short_ref(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").or_else(|| reference.strip_prefix("refs/remotes/")).unwrap_or(reference)
 }
 
+#[derive(Clone)]
 struct DiffLine {
+    pair: Option<Box<DiffLine>>,
     old: Option<usize>,
     new: Option<usize>,
     kind: char,
     text: SharedString,
+}
+
+/// Align consecutive removed and added lines in each hunk.
+fn split_rows(rows: Vec<DiffLine>) -> Vec<DiffLine> {
+    let mut split = Vec::with_capacity(rows.len());
+    let mut rows = rows.into_iter().peekable();
+    while let Some(row) = rows.next() {
+        if row.kind != '-' {
+            split.push(row);
+            continue;
+        }
+        let start = split.len();
+        split.push(row);
+        while rows.peek().is_some_and(|row| row.kind == '-') {
+            split.extend(rows.next());
+        }
+        for left in &mut split[start..] {
+            if rows.peek().is_some_and(|row| row.kind == '+') {
+                left.pair = rows.next().map(Box::new);
+            }
+        }
+    }
+    split
+}
+
+fn hide_turn_whitespace(rows: Vec<DiffLine>) -> Vec<DiffLine> {
+    let normalized = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+    let mut visible = Vec::new();
+    let mut hunk = Vec::new();
+    let mut changed = false;
+    for mut line in split_rows(rows) {
+        if line.kind == '@' {
+            if changed { visible.append(&mut hunk); }
+            hunk.clear();
+            changed = false;
+        }
+        let pair = line.pair.take();
+        match pair {
+            Some(right) if normalized(&line.text) == normalized(&right.text) => {
+                line.kind = ' ';
+                line.new = right.new;
+                hunk.push(line);
+            }
+            Some(right) => {
+                changed = true;
+                hunk.push(line);
+                hunk.push(*right);
+            }
+            None => {
+                changed |= matches!(line.kind, '-' | '+')
+                    || (line.kind == ' ' && line.old.is_none() && line.new.is_none());
+                hunk.push(line);
+            }
+        }
+    }
+    if changed { visible.extend(hunk); }
+    visible
 }
 
 fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
@@ -879,6 +1174,7 @@ fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
                     .ok()?;
                 in_hunk = true;
                 return Some(DiffLine {
+                    pair: None,
                     old: None,
                     new: None,
                     kind: '@',
@@ -887,6 +1183,7 @@ fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
             }
             if !in_hunk {
                 return line.starts_with("Binary files").then(|| DiffLine {
+                    pair: None,
                     old: None,
                     new: None,
                     kind: ' ',
@@ -895,6 +1192,7 @@ fn diff_lines(file: &FileChange) -> Vec<DiffLine> {
             }
             let kind = line.chars().next().unwrap_or(' ');
             let row = DiffLine {
+                pair: None,
                 old: (kind == '-' || kind == ' ').then_some(old),
                 new: (kind == '+' || kind == ' ').then_some(new),
                 kind,
