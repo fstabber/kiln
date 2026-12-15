@@ -230,12 +230,27 @@ impl Thread {
         self.model.as_deref().unwrap_or(self.agent.default_model())
     }
 
+    /// The model to highlight in the picker. Antigravity can follow the CLI's
+    /// selection while still showing which model it reported for the session.
+    pub fn display_model(&self) -> &str {
+        let model = self.model();
+        if self.agent == Agent::Antigravity && model == self.agent.default_model() {
+            if let Some(reported) = self.reported_model.as_deref()
+                .filter(|&id| self.choices.iter().any(|choice| choice.id == id))
+            {
+                return reported;
+            }
+        }
+        model
+    }
+
     /// Display name for the model the next turn runs with.
     pub fn model_name(&self) -> &str {
+        let model = self.display_model();
         self.choices
             .iter()
-            .find(|choice| choice.id == self.model())
-            .map_or_else(|| self.agent.model_name(self.model()), |choice| choice.name.as_str())
+            .find(|choice| choice.id == model)
+            .map_or_else(|| self.agent.model_name(model), |choice| choice.name.as_str())
     }
 
     /// Reasoning level the next turn runs with.

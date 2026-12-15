@@ -289,7 +289,7 @@ impl Workspace {
                 let footer = match agent {
                     Agent::Claude => claude_resets(theme),
                     Agent::Codex => self.codex_resets(resets, now, cx),
-                    Agent::OpenCode => div().into_any_element(),
+                    Agent::OpenCode | Agent::Antigravity => div().into_any_element(),
                 };
                 div().flex().flex_col().flex_1().min_w_0().rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
                     .child(div().flex().items_center().gap_2().px_4().py_3().border_b_1().border_color(theme.border)
@@ -887,7 +887,7 @@ fn agent_color(theme: Theme, agent: Agent) -> Rgba {
     match agent {
         Agent::Claude => theme.accent,
         Agent::Codex => theme.text,
-        Agent::OpenCode => theme.muted,
+        Agent::OpenCode | Agent::Antigravity => theme.muted,
     }
 }
 

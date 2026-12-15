@@ -19,7 +19,9 @@ nix run github:fstabber/kiln
 
 See [installing and updating](docs/releases.md) for each platform's package and how updates work.
 
-Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code, the local `codex app-server` for Codex, and `opencode acp` for OpenCode. OpenCode decides what to ask about with its own permission rules; Kiln shows and answers those requests.
+Install and sign in to the CLI for the agent you want to use and make sure it is on your `PATH`. Kiln uses `claude` for Claude Code, the local `codex app-server` for Codex, `opencode acp` for OpenCode, and `agy acp` for Google Antigravity. OpenCode uses its own permission rules and sends approval requests to Kiln.
+
+Antigravity uses the official [Antigravity CLI](https://antigravity.google/docs/cli/acp/). Install a version with ACP, sandboxing, and the telemetry opt-out. The CLI handles sign-in and checks account eligibility. Select **Antigravity** in the model picker. The first turn uses the CLI's default model, and the picker shows the models reported by that session. Antigravity's own permission rules determine which actions require approval. Its account and plan restrictions apply when using the CLI through Kiln. [Google Antigravity Terms](https://antigravity.google/terms/)
 
 The command palette (`Cmd+K`, or `Ctrl+K` on Windows and Linux) lists every command. See [keyboard shortcuts](docs/shortcuts.md) for the full set.
 Use [project commands](docs/project-commands.md) to set up worktrees and run builds, tests, and dev servers from Kiln.
@@ -34,6 +36,7 @@ To keep agents working while your computer sleeps, run [Kiln Server](docs/server
 - Projects and threads are stored on your machine.
 - Release builds ask GitHub Releases for new versions, sending no identifiers. You can turn this off in Settings.
 - Kiln disables Claude Code telemetry and non-essential traffic, and Codex analytics and feedback. Agents still send prompts and the context they read to their model providers.
+- Kiln starts Antigravity with optional telemetry disabled and its terminal sandbox enabled. Google still processes interactions to provide and safeguard the service. [Antigravity data policy](https://antigravity.google/terms/)
 - Kiln turns off OpenCode's update checks and automatic session sharing. OpenCode still sends your prompts and the context it reads to the providers you signed in to.
 
 ## Building from source

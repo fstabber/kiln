@@ -8,8 +8,10 @@ pub enum Agent {
     Claude,
     Codex,
     OpenCode,
+    Antigravity,
 }
 
+const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";
 const CODEX_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 
 /// The model id that leaves OpenCode's model as the user configured it.
@@ -31,7 +33,7 @@ const CODEX_MODELS: &[Model] = &[
 ];
 
 impl Agent {
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::OpenCode];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity];
 
     /// Providers whose subscription limits Kiln reads from local CLI sessions.
     pub const USAGE: [Self; 2] = [Self::Claude, Self::Codex];
@@ -41,6 +43,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
+            Agent::Antigravity => "antigravity",
         }
     }
 
@@ -49,6 +52,7 @@ impl Agent {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
+            Agent::Antigravity => "Antigravity",
         }
     }
 
@@ -58,8 +62,15 @@ impl Agent {
         matches!(self, Agent::Claude | Agent::Codex)
     }
 
+    pub fn supports_steering(self) -> bool {
+        self != Self::Antigravity
+    }
+
     pub fn permission_modes(self) -> &'static [PermissionMode] {
-        &[PermissionMode::Manual, PermissionMode::Auto, PermissionMode::FullAccess]
+        match self {
+            Agent::Antigravity => &[PermissionMode::Manual],
+            _ => &[PermissionMode::Manual, PermissionMode::Auto, PermissionMode::FullAccess],
+        }
     }
 
     /// Model choices shown in the composer. The list is available offline.
@@ -72,6 +83,7 @@ impl Agent {
                 Model { id: "claude-haiku-5-5", name: "Haiku 5.5", alias: "haiku" },
             ],
             Agent::Codex => CODEX_MODELS,
+            Agent::Antigravity => &[Model { id: ANTIGRAVITY_DEFAULT_MODEL, name: "Antigravity", alias: ANTIGRAVITY_DEFAULT_MODEL }],
             Agent::OpenCode => &[Model { id: OPENCODE_DEFAULT_MODEL, name: "OpenCode default", alias: OPENCODE_DEFAULT_MODEL }],
         }
     }
@@ -82,12 +94,14 @@ impl Agent {
             Agent::Claude => "claude-opus-5-5",
             Agent::Codex => CODEX_DEFAULT_MODEL,
             Agent::OpenCode => OPENCODE_DEFAULT_MODEL,
+            Agent::Antigravity => ANTIGRAVITY_DEFAULT_MODEL,
         }
     }
 
     /// Reasoning levels offered for this model, lowest first.
     pub fn efforts(self, model: &str) -> &'static [Effort] {
         match (self, model) {
+            (Agent::Antigravity, _) => &[],
             (Agent::Codex, "gpt-5.5") => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
             // OpenCode exposes the model's variants, which stop at extra high.
             (Agent::OpenCode, _) => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],

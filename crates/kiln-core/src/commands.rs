@@ -88,7 +88,7 @@ pub struct Suggestion {
 pub fn skill_reference(agent: Agent, skill: &str) -> String {
     match agent {
         Agent::Codex => format!("${skill} "),
-        Agent::Claude | Agent::OpenCode => format!("/{skill} "),
+        Agent::Claude | Agent::OpenCode | Agent::Antigravity => format!("/{skill} "),
     }
 }
 
@@ -99,6 +99,9 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
     let typed = typed.trim_start();
     let Some(query) = typed.strip_prefix('/') else { return vec![] };
     if query.contains(char::is_whitespace) {
+        if agent == Agent::Antigravity {
+            return vec![];
+        }
         return goal::suggestions(typed).into_iter()
             .map(|(text, about)| Suggestion {
                 kind: match text.trim_end() {
@@ -111,7 +114,9 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
             })
             .collect();
     }
-    let kiln = KILN.iter().map(|&(name, kind, about)| Suggestion {
+    let kiln = KILN.iter()
+        .filter(|&&(_, kind, _)| kind != Kind::Goal || agent != Agent::Antigravity)
+        .map(|&(name, kind, about)| Suggestion {
         kind,
         text: if matches!(name, "goal" | "side" | "btw") { format!("/{name} ") } else { format!("/{name}") },
         label: format!("/{name}"),
@@ -123,7 +128,9 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
         about: about.into(),
     });
     let provider = provider.iter()
-        .filter(|command| (skills || !command.skill) && !KILN.iter().any(|(name, ..)| *name == command.name))
+        .filter(|command| (skills || !command.skill) && !KILN.iter().any(|(name, kind, _)| {
+            *name == command.name && (*kind != Kind::Goal || agent != Agent::Antigravity)
+        }))
         .map(|command| Suggestion {
             kind: if command.skill { Kind::Skill } else { Kind::Command },
             text: if command.skill { skill_reference(agent, &command.name) } else { format!("/{} ", command.name) },

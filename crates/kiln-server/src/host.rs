@@ -9,7 +9,7 @@
 
 use crate::auth::{now, random_hex};
 use crate::config::write_private;
-use kiln_agent::{claude, codex, opencode, AgentEvent, ApprovalRequest, Client};
+use kiln_agent::{antigravity, claude, codex, opencode, AgentEvent, ApprovalRequest, Client};
 use kiln_agent::process::Process;
 use kiln_agent::project_commands::{read_config, resolve, Action};
 use kiln_core::goal::{self, Command as GoalCommand, Goal};
@@ -549,8 +549,13 @@ impl Host {
     /// one. A `/goal` command goes to the provider's goal instead.
     pub fn send(self: &Arc<Self>, id: u64, request: remote::SendMessage) -> Result<Sent> {
         if let Some(command) = goal::parse_command(&request.text).filter(|_| request.attachments.is_empty()) {
-            self.goal_command(id, command)?;
-            return Ok(Sent::Started);
+            let manages_goal = self.with(|inner| {
+                Ok(inner.store.thread(id).ok_or_else(|| gone(id))?.agent != Agent::Antigravity)
+            })?;
+            if manages_goal {
+                self.goal_command(id, command)?;
+                return Ok(Sent::Started);
+            }
         }
         let key = request.request_id.as_ref().map(|r| format!("send:{id}:{r}"));
         if let Some(response) = self.remembered(key.clone()) {
@@ -1449,6 +1454,9 @@ fn run_agent(
         Agent::Codex => codex::run(codex::Turn {
             browser_socket: None, secrets, dir, prompt, attachments, resume, model, effort,
             permission_mode, policy, compact: false, fork, goal,
+        }),
+        Agent::Antigravity => antigravity::run(antigravity::Turn {
+            dir, prompt, attachments, resume, model: thread.model().to_owned(), policy, compact: false,
         }),
         Agent::OpenCode => opencode::run(opencode::Turn {
             browser_socket: None, secrets: None, dir, prompt, attachments, resume, model, effort,

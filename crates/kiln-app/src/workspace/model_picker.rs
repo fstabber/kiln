@@ -35,6 +35,7 @@ struct Entry {
 struct Maker {
     key: String,
     name: SharedString,
+    best_rank: usize,
 }
 
 pub(super) struct Catalog {
@@ -53,7 +54,9 @@ impl Catalog {
     fn build(key: u64, agent: Agent, source: &[(String, String)]) -> Self {
         let mut makers: Vec<Maker> = Vec::new();
         let mut models = Vec::with_capacity(source.len());
-        for (id, name) in source {
+        let mut ranked: Vec<_> = source.iter().map(|(id, name)| (model_rank(id), id, name)).collect();
+        ranked.sort_by_key(|&(rank, _, _)| rank);
+        for (rank, id, name) in ranked {
             let (route_name, rest) = match name.split_once(" / ") {
                 Some((route, rest)) => (Some(route), rest),
                 None => (None, name.as_str()),
@@ -61,7 +64,7 @@ impl Catalog {
             let maker_key = (agent == Agent::OpenCode).then(|| maker_of(id)).flatten();
             let maker = maker_key.map(|key| {
                 makers.iter().position(|maker| maker.key == key).unwrap_or_else(|| {
-                    makers.push(Maker { name: maker_name(&key).into(), key });
+                    makers.push(Maker { name: maker_name(&key).into(), key, best_rank: rank });
                     makers.len() - 1
                 })
             });
@@ -105,13 +108,38 @@ impl Catalog {
             return rows;
         }
         let mut order: Vec<usize> = (0..self.makers.len()).collect();
-        order.sort_by(|&a, &b| self.makers[a].name.to_lowercase().cmp(&self.makers[b].name.to_lowercase()));
+        order.sort_by_cached_key(|&index| {
+            let maker = &self.makers[index];
+            (maker.best_rank, maker.name.to_lowercase())
+        });
         for maker in order {
             rows.push(Row::Header(maker));
             rows.extend((0..self.models.len()).filter(|&index| self.models[index].maker == Some(maker)).map(Row::Model));
         }
         rows
     }
+}
+
+/// Prefer known models for general coding and leave unranked models in
+/// catalog order. Routed IDs name the model after the last slash.
+fn model_rank(id: &str) -> usize {
+    const TIERS: &[&[&str]] = &[
+        &["gpt-6-2-astra", "claude-fable-5-2", "gemini-4-neon"],
+        &["gpt-6-2-sol", "gpt-6-1-terra", "claude-opus-5-5", "gemini-4-carbon"],
+        &["gpt-6-1-sol", "gpt-6-astra", "claude-sonnet-5-5", "gemini-4-hydrogen"],
+        &["gpt-6-sol", "gpt-5-6-sol", "gemini-4-argon", "gemini-3-1-pro"],
+        &["gpt-6-luna", "gpt-5-6-terra", "claude-haiku-5-5", "gemini-3-8-flash"],
+        &["gpt-5-6-luna"],
+        &["gpt-5-5"],
+        &["gpt-5-4"],
+        &["gpt-5-4-mini"],
+    ];
+    if matches!(id, kiln_core::OPENCODE_DEFAULT_MODEL | "default") {
+        return 0;
+    }
+    let name = id.rsplit('/').next().unwrap_or(id).replace('.', "-");
+    TIERS.iter().position(|tier| tier.contains(&name.as_str()))
+        .map_or(TIERS.len() + 1, |rank| rank + 1)
 }
 
 /// Who made a model, from its OpenCode id: `openrouter/anthropic/claude-…`
@@ -320,7 +348,9 @@ impl Workspace {
             Some(Menu::CommitModel { agent }) => (None, agent, self.commit_model_selected(agent)),
             _ => {
                 let thread = thread?;
-                (Some(thread.id), self.picker_agent(thread), Some(thread.model().to_owned()))
+                let agent = self.picker_agent(thread);
+                let selected = (agent == thread.agent).then(|| thread.display_model().to_owned());
+                (Some(thread.id), agent, selected)
             }
         };
         let catalog = self.model_catalog(thread, agent)?;
@@ -415,7 +445,7 @@ impl Workspace {
         if self.menu != Some(state) {
             return self.footer_picker(button, None, window, cx);
         }
-        let selected = (agent == thread.agent).then(|| thread.model().to_owned());
+        let selected = (agent == thread.agent).then(|| thread.display_model().to_owned());
         let menu = self.model_menu(Some(thread), true, agent, selected, window, cx);
         self.footer_picker(button, Some(menu), window, cx)
     }
@@ -447,7 +477,12 @@ impl Workspace {
         let error = (agent == Agent::OpenCode && catalog.is_none())
             .then(|| self.opencode_models.as_ref().and_then(|models| models.as_ref().err()).cloned())
             .flatten();
-        let count = catalog.as_ref().map_or(0, |catalog| catalog.models.len());
+        let count = catalog.as_ref().map_or(0, |catalog| {
+            match catalog.models.as_slice() {
+                [model] if agent == Agent::Antigravity && model.id == agent.default_model() => 0,
+                models => models.len(),
+            }
+        });
         let list_height = (window.viewport_size().height - px(220.)).clamp(px(140.), px(300.));
 
         let search = div().flex().items_center().gap_2().h(px(40.)).px_3().flex_shrink_0()
@@ -465,6 +500,8 @@ impl Workspace {
                     "Not installed".to_owned()
                 } else if let Some(thread) = thread.filter(|thread| provider == thread.agent && !thread.choices.is_empty()) {
                     thread.choices.len().to_string()
+                } else if provider == Agent::Antigravity {
+                    String::new()
                 } else if provider == Agent::OpenCode {
                     match &self.opencode_models {
                         Some(Ok(models)) => models.len().to_string(),
@@ -521,7 +558,10 @@ impl Workspace {
 
         let switching = thread.filter(|thread| for_thread && !missing && agent != thread.agent && !thread.can_change_agent());
         let hint_id = catalog.as_ref().zip(highlight).and_then(|(catalog, row)| match rows.get(row) {
-            Some(Row::Model(index)) => Some(catalog.models[*index].id.clone()),
+            Some(Row::Model(index)) => {
+                let id = &catalog.models[*index].id;
+                (agent != Agent::Antigravity || id != agent.default_model()).then(|| id.clone())
+            }
             _ => None,
         });
         let footer = div().flex().items_center().gap_3().h(px(30.)).px_3().flex_shrink_0()
@@ -669,6 +709,7 @@ fn maker_icon(maker: Option<&str>, name: Option<&SharedString>, agent: Agent, fo
         Some("anthropic") => logo(assets::CLAUDE).text_color(rgb(0xd97757)).into_any_element(),
         Some("openai") => logo(assets::OPENAI).text_color(foreground).into_any_element(),
         Some("opencode") => logo(assets::OPENCODE).text_color(foreground).into_any_element(),
+        Some("google") => assets::gemini_icon(SIZE).into_any_element(),
         Some(key) => match assets::maker_logo(key) {
             Some(path) => logo(path).text_color(foreground).into_any_element(),
             None => {
@@ -712,6 +753,47 @@ mod tests {
         for maker in KNOWN_MAKERS {
             assert!(matches!(*maker, "anthropic" | "openai") || assets::maker_logo(maker).is_some(), "{maker}");
         }
+    }
+
+    #[test]
+    fn antigravity_prioritizes_known_coding_models_and_keeps_unranked_order() {
+        let catalog = Catalog::build(0, Agent::Antigravity, &source(&[
+            ("new-model", "New Model"),
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+            ("gemini-pro-orchestrator", "Orchestrator"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("gemini-4-neon", "Gemini 4 Neon"),
+        ]));
+        let ids: Vec<_> = catalog.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5", "new-model", "gemini-pro-orchestrator"]);
+    }
+
+    #[test]
+    fn model_order_applies_to_builtin_and_routed_providers() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let data: Vec<_> = agent.models().iter().rev().map(|model| (model.id.into(), model.name.into())).collect();
+            let catalog = Catalog::build(0, agent, &data);
+            assert!(catalog.models.windows(2).all(|pair| model_rank(&pair[0].id) <= model_rank(&pair[1].id)));
+            assert!(model_rank(&catalog.models[0].id) < model_rank(&catalog.models.last().unwrap().id));
+        }
+        let catalog = Catalog::build(0, Agent::OpenCode, &source(&[
+            ("anthropic/claude-sonnet-5-5", "Anthropic / Claude Sonnet 5.5"),
+            ("openrouter/openai/gpt-6.2-astra", "OpenRouter / GPT 6.2 Astra"),
+            ("openai/gpt-6.2-sol", "OpenAI / GPT 6.2 Sol"),
+        ]));
+        assert_eq!(catalog.models[0].id, "openrouter/openai/gpt-6.2-astra");
+        assert_eq!(catalog.rows(""), [Row::Header(0), Row::Model(0), Row::Model(1), Row::Header(1), Row::Model(2)]);
+    }
+
+    #[test]
+    fn openai_models_follow_the_requested_order_when_available() {
+        let expected = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"];
+        let data: Vec<_> = expected.iter().rev()
+            .map(|id| (format!("openai/{id}"), format!("OpenAI / {id}")))
+            .collect();
+        let catalog = Catalog::build(0, Agent::OpenCode, &data);
+        let ids: Vec<_> = catalog.models.iter().map(|model| model.id.strip_prefix("openai/").unwrap()).collect();
+        assert_eq!(ids, expected);
     }
 
     #[test]

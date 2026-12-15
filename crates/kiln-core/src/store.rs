@@ -118,6 +118,9 @@ impl Store {
             if let Some(m) = t.agent.models().iter().find(|m| t.model.as_deref() == Some(m.alias)) {
                 t.model = Some(m.id.to_string());
             }
+            if t.agent == Agent::Antigravity {
+                t.choices.retain(|choice| choice.id != t.agent.default_model());
+            }
         }
         // A side chat whose parent is gone cannot be reached from anywhere.
         let ids: std::collections::HashSet<u64> = self.threads().map(|t| t.id).collect();
@@ -377,11 +380,16 @@ impl Store {
     /// providers, so a switch starts a fresh session with a conversation handoff.
     pub fn choose_model(&mut self, id: u64, agent: Agent, model: &str, now: u64) -> Option<u64> {
         let known = agent.models().iter().any(|choice| choice.id == model)
-            // OpenCode advertises its models at runtime; the picker only offers known ids.
-            || (agent == Agent::OpenCode && !model.is_empty());
+            // ACP providers advertise their models at runtime; the picker only offers known ids.
+            || (matches!(agent, Agent::OpenCode | Agent::Antigravity) && !model.is_empty());
         if !known {
             return None;
         }
+        let inherited = self.thread(id)
+            .filter(|thread| thread.agent != agent && thread.fork_from.is_some())
+            .and_then(|thread| thread.side_of)
+            .and_then(|parent| self.thread(parent))
+            .map(|parent| parent.messages.clone());
         let source = self.thread_mut(id)?;
         let changed = source.agent != agent || source.model() != model;
         let source_name = source.choices.iter().find(|choice| choice.id == source.model())
@@ -397,11 +405,18 @@ impl Store {
                 return None;
             }
             source.agent = agent;
+            if !agent.permission_modes().contains(&source.permission_mode) {
+                source.permission_mode = crate::policy::PermissionMode::Manual;
+            }
             source.session_id = None;
+            source.fork_from = None;
+            if let Some(inherited) = inherited {
+                source.inherited = inherited;
+            }
             source.reported_model = None;
             source.choices.clear();
             source.effort = None;
-            source.handoff = !source.messages.is_empty();
+            source.handoff = !source.messages.is_empty() || !source.inherited.is_empty();
         }
         if changed {
             // Another model has another window; the next turn reports it.
@@ -558,6 +573,20 @@ mod tests {
         assert_eq!(t.agent.model_name("claude-mystery-9"), "claude-mystery-9");
     }
 
+    #[test]
+    fn antigravity_shows_the_reported_model_until_the_user_picks_one() {
+        let mut thread = Thread::new(1, Agent::Antigravity, 0);
+        let default = thread.agent.default_model();
+        assert_eq!(thread.model_name(), "Antigravity");
+        thread.choices.push(crate::ModelChoice { id: "gemini-neon".into(), name: "Gemini Neon".into() });
+        thread.reported_model = Some("gemini-neon".into());
+        assert_eq!(thread.model(), default);
+        assert_eq!(thread.display_model(), "gemini-neon");
+        assert_eq!(thread.model_name(), "Gemini Neon");
+        thread.model = Some("gemini-carbon".into());
+        assert_eq!(thread.display_model(), "gemini-carbon");
+    }
+
     fn started_thread(store: &mut Store, agent: Agent) -> u64 {
         let id = store.add_thread(0, agent, 1).unwrap();
         let thread = store.thread_mut(id).unwrap();
@@ -606,6 +635,20 @@ mod tests {
         chat.messages.push(Message::user("Why?"));
         let recap: Vec<_> = chat.recap_messages().iter().map(|m| m.body.clone()).collect();
         assert_eq!(recap, ["Add a cache", "Done.", "Why?"]);
+    }
+
+    #[test]
+    fn switching_a_pending_side_chat_to_antigravity_keeps_the_recap() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let agent = Agent::Antigravity;
+        assert_eq!(store.choose_model(side, agent, agent.default_model(), 6), Some(side));
+        let chat = store.thread(side).unwrap();
+        assert!(chat.fork_from.is_none() && chat.handoff);
+        let recap: Vec<_> = chat.inherited.iter().map(|message| message.body.as_str()).collect();
+        assert_eq!(recap, ["Add a cache", "Done."]);
+        assert_eq!(chat.permission_mode, crate::policy::PermissionMode::Manual);
     }
 
     #[test]

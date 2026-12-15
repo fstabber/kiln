@@ -51,7 +51,7 @@ impl Workspace {
         let Some(thread) = self
             .store
             .thread(id)
-            .filter(|thread| thread.status == Status::Running)
+            .filter(|thread| thread.status == Status::Running && thread.agent.supports_steering())
         else {
             return;
         };

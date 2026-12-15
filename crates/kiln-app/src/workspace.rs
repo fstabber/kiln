@@ -47,7 +47,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window,
 };
 use kiln_agent::{
-    claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
+    antigravity, claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
     ApprovalRequest, Client,
 };
 use kiln_core::goal as goals;
@@ -1314,7 +1314,10 @@ impl Workspace {
         self.data_dir.join("tmp").join(id.to_string())
     }
 
-    fn follow_up_mode(&self, alternate: bool) -> FollowUp {
+    fn follow_up_mode(&self, agent: Agent, alternate: bool) -> FollowUp {
+        if !agent.supports_steering() {
+            return FollowUp::Queue;
+        }
         let mode = self.store.settings.follow_up;
         if alternate { mode.other() } else { mode }
     }
@@ -1342,11 +1345,12 @@ impl Workspace {
             self.start_side_chat(id, Prompt { body, attachments: prompt.attachments, quotes: prompt.quotes }, cx);
             return;
         }
-        if let Some(command) = goals::parse_command(&prompt.body) {
+        let Some(thread) = self.store.thread(id) else { return };
+        let (running, agent) = (thread.status == Status::Running, thread.agent);
+        if let Some(command) = goals::parse_command(&prompt.body).filter(|_| agent != Agent::Antigravity) {
             self.goal_command(id, command, cx);
             return;
         }
-        let running = self.store.thread(id).is_some_and(|thread| thread.status == Status::Running);
         // Other commands wait for the turn to finish; one would not make sense as guidance.
         if running && queue::is_slash_command(&prompt.body) {
             if let Some(thread) = self.store.thread_mut(id) {
@@ -1361,7 +1365,7 @@ impl Workspace {
             return;
         }
         if running {
-            match self.follow_up_mode(alternate) {
+            match self.follow_up_mode(agent, alternate) {
                 FollowUp::Steer => self.steer(id, prompt, cx),
                 FollowUp::Queue => {
                     if let Some(thread) = self.store.thread_mut(id) {
@@ -1788,6 +1792,9 @@ impl Workspace {
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact, fork,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
+            }),
+            Agent::Antigravity => antigravity::run(antigravity::Turn {
+                dir: dir.clone(), prompt, attachments, resume, model: model.to_owned(), policy, compact,
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
                 browser_socket, secrets: None,
@@ -2812,6 +2819,7 @@ pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> gpu
             .text_color(rgb(0xd97757)).into_any_element(),
         Agent::Codex => svg().path(assets::OPENAI).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
+        Agent::Antigravity => assets::gemini_icon(size).into_any_element(),
         Agent::OpenCode => svg().path(assets::OPENCODE).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
     }

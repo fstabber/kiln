@@ -41,6 +41,9 @@ impl Workspace {
             return self.close_picker(window, cx);
         }
         let Some(thread) = self.selected.and_then(|id| self.store.thread(id)) else { return };
+        if menu == Menu::Effort && thread.agent.efforts(thread.model()).is_empty() {
+            return;
+        }
         if matches!(menu, Menu::Checkout | Menu::Branch) {
             // The toolbar shows these only for an idle thread in a repository.
             let Some(project) = self.store.project_of(thread.id) else { return };

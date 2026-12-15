@@ -99,6 +99,9 @@ pub fn parse_command(input: &str) -> Option<Command> {
 /// the command to send, or what to tell the user instead. `/goal` alone shows
 /// the goal, which also comes back as the message.
 pub fn prepare(agent: Agent, goal: Option<&Goal>, handoff: bool, command: Command) -> Result<Command, String> {
+    if agent == Agent::Antigravity {
+        return Err("Manage Antigravity goals through the provider's slash commands.".into());
+    }
     if command == Command::Show {
         return Err(goal.map_or_else(
             || "No goal is set. Use /goal followed by what you want done.".to_string(),
