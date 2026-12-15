@@ -552,7 +552,9 @@ fn a_thread_can_work_in_its_own_worktree() {
         json!({ "project": server.project, "agent": "Claude", "checkout": "worktree" }));
     assert_eq!(status, 201, "{thread}");
     let path = PathBuf::from(thread["checkout"]["worktree"]["path"].as_str().unwrap());
-    assert!(path.starts_with(&server.data) && path.is_dir(), "{thread:#}");
+    // macOS reaches the temporary directory through a symlink (/var is /private/var).
+    let data = server.data.canonicalize().unwrap();
+    assert!(path.canonicalize().is_ok_and(|path| path.starts_with(&data)) && path.is_dir(), "{thread:#}");
     let id = thread["id"].as_u64().unwrap();
     server.post(Some(&a), &format!("/v1/threads/{id}/messages"), json!({ "text": "Hello" }));
     let thread = server.wait_thread(&a, id, |t| t["thread"]["status"] == "Idle");
