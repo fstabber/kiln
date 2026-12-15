@@ -18,11 +18,10 @@ README screenshot, with fictional projects); themes are `dark` and
 the PNG uses the display scale. Use `preview --help` for options. The output parent
 directory must exist.
 
-The command renders the production Workspace with native assets into a hidden
-window and reads pixels directly from the GPU. It never activates or presents a
-window, and does not use screen recording. On macOS it requires a desktop session
-and Metal; this is offscreen capture, not a promise of display-server-free rendering
-on every platform. Unsupported renderers return an error.
+The command renders the production Workspace with native assets into a headless
+window and reads pixels directly from the GPU: Metal on macOS, and wgpu on Linux.
+It never opens or presents a window, and does not use screen recording. Platforms
+without a headless renderer return an error.
 
 Fixtures are constructed in memory. Capture skips persisted settings and state,
 logging setup, agent startup, browser services, project refresh, app discovery,
@@ -143,5 +142,4 @@ optional `seconds`), `select` (`thread`), `add_project` (`dir`), `new_thread`
 (`project`), `send` (`text`), `answer` (`decision`: `allow`, `always` or
 `deny`), `secret` (`value`; empty declines), `changes`, `stop`, `forget`, and
 `capture` (`output`). Steps act through the same methods as the view's buttons.
-The run fails when a wait times out. Where the platform cannot read pixels back
-offscreen, `capture` still draws the view but saves no image.
+The run fails when a wait times out.

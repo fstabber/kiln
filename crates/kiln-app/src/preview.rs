@@ -393,32 +393,39 @@ pub(crate) fn run() {
         std::process::exit(2)
     });
     let started = Instant::now();
-    gpui_platform::application()
-        .with_assets(crate::assets::Assets)
-        .run(move |cx| {
-            // Images such as the sidebar's lockup load in the background, so
-            // wait for the bundled ones before drawing the first frame.
-            let bundled = [crate::assets::LOCKUP_DARK, crate::assets::LOCKUP_LIGHT].map(|path| {
-                match gpui::ImageSource::from(path) {
-                    gpui::ImageSource::Resource(resource) => resource,
-                    _ => unreachable!("bundled images are resources"),
-                }
-            });
-            let preview_attachments = options.steps.iter().any(|step| matches!(step.action, Action::AttachImages { .. }));
-            let loaded = move |cx: &mut gpui::App| {
-                let branding = bundled.iter().all(|resource| cx.fetch_asset::<gpui::ImgResourceLoader>(resource).is_some());
-                let thumbnails = !preview_attachments || crate::media::warm_attachment_tiles(sample_attachments(), cx);
-                branding && thumbnails
-            };
-            loaded(cx);
-            cx.spawn(async move |cx| {
-                while !cx.update(&loaded) {
-                    cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
-                }
-                cx.update(move |cx| render(cx, options, started));
-            })
-            .detach();
-        });
+    // A headless app whose GPU renderer reads pixels back on Linux and macOS.
+    let text = gpui_platform::current_platform(true).text_system();
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        text,
+        std::sync::Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.allow_parking();
+    // Images such as the sidebar's lockup load in the background, so wait for
+    // the bundled ones before drawing the first frame.
+    let bundled = [crate::assets::LOCKUP_DARK, crate::assets::LOCKUP_LIGHT].map(|path| {
+        match gpui::ImageSource::from(path) {
+            gpui::ImageSource::Resource(resource) => resource,
+            _ => unreachable!("bundled images are resources"),
+        }
+    });
+    let preview_attachments = options.steps.iter().any(|step| matches!(step.action, Action::AttachImages { .. }));
+    let loaded = move |cx: &mut gpui::App| {
+        let branding = bundled.iter().all(|resource| cx.fetch_asset::<gpui::ImgResourceLoader>(resource).is_some());
+        let thumbnails = !preview_attachments || crate::media::warm_attachment_tiles(sample_attachments(), cx);
+        branding && thumbnails
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while !cx.update(&loaded) {
+        if Instant::now() > deadline {
+            eprintln!("kiln preview: bundled images did not load");
+            std::process::exit(1);
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cx.advance_clock(std::time::Duration::from_millis(2));
+    }
+    cx.update(move |cx| render(cx, options, started));
 }
 
 fn render(cx: &mut gpui::App, options: Options, started: Instant) {
