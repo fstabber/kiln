@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0](https://github.com/fstabber/kiln/compare/v0.1.8...v0.2.0) (2026-12-15)
+
+
+### Features
+
+* **app:** complete the desktop coding review workflow ([8b39dd3](https://github.com/fstabber/kiln/commit/8b39dd3ea5b44c268e09f5c39df7b791d70db793))
+* **app:** move permission defaults to the Providers settings ([1094a7b](https://github.com/fstabber/kiln/commit/1094a7bac17b9ee364b0cf4dc70bbad01b860a5a))
+
+
+### Fixes
+
+* **server:** show usage for --help after a command ([b85f96b](https://github.com/fstabber/kiln/commit/b85f96b191951414b254821b34ecf34c1904a45d))
+
+
+### Chores
+
+* **release:** prepare Kiln 0.2.0 ([be2b1cb](https://github.com/fstabber/kiln/commit/be2b1cb07e673ba2caf1e63ede6c34d16a4fac85))
+
 ## [0.1.8](https://github.com/fstabber/kiln/compare/v0.1.7...v0.1.8) (2026-12-15)
 
 
