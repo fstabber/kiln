@@ -109,7 +109,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut args = Args(args);
     let data_flag = args.value("--data-dir")?.map(PathBuf::from);
     let command = args.next().unwrap_or_else(|| "serve".into());
+    // `kiln-server update --help` asks for help, not for a release named --help.
+    let help = args.0.iter().any(|a| a == "--help" || a == "-h");
     match command.as_str() {
+        _ if help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             return Ok(());
