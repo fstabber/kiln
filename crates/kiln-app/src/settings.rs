@@ -39,20 +39,18 @@ enum PrefixKind {
 enum Page {
     General,
     Composer,
-    Agents,
     Providers,
     Projects,
     Usage,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::General, Page::Composer, Page::Agents, Page::Providers, Page::Projects];
+    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Providers, Page::Projects];
 
     fn name(self) -> &'static str {
         match self {
             Page::General => "General",
             Page::Composer => "Composer",
-            Page::Agents => "Agents",
             Page::Providers => "Providers",
             Page::Projects => "Projects",
             Page::Usage => "Usage",
@@ -785,16 +783,17 @@ impl Workspace {
                                         theme,
                                         [follow_up, slash_skills, context_meter, auto_compact, self.spelling_settings(cx)],
                                     )),
-                                    Page::Agents => d.child(settings_section(
-                                        theme,
-                                        "New threads",
-                                        [permissions, web],
-                                    )),
-                                    Page::Providers => d.child(settings_section(
-                                        theme,
-                                        "Agent tools",
-                                        self.provider_settings(cx),
-                                    )),
+                                    Page::Providers => d
+                                        .child(settings_section(
+                                            theme,
+                                            "Permissions for new threads",
+                                            [permissions, web],
+                                        ))
+                                        .child(settings_section(
+                                            theme,
+                                            "Agent tools",
+                                            self.provider_settings(cx),
+                                        )),
                                     Page::Projects => d
                                         .child(settings_card(theme, [projects, prefix, fetch, commit_model, commit_instructions]))
                                         .child(settings_section(
