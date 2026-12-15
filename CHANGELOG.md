@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/fstabber/kiln/compare/v0.2.0...v0.2.1) (2026-12-15)
+
+
+### Features
+
+* **app:** add Antigravity and list models as providers report them ([2227711](https://github.com/fstabber/kiln/commit/2227711dae97a87ae832ce9bc13b17de5074031f))
+
 ## [0.2.0](https://github.com/fstabber/kiln/compare/v0.1.8...v0.2.0) (2026-12-15)
 
 
