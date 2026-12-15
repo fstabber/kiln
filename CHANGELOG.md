@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/fstabber/kiln/compare/v0.2.0...v0.2.1) (2026-12-15)
+
+
+### Features
+
+* **app:** add Antigravity and rank model choices ([b0ad99b](https://github.com/fstabber/kiln/commit/b0ad99b98cd3d0c99eb64193b15dd1f2b0965e71))
+
 ## [0.2.0](https://github.com/fstabber/kiln/compare/v0.1.8...v0.2.0) (2026-12-15)
 
 
