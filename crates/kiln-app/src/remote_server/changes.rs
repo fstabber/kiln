@@ -50,9 +50,17 @@ impl RemoteServer {
                     .files
                     .into_iter()
                     .map(|file| {
+                        // The file list already names the file, so the patch
+                        // starts at its first hunk. Binary changes have none.
+                        let header = file
+                            .patch
+                            .lines()
+                            .position(|line| line.starts_with("@@"))
+                            .unwrap_or(0);
                         let lines = file
                             .patch
                             .lines()
+                            .skip(header)
                             .map(|line| {
                                 if line.len() > 4096 {
                                     SharedString::from(format!(
@@ -119,7 +127,8 @@ impl RemoteServer {
         let mut files = div()
             .id("server-changed-files")
             .flex_shrink_0()
-            .w(px(150.))
+            .w(px(220.))
+            .bg(theme.sidebar)
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
@@ -133,6 +142,7 @@ impl RemoteServer {
                     .py_1()
                     .rounded_md()
                     .text_xs()
+                    .font_family(MONO)
                     .truncate()
                     .cursor_pointer()
                     .hover(|row| row.bg(theme.hover))
@@ -157,15 +167,16 @@ impl RemoteServer {
                 .and_then(|(_, lines)| lines.get(index))
                 .cloned()
                 .unwrap_or_default();
-            let color = match line.as_bytes().first() {
-                Some(b'+') => theme.ok,
-                Some(b'-') => theme.danger,
-                Some(b'@') => theme.accent,
-                _ => theme.text,
+            let (color, tint) = match line.as_bytes().first() {
+                Some(b'+') => (theme.ok, Some(theme.ok)),
+                Some(b'-') => (theme.danger, Some(theme.danger)),
+                Some(b'@') => (theme.muted, None),
+                _ => (theme.text, None),
             };
             div()
                 .w_full()
-                .px_2()
+                .px_3()
+                .when_some(tint, |row, tint| row.bg(tint.opacity(0.08)))
                 .text_xs()
                 .font_family(MONO)
                 .text_color(color)
@@ -194,8 +205,8 @@ impl RemoteServer {
             .min_h_0()
             .child(
                 div()
-                    .px_3()
-                    .py_1()
+                    .px_6()
+                    .py_1p5()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -224,7 +235,7 @@ impl RemoteServer {
             )
             .children(status.map(|message| {
                 div()
-                    .px_3()
+                    .px_6()
                     .py_2()
                     .text_xs()
                     .text_color(theme.muted)
@@ -246,10 +257,9 @@ impl RemoteServer {
             .overflow_y_scroll()
             .children(detail.background.iter().map(|task| {
                 div()
-                    .mx_4()
                     .mb_2()
                     .p_2()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(theme.fill)
                     .text_xs()
                     .child(

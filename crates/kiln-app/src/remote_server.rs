@@ -8,8 +8,11 @@ mod live;
 pub(crate) mod preview;
 mod secrets;
 
+use crate::assets::{self, Icon};
 use crate::text_input::{Colors, InputEvent, TextInput};
 use crate::theme::Theme;
+use crate::transcript::markdown;
+use crate::transcript::selection::{Document, Selection};
 use client::{device_file, Client, Error, SavedDevice};
 use gpui::{
     div, list, prelude::*, px, App, Context, Div, Entity, Global, ListAlignment, ListState,
@@ -22,7 +25,9 @@ use kiln_core::remote::{
 };
 use kiln_core::{Agent, Role, Status};
 use live::Live;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 struct ServerWindow(WindowHandle<RemoteServer>);
@@ -79,6 +84,13 @@ struct RemoteServer {
     action_notice: Option<String>,
     pending: Option<SendMessage>,
     transcript: ListState,
+    /// Shared by every message, so a drag can select across them.
+    selection: Rc<Selection>,
+    /// Parsed Markdown of settled messages, by index in the open thread.
+    parsed: HashMap<usize, Rc<[markdown::Block]>>,
+    adding_project: bool,
+    /// The server turned this device away, so the view stopped retrying.
+    stopped: bool,
     _input_subscriptions: [Subscription; 5],
 }
 
@@ -163,6 +175,10 @@ impl RemoteServer {
             action_notice: None,
             pending: None,
             transcript: ListState::new(0, ListAlignment::Bottom, px(300.)),
+            selection: Rc::new(Selection::new(cx)),
+            parsed: HashMap::new(),
+            adding_project: false,
+            stopped: false,
             _input_subscriptions: subscriptions,
         };
         view.follow(cx);
@@ -290,6 +306,7 @@ impl RemoteServer {
         };
         let selected = self.selected;
         self.connected = false;
+        self.stopped = false;
         self.connection_notice = Some("Connecting…".into());
         cx.notify();
         self.follow = Some(cx.spawn(async move |this, cx| loop {
@@ -301,6 +318,7 @@ impl RemoteServer {
                     if this
                         .update(cx, |this, cx| {
                             this.transcript.reset(transcript_len(live.detail.as_ref()));
+                            this.parsed.clear();
                             this.live = Some(live);
                             this.sync_questions(cx);
                             this.sync_secrets(cx);
@@ -356,6 +374,7 @@ impl RemoteServer {
                                             && *index < this.transcript.item_count() =>
                                     {
                                         this.transcript.remeasure_items(*index..*index + 1);
+                                        this.parsed.remove(index);
                                     }
                                     _ => {}
                                 }
@@ -371,6 +390,7 @@ impl RemoteServer {
                             let new = transcript_len(live.detail.as_ref());
                             let keep = old.min(new).saturating_sub(1);
                             this.transcript.splice(keep..old, new - keep);
+                            this.parsed.retain(|index, _| *index < keep);
                             let cursor = (live.snapshot.epoch.clone(), live.snapshot.seq);
                             this.sync_questions(cx);
                             this.sync_secrets(cx);
@@ -401,11 +421,16 @@ impl RemoteServer {
 
     fn connection_failed(&mut self, error: &Error, cx: &mut Context<Self>) {
         self.connected = false;
-        self.connection_notice = Some(if error.status() == Some(ureq::http::StatusCode::UNAUTHORIZED) {
-            format!("{error} Choose Forget device, then pair with the new code.")
-        } else {
-            error.to_string()
-        });
+        self.stopped = terminal_error(error);
+        self.connection_notice = Some(
+            if error.status() == Some(ureq::http::StatusCode::UNAUTHORIZED) {
+                "This device is no longer paired with the server. Choose Forget device, then pair \
+             again with a new code from kiln-server pair."
+                    .to_owned()
+            } else {
+                error.to_string()
+            },
+        );
         cx.notify();
     }
 
@@ -507,6 +532,7 @@ impl RemoteServer {
                 match result {
                     Ok(project) => {
                         this.project_path.update(cx, |input, cx| input.clear(cx));
+                        this.adding_project = false;
                         this.new_thread_project = Some(project.dir);
                         this.follow(cx);
                     }
@@ -611,223 +637,484 @@ fn terminal_error(error: &Error) -> bool {
     matches!(error, Error::Server(StatusCode::FORBIDDEN, Some(body)) if body.code != "awaiting_approval")
 }
 
+/// The widest the transcript, cards and composer grow, as in the main window.
+const COLUMN: f32 = 760.;
+
+fn centered(child: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .w_full()
+        .child(div().flex_1().min_w_0().max_w(px(COLUMN)).child(child))
+}
+
+fn action(
+    theme: Theme,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    primary: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .when(primary, |button| {
+            button.bg(theme.accent).text_color(theme.on_accent)
+        })
+        .when(!primary, |button| {
+            button.bg(theme.selected).text_color(theme.text)
+        })
+        .when(enabled, |button| {
+            button.cursor_pointer().hover(|state| state.opacity(0.85))
+        })
+        .when(!enabled, |button| button.opacity(0.5))
+        .child(label.into())
+}
+
+/// A secondary action.
 fn button(
     theme: Theme,
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .text_sm()
-        .text_color(if enabled { theme.text } else { theme.muted })
-        .when(enabled, |button| {
-            button.cursor_pointer().hover(|state| state.bg(theme.hover))
-        })
-        .child(label.into())
+    action(theme, id, label, enabled, false)
+}
+
+/// The action a card or form leads with.
+fn primary(
+    theme: Theme,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
+    action(theme, id, label, enabled, true)
 }
 
 fn input(theme: Theme, field: Entity<TextInput>) -> Div {
     div()
         .border_1()
         .border_color(theme.border)
-        .bg(theme.card)
-        .rounded_md()
-        .p_2()
+        .bg(theme.window)
+        .rounded_lg()
+        .px_3()
+        .py_1p5()
+        .text_sm()
         .child(field)
+}
+
+/// A raised card above the composer, edged in `edge` when it waits on the user.
+fn card(theme: Theme, edge: gpui::Rgba) -> Div {
+    div()
+        .w_full()
+        .p_3()
+        .mb_2()
+        .rounded(px(12.))
+        .bg(theme.card)
+        .border_1()
+        .border_color(edge)
+        .shadow_sm()
+        .text_sm()
+        .flex()
+        .flex_col()
+        .gap_2()
+}
+
+fn card_title(color: gpui::Rgba, title: impl Into<SharedString>) -> Div {
+    div()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(title.into())
+}
+
+fn hint(theme: Theme, text: impl Into<SharedString>) -> Div {
+    div().text_xs().text_color(theme.muted).child(text.into())
+}
+
+fn field_label(text: &'static str) -> Div {
+    div()
+        .text_xs()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(text)
+}
+
+/// A slim line under the header for connection state and failed actions.
+fn banner(theme: Theme, icon: Icon, color: gpui::Rgba, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_6()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(color)
+        .child(assets::icon(icon, 13.))
+        .child(div().min_w_0().child(text.into()))
+}
+
+fn status_dot(color: gpui::Rgba) -> Div {
+    div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)
 }
 
 impl Render for RemoteServer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let title = self.saved.as_ref().map_or_else(
-            || "Connect to Kiln Server".into(),
-            |saved| saved.server_name.clone(),
-        );
         let base = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme.window)
             .text_color(theme.text)
-            .font_family(theme.font)
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(title),
-                            )
-                            .children(self.saved.as_ref().map(|saved| {
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .truncate()
-                                    .child(saved.url.clone())
-                            })),
-                    )
-                    .children(self.saved.as_ref().map(|_| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if self.connected {
-                                        theme.ok
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .child(if self.connected {
-                                        "Connected"
-                                    } else {
-                                        "Disconnected"
-                                    }),
-                            )
-                            .child(
-                                button(theme, "forget", "Forget device", !self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
-                            )
-                    })),
-            )
-            .children(self.connection_notice.as_ref().map(|message| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child(message.clone())
-            }))
-            .children(self.action_notice.as_ref().map(|message| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(theme.warn)
-                    .child(message.clone())
-            }));
-        if let Some(saved) = &self.saved {
-            return base
-                .children(saved.approval_code.as_ref().map(|code| {
-                    div().px_4().py_2().text_sm().child(format!(
-                        "Approve this device on the server with code {code}."
-                    ))
-                }))
-                .child(self.server_view(cx));
-        }
+            .font_family(theme.font);
+        let Some(saved) = &self.saved else {
+            return base.child(self.pair_form(cx));
+        };
+        let (dot, state) = if self.connected {
+            (theme.ok, "Connected")
+        } else if self.stopped {
+            (theme.danger, "Disconnected")
+        } else if self.live.is_some() || self.follow.is_some() {
+            (theme.warn, "Reconnecting")
+        } else {
+            (theme.muted, "Disconnected")
+        };
         base.child(
             div()
                 .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(520.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
                 .gap_3()
-                .p_4()
-                .child(div().text_sm().child("Server address"))
-                .child(input(theme, self.url.clone()))
-                .child(div().text_sm().child("One-time pairing code"))
-                .child(input(theme, self.code.clone()))
+                .px_6()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.border)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
+                        .min_w_0()
                         .child(
-                            button(theme, "certificate", "Choose certificate…", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.choose_cert(cx))),
+                            div()
+                                .text_color(theme.muted)
+                                .child(assets::icon(Icon::Server, 18.)),
                         )
                         .child(
-                            div().text_xs().text_color(theme.muted).truncate().child(
-                                self.certificate
-                                    .as_ref()
-                                    .and_then(|path| path.file_name())
-                                    .map_or_else(
-                                        || "Optional for publicly trusted certificates".into(),
-                                        |name| name.to_string_lossy().into_owned(),
-                                    ),
-                            ),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(saved.server_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .truncate()
+                                        .child(saved.url.clone()),
+                                ),
                         ),
                 )
                 .child(
-                    div().flex().child(
-                        button(theme, "pair", "Pair device", !self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.pair(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child(status_dot(dot))
+                                .child(state),
+                        )
+                        .child(
+                            button(theme, "forget", "Forget device", !self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                        ),
                 ),
         )
+        .children(saved.approval_code.as_ref().map(|code| {
+            banner(
+                theme,
+                Icon::ShieldCheck,
+                theme.text,
+                format!("Approve this device on the server. Its code is {code}."),
+            )
+        }))
+        .children(self.connection_notice.as_ref().map(|message| {
+            if self.stopped {
+                banner(theme, Icon::TriangleAlert, theme.warn, message.clone())
+            } else {
+                banner(theme, Icon::Info, theme.muted, message.clone())
+            }
+        }))
+        .children(
+            self.action_notice
+                .as_ref()
+                .map(|message| banner(theme, Icon::TriangleAlert, theme.warn, message.clone())),
+        )
+        .child(self.server_view(cx))
     }
 }
 
 impl RemoteServer {
+    fn pair_form(&self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let certificate = self
+            .certificate
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || "Not needed for publicly trusted certificates.".into(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(440.))
+                    .p_6()
+                    .rounded(px(16.))
+                    .bg(theme.card)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_md()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_color(theme.accent)
+                                    .child(assets::icon(Icon::Server, 22.)),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Connect to Kiln Server"),
+                            )
+                            .child(div().text_sm().text_color(theme.muted).child(
+                                "Watch and steer the server's threads from this desktop. \
+                                 Run kiln-server pair on the server for a one-time code.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(field_label("Server address"))
+                            .child(input(theme, self.url.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(field_label("Pairing code"))
+                            .child(input(theme, self.code.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(field_label("Certificate"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(button(theme, "certificate", "Choose…", true).on_click(
+                                        cx.listener(|this, _, _, cx| this.choose_cert(cx)),
+                                    ))
+                                    .child(hint(theme, certificate).truncate()),
+                            ),
+                    )
+                    .children(self.connection_notice.as_ref().map(|message| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.warn)
+                            .child(assets::icon(Icon::TriangleAlert, 13.))
+                            .child(div().min_w_0().child(message.clone()))
+                    }))
+                    .child(
+                        div().flex().justify_end().child(
+                            primary(
+                                theme,
+                                "pair",
+                                if self.busy {
+                                    "Pairing…"
+                                } else {
+                                    "Pair device"
+                                },
+                                !self.busy,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.pair(cx))),
+                        ),
+                    ),
+            )
+    }
+
     fn server_view(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let Some(live) = &self.live else {
-            return div().p_4().text_sm().text_color(theme.muted).child(
+            return div().flex().flex_1().items_center().justify_center().child(
                 button(theme, "retry", "Reconnect", !self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
             );
         };
+        let row = |id: SharedString| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .text_sm()
+        };
+        let can_add = self.can(Scope::ProjectsWrite);
         let mut projects = div()
             .id("server-projects")
-            .w(px(215.))
+            .w(px(240.))
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .p_2();
-        if self.can(Scope::ProjectsWrite) {
+            .px_2()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Projects")
+                    .when(can_add, |header| {
+                        header.child(
+                            div()
+                                .id("toggle-add-project")
+                                .p_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|state| state.bg(theme.hover).text_color(theme.text))
+                                .child(assets::icon(Icon::FolderPlus, 14.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.adding_project = !this.adding_project;
+                                    if this.adding_project {
+                                        window.focus(
+                                            &gpui::Focusable::focus_handle(&this.project_path, cx),
+                                            cx,
+                                        );
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        if can_add && self.adding_project {
             projects = projects.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .mb_2()
+                    .gap_1p5()
+                    .p_2()
+                    .mb_1()
+                    .rounded_lg()
+                    .bg(theme.card)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(hint(theme, "A folder on the server"))
                     .child(input(theme, self.project_path.clone()))
                     .child(
-                        button(
-                            theme,
-                            "add-server-project",
-                            "Add server folder",
-                            self.connected && !self.busy,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_1p5()
+                            .child(
+                                button(theme, "cancel-add-project", "Cancel", true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.adding_project = false;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                primary(
+                                    theme,
+                                    "add-server-project",
+                                    "Add",
+                                    self.connected && !self.busy,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
+                            ),
                     ),
             );
         }
+        let can_start = self.can(Scope::ThreadsWrite);
         for project in &live.snapshot.projects {
             let dir = project.dir.clone();
+            let open = self.new_thread_project.as_ref() == Some(&project.dir);
             projects = projects.child(
-                div()
-                    .id(SharedString::from(format!("server-project-{dir}")))
-                    .px_2()
-                    .py_2()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(project.name.clone())
-                    .when(self.can(Scope::ThreadsWrite), |row| {
-                        row.cursor_pointer()
+                row(format!("server-project-{dir}").into())
+                    .mt_2()
+                    .text_color(theme.muted)
+                    .child(assets::icon(
+                        if open { Icon::FolderOpen } else { Icon::Folder },
+                        14.,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(project.name.clone()),
+                    )
+                    .when(can_start, |row| {
+                        row.child(assets::icon(Icon::SquarePen, 13.))
+                            .cursor_pointer()
                             .hover(|row| row.bg(theme.hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.pending_thread.is_none() {
@@ -839,8 +1126,7 @@ impl RemoteServer {
                             }))
                     }),
             );
-            if self.new_thread_project.as_ref() == Some(&project.dir) || project.threads.is_empty()
-            {
+            if open || project.threads.is_empty() {
                 let can_create = self.connected && !self.busy && self.pending.is_none();
                 if let Some(request) = self
                     .pending_thread
@@ -849,37 +1135,45 @@ impl RemoteServer {
                 {
                     let dir = request.project.clone();
                     let agent = request.agent;
-                    projects = projects
-                        .child(
-                            button(theme, "retry-new-thread", "Retry new thread", can_create)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.new_thread(dir.clone(), agent, cx)
-                                })),
-                        )
-                        .child(
-                            button(theme, "discard-new-thread", "Discard retry", !self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.busy {
-                                        this.pending_thread = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        );
-                } else if self.can(Scope::ThreadsWrite) && self.pending_thread.is_none() {
-                    projects = projects.child(div().flex().flex_col().gap_1().children(
-                        live.snapshot.agents.iter().map(|&agent| {
-                            let dir = project.dir.clone();
-                            button(
-                                theme,
-                                SharedString::from(format!("new-{}-{}", dir, agent.name())),
-                                format!("New {} thread", agent.name()),
-                                can_create,
+                    projects = projects.child(
+                        div()
+                            .flex()
+                            .gap_1p5()
+                            .pl_6()
+                            .py_1()
+                            .child(
+                                primary(theme, "retry-new-thread", "Retry new thread", can_create)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.new_thread(dir.clone(), agent, cx)
+                                    })),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| this.new_thread(dir.clone(), agent, cx),
-                            ))
-                        }),
-                    ));
+                            .child(
+                                button(theme, "discard-new-thread", "Discard", !self.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.busy {
+                                            this.pending_thread = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    );
+                } else if can_start && self.pending_thread.is_none() {
+                    projects = projects.children(live.snapshot.agents.iter().map(|&agent| {
+                        let dir = project.dir.clone();
+                        row(format!("new-{}-{}", dir, agent.name()).into())
+                            .pl_6()
+                            .text_color(theme.muted)
+                            .when(!can_create, |row| row.opacity(0.5))
+                            .when(can_create, |row| {
+                                row.cursor_pointer()
+                                    .hover(|row| row.bg(theme.hover).text_color(theme.text))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.new_thread(dir.clone(), agent, cx)
+                                    }))
+                            })
+                            .child(crate::workspace::agent_icon(agent, 13., theme.muted))
+                            .child(format!("New {} thread", agent.name()))
+                    }));
                 }
             }
             for thread in project
@@ -888,43 +1182,63 @@ impl RemoteServer {
                 .filter(|thread| thread.side_of.is_none())
             {
                 let id = thread.id;
+                let selected = self.selected == Some(id);
+                let marker = match thread.status {
+                    Status::Running => Some(theme.accent),
+                    Status::NeedsInput => Some(theme.warn),
+                    _ => None,
+                };
                 projects = projects.child(
-                    div()
-                        .id(("server-thread", id))
-                        .px_2()
-                        .py_1p5()
-                        .rounded_md()
-                        .text_sm()
-                        .truncate()
-                        .when(self.selected == Some(id), |row| row.bg(theme.selected))
+                    row(format!("server-thread-{id}").into())
+                        .pl_6()
+                        .when(selected, |row| row.bg(theme.selected))
+                        .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
                         .cursor_pointer()
-                        .hover(|row| row.bg(theme.hover))
-                        .child(thread.title.clone())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if selected { theme.text } else { theme.muted })
+                                .child(thread.title.clone()),
+                        )
+                        .children(marker.map(status_dot))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
                 );
             }
         }
         if live.snapshot.projects.is_empty() {
-            projects = projects.child(
-                div()
-                    .p_2()
-                    .text_sm()
-                    .text_color(theme.muted)
-                    .child("No projects on this server."),
-            );
+            projects = projects.child(div().px_2().py_1().child(hint(
+                theme,
+                if can_add {
+                    "No projects yet. Add a folder on the server to start."
+                } else {
+                    "No projects on this server."
+                },
+            )));
         }
-        let content = live.detail.as_ref().map_or_else(
-            || {
-                div().p_4().text_sm().text_color(theme.muted).child(
-                    if self.selected.is_some() && !self.connected {
-                        "Loading thread…"
-                    } else {
-                        "Select a thread."
-                    },
-                )
-            },
-            |detail| self.conversation(detail, cx),
-        );
+        let content =
+            live.detail.as_ref().map_or_else(
+                || {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_color(theme.muted)
+                        .child(assets::icon(Icon::MessageSquare, 22.))
+                        .child(div().text_sm().child(
+                            if self.selected.is_some() && !self.connected {
+                                "Loading thread…"
+                            } else {
+                                "Choose a thread to follow it here."
+                            },
+                        ))
+                },
+                |detail| self.conversation(detail, cx),
+            );
         div().flex().flex_1().min_h_0().child(projects).child(
             div()
                 .flex()
@@ -945,7 +1259,7 @@ impl RemoteServer {
         let id = detail.thread.id;
         let can_write = self.can(Scope::ThreadsWrite);
         let writable = can_write && self.connected && !self.busy;
-        let action = if detail.thread.live {
+        let turn = if detail.thread.live {
             Some(("stop", "Stop"))
         } else if detail.thread.resumable {
             Some(("resume", "Resume"))
@@ -953,13 +1267,12 @@ impl RemoteServer {
             None
         };
         let entity = cx.entity();
-        let messages = list(self.transcript.clone(), move |index, _, cx| {
-            let this = entity.read(cx);
-            let detail = this.live.as_ref().and_then(|live| live.detail.as_ref());
-            transcript_row(theme, detail, index).into_any_element()
+        let messages = list(self.transcript.clone(), move |index, window, cx| {
+            entity.update(cx, |this, cx| this.transcript_row(index, window, cx))
         })
         .flex_1()
         .min_h_0();
+        let reviewing = self.checkout_changes.is_some();
         div()
             .flex()
             .flex_col()
@@ -968,11 +1281,12 @@ impl RemoteServer {
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
+                    .gap_3()
+                    .px_6()
+                    .py_2p5()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -980,83 +1294,312 @@ impl RemoteServer {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .child(div().truncate().child(detail.thread.title.clone()))
-                            .child(div().text_xs().text_color(theme.muted).truncate().child(
-                                format!(
-                                    "{} · {}",
-                                    detail.thread.project,
-                                    status(detail.thread.status)
-                                ),
-                            )),
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(detail.thread.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .child(crate::workspace::agent_icon(
+                                        detail.thread.agent,
+                                        12.,
+                                        theme.muted,
+                                    ))
+                                    .child(div().truncate().child(format!(
+                                        "{} · {}",
+                                        detail.thread.project,
+                                        status(detail.thread.status)
+                                    ))),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 button(
                                     theme,
                                     "checkout-changes",
-                                    if self.checkout_changes.is_some() {
-                                        "Conversation"
-                                    } else {
-                                        "Changes"
-                                    },
-                                    self.connected || self.checkout_changes.is_some(),
+                                    if reviewing { "Conversation" } else { "Changes" },
+                                    self.connected || reviewing,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.toggle_checkout_changes(id, cx),
                                 )),
                             )
-                            .children(action.filter(|_| can_write).map(|(action, label)| {
-                                button(theme, action, label, writable).on_click(cx.listener(
-                                    move |this, _, _, cx| this.turn_action(id, action, cx),
-                                ))
+                            .children(turn.filter(|_| can_write).map(|(turn, label)| {
+                                button(theme, turn, label, writable).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.turn_action(id, turn, cx)
+                                    }),
+                                )
                             })),
                     ),
             )
-            .when(self.checkout_changes.is_some(), |pane| {
+            .when(reviewing, |pane| {
                 pane.child(self.checkout_review(detail, cx))
             })
-            .when(self.checkout_changes.is_none(), |pane| pane.child(messages))
-            .child(self.request_cards(detail, cx))
-            .child(self.secret_cards(detail, cx))
-            .child(self.background_output(detail))
-            .when(can_write, |area| {
-                area.child(
+            .when(!reviewing, |pane| pane.child(messages))
+            .child(
+                div().flex_shrink_0().px_6().child(centered(
                     div()
-                        .p_3()
                         .flex()
-                        .items_end()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(input(theme, self.composer.clone()).flex_1().min_w_0())
-                        .children(self.pending.as_ref().filter(|_| !self.busy).map(|_| {
-                            button(theme, "discard-retry", "Discard retry", true).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.pending = None;
-                                    this.action_notice = None;
-                                    cx.notify();
-                                }),
-                            )
-                        }))
-                        .child(
-                            button(
-                                theme,
-                                "send",
-                                if self.pending.is_some() {
-                                    "Retry send"
-                                } else {
-                                    "Send"
-                                },
-                                writable,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-                        ),
-                )
+                        .flex_col()
+                        .child(self.request_cards(detail, cx))
+                        .child(self.secret_cards(detail, cx))
+                        .child(self.background_output(detail)),
+                )),
+            )
+            .when(can_write && !reviewing, |area| {
+                area.child(self.composer_card(detail, writable, cx))
             })
+    }
+
+    fn composer_card(&self, detail: &ThreadDetail, writable: bool, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let retrying = self.pending.is_some();
+        div().flex_shrink_0().px_6().pb_4().pt_1().child(centered(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .pt_3()
+                .pb_2()
+                .rounded(px(16.))
+                .bg(theme.card)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_md()
+                .text_sm()
+                .child(self.composer.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child(crate::workspace::agent_icon(
+                                    detail.thread.agent,
+                                    13.,
+                                    theme.muted,
+                                ))
+                                .child(format!("{} on the server", detail.thread.agent.name())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children(self.pending.as_ref().filter(|_| !self.busy).map(|_| {
+                                    button(theme, "discard-retry", "Discard retry", true).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.pending = None;
+                                            this.action_notice = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                }))
+                                .child(if retrying {
+                                    primary(theme, "send", "Retry send", writable)
+                                        .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                                } else {
+                                    div()
+                                        .id("send")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .rounded_full()
+                                        .bg(if writable {
+                                            theme.accent
+                                        } else {
+                                            theme.selected
+                                        })
+                                        .text_color(if writable {
+                                            theme.on_accent
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .when(writable, |send| {
+                                            send.cursor_pointer().hover(|state| state.opacity(0.85))
+                                        })
+                                        .child(assets::icon(Icon::ArrowUp, 15.))
+                                        .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                                }),
+                        ),
+                ),
+        ))
+    }
+
+    fn transcript_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let Some(detail) = self.live.as_ref().and_then(|live| live.detail.as_ref()) else {
+            return div().into_any_element();
+        };
+        let mut document = Document::new(self.selection.clone(), index);
+        // Paths in remote messages name files on the server, not here.
+        let scratch = Path::new("");
+        let body = div().min_w_0().text_sm().line_height(gpui::relative(1.55));
+        let Some(message) = detail.messages.get(index) else {
+            let text = kiln_core::title::take_title(&detail.live_text).0;
+            let blocks = markdown::parse_at(&text, None);
+            let reply = body.child(markdown::render(
+                &blocks,
+                theme,
+                None,
+                scratch,
+                &mut document,
+                window,
+                cx,
+            ));
+            return document
+                .render(
+                    centered(reply).px_6().py_2(),
+                    theme.accent.opacity(0.3).into(),
+                )
+                .into_any_element();
+        };
+        let files = message.attachments.iter().map(|file| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted)
+                .child(assets::icon(Icon::Paperclip, 12.))
+                .child(file.name.clone())
+        });
+        let (content, padding) = match (&message.tool, message.role) {
+            (Some(tool), _) => {
+                let first = message.body.lines().next().unwrap_or_default().to_owned();
+                (
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(assets::icon(Icon::Wrench, 12.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(document.plain(tool.clone())),
+                        )
+                        .child(div().min_w_0().truncate().child(first)),
+                    (2., 2.),
+                )
+            }
+            (None, Role::User) => (
+                div().flex().justify_end().child(
+                    body.max_w(px(560.))
+                        .px_3p5()
+                        .py_2()
+                        .rounded(px(18.))
+                        .bg(theme.fill)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(markdown::render_user(
+                            &message.body,
+                            theme,
+                            None,
+                            scratch,
+                            &mut document,
+                            window,
+                            cx,
+                        ))
+                        .children(files),
+                ),
+                (if index == 0 { 8. } else { 24. }, 12.),
+            ),
+            (None, Role::Agent) => {
+                let blocks = self
+                    .parsed
+                    .entry(index)
+                    .or_insert_with(|| markdown::parse_at(&message.body, None).into())
+                    .clone();
+                (
+                    body.child(markdown::render(
+                        &blocks,
+                        theme,
+                        None,
+                        scratch,
+                        &mut document,
+                        window,
+                        cx,
+                    ))
+                    .children(files),
+                    (8., 8.),
+                )
+            }
+            (None, Role::Notice | Role::Compaction) => {
+                let rule = || div().flex_1().h(px(1.)).bg(theme.border);
+                let body = message.body.trim();
+                let (summary, details) = body.split_once('\n').unwrap_or((body, ""));
+                (
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(rule())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .max_w(px(520.))
+                                        .text_center()
+                                        .child(document.plain(summary.to_owned())),
+                                )
+                                .child(rule()),
+                        )
+                        .when(!details.is_empty(), |notice| {
+                            notice.child(
+                                div()
+                                    .max_w(px(520.))
+                                    .text_center()
+                                    .text_size(px(11.))
+                                    .child(document.plain(details.trim().to_owned())),
+                            )
+                        }),
+                    (10., 10.),
+                )
+            }
+        };
+        let row = centered(content).px_6().pt(px(padding.0)).pb(px(padding.1));
+        document
+            .render(row, theme.accent.opacity(0.3).into())
+            .into_any_element()
     }
 }
 
@@ -1064,32 +1607,6 @@ fn transcript_len(detail: Option<&ThreadDetail>) -> usize {
     detail.map_or(0, |detail| {
         detail.messages.len() + usize::from(!detail.live_text.is_empty())
     })
-}
-
-fn transcript_row(theme: Theme, detail: Option<&ThreadDetail>, index: usize) -> Div {
-    let Some(detail) = detail else { return div() };
-    let row = div().px_4().py_2().flex().flex_col().gap_1().text_sm();
-    let Some(message) = detail.messages.get(index) else {
-        return row.child(kiln_core::title::take_title(&detail.live_text).0);
-    };
-    let label = message.tool.as_deref().unwrap_or(match message.role {
-        Role::User => "You",
-        Role::Agent => "Agent",
-        Role::Notice | Role::Compaction => "Kiln",
-    });
-    row.child(
-        div()
-            .text_xs()
-            .text_color(theme.muted)
-            .child(label.to_owned()),
-    )
-    .child(div().whitespace_normal().child(message.body.clone()))
-    .children(message.attachments.iter().map(|file| {
-        div()
-            .text_xs()
-            .text_color(theme.muted)
-            .child(file.name.clone())
-    }))
 }
 
 fn status(status: Status) -> &'static str {

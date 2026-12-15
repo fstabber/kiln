@@ -1,6 +1,6 @@
 //! Answer the secrets an agent on the server asks for, without them entering the thread.
 
-use super::{button, input, Client, RemoteServer};
+use super::{button, card, card_title, hint, input, primary, Client, RemoteServer};
 use gpui::{div, prelude::*, Context};
 use kiln_core::remote::{Scope, SecretAnswer, SecretRequest, ThreadDetail};
 
@@ -96,66 +96,50 @@ impl RemoteServer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let card = div()
-            .mx_4()
-            .mb_2()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(theme.fill)
-            .text_sm()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("The agent asks for {}", request.name)),
-            )
+        let card = card(theme, theme.warn)
+            .child(card_title(
+                theme.warn,
+                format!("The agent asks for {}", request.name),
+            ))
             .child(request.reason.clone());
         if !self.can(Scope::SecretsWrite) {
-            return card.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("This device may not supply secrets. Another device can answer."),
-            );
+            return card.child(hint(
+                theme,
+                "This device may not supply secrets. Another device can answer.",
+            ));
         }
         // One request is answered at a time, in the order the agent asked.
         if index > 0 {
-            return card.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("Waiting for the request above."),
-            );
+            return card.child(hint(theme, "Waiting for the request above."));
         }
         let writable = self.connected && !self.busy;
-        card.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child("The value goes to a private file on the server and never into the thread."),
-        )
+        card.child(hint(
+            theme,
+            "The value goes to a private file on the server and never into the thread.",
+        ))
         .child(input(theme, self.secret_value.clone()))
         .when(!request.references.is_empty(), |card| {
-            card.child(div().text_xs().text_color(theme.muted).child(format!(
-                "Or a 1Password reference the server allows: {}",
-                request.references.join(", ")
-            )))
+            card.child(hint(
+                theme,
+                format!(
+                    "Or a 1Password reference the server allows: {}",
+                    request.references.join(", ")
+                ),
+            ))
             .child(input(theme, self.secret_reference.clone()))
         })
         .child(
             div()
                 .flex()
-                .gap_2()
+                .justify_end()
+                .gap_1p5()
                 .child(
                     button(theme, "secret-decline", "Decline", writable).on_click(cx.listener(
                         |this, _, _, cx| this.answer_secret(Some(SecretAnswer::Decline), cx),
                     )),
                 )
                 .child(
-                    button(theme, "secret-save", "Give privately", writable)
+                    primary(theme, "secret-save", "Give privately", writable)
                         .on_click(cx.listener(|this, _, _, cx| this.answer_secret(None, cx))),
                 ),
         )

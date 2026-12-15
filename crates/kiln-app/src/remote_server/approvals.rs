@@ -1,6 +1,6 @@
 //! Answer the exact server request the desktop is displaying.
 
-use super::{button, input, Client, RemoteServer};
+use super::{button, card, card_title, hint, input, primary, Client, RemoteServer};
 use gpui::{div, prelude::*, px, Context, Div, SharedString};
 use kiln_core::remote::{
     Answer, Approval, ApprovalAnswer, Decision, Question, Scope, ThreadDetail,
@@ -220,9 +220,27 @@ impl RemoteServer {
     /// Answer the first request of the shown thread, as its buttons do.
     #[cfg(feature = "preview")]
     pub(super) fn answer_first(&mut self, decision: Decision, cx: &mut Context<Self>) {
-        let Some(request) = self.live.as_ref().and_then(|live| live.detail.as_ref())
-            .and_then(|detail| detail.approvals.first().map(|approval| Request::new(detail, approval.id))) else { return };
-        self.answer_request(request, Answer { decision: Some(decision), answers: None }, cx);
+        let Some(request) = self
+            .live
+            .as_ref()
+            .and_then(|live| live.detail.as_ref())
+            .and_then(|detail| {
+                detail
+                    .approvals
+                    .first()
+                    .map(|approval| Request::new(detail, approval.id))
+            })
+        else {
+            return;
+        };
+        self.answer_request(
+            request,
+            Answer {
+                decision: Some(decision),
+                answers: None,
+            },
+            cx,
+        );
     }
 
     fn answer_request(&mut self, request: Request, answer: Answer, cx: &mut Context<Self>) {
@@ -304,45 +322,31 @@ impl RemoteServer {
         let theme = self.theme;
         let request = Request::new(detail, approval.id);
         let writable = self.connected && !self.busy && self.can(Scope::ThreadsWrite);
-        let card = div()
+        let asks = !approval.questions.is_empty();
+        let card = card(theme, if asks { theme.border } else { theme.warn })
             .id(("server-approval", approval.id))
-            .mx_4()
-            .mb_2()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(theme.fill)
-            .text_sm()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(approval.tool.clone()),
-            )
-            .when(!approval.summary.is_empty(), |card| {
-                card.child(approval.summary.clone())
+            .child(if asks {
+                card_title(theme.accent, format!("{} asks", approval.tool))
+            } else {
+                card_title(theme.warn, format!("{} needs approval", approval.tool))
             })
-            .when(!approval.needs.is_empty(), |card| {
+            .when(!approval.summary.is_empty(), |card| {
                 card.child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted)
-                        .child(approval.needs.join(", ")),
+                        .when(!asks, |summary| summary.font_family(crate::theme::MONO))
+                        .child(approval.summary.clone()),
                 )
+            })
+            .when(!approval.needs.is_empty(), |card| {
+                card.child(hint(theme, approval.needs.join(", ")))
             });
         if !self.can(Scope::ThreadsWrite) {
-            return card.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child("Waiting for another device to answer."),
-            );
+            return card.child(hint(theme, "Waiting for another device to answer."));
         }
         if approval.questions.is_empty() {
             return card.child(
-                div().flex().gap_2().children(
+                div().flex().justify_end().gap_1p5().children(
                     [
                         ("deny", "Deny", Decision::Deny),
                         ("allow", "Allow once", Decision::Allow),
@@ -354,7 +358,8 @@ impl RemoteServer {
                     })
                     .map(|(id, label, decision)| {
                         let request = request.clone();
-                        button(theme, id, label, writable).on_click(cx.listener(
+                        let lead = decision == Decision::Allow;
+                        super::action(theme, id, label, writable, lead).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.answer_request(
                                     request.clone(),
@@ -370,68 +375,82 @@ impl RemoteServer {
                 ),
             );
         }
-        let dismiss = request.clone();
-        let card = card.child(div().flex().gap_2().child(
-            button(theme, "dismiss", "Dismiss questions", writable).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.answer_request(
-                        dismiss.clone(),
-                        Answer {
-                            decision: None,
-                            answers: None,
-                        },
-                        cx,
-                    );
-                },
-            )),
-        ));
         let Some(draft) = self
             .questions
             .as_ref()
             .filter(|draft| draft.request == request)
         else {
-            return card.child(div().flex().child(
-                button(theme, "answer", "Answer questions", writable).on_click(
-                    cx.listener(move |this, _, _, cx| this.open_questions(request.clone(), cx)),
-                ),
-            ));
+            let open = request.clone();
+            return card.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_1p5()
+                    .child(self.dismiss_button(request, writable, cx))
+                    .child(
+                        primary(theme, "answer", "Answer questions", writable).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_questions(open.clone(), cx)
+                            }),
+                        ),
+                    ),
+            );
         };
         let Some(question) = approval.questions.get(draft.step) else {
             return card;
         };
-        let step = draft.step;
         card.child(self.question(
             question,
-            step,
             approval.questions.len(),
             draft,
             writable,
+            request,
             cx,
+        ))
+    }
+
+    fn dismiss_button(
+        &self,
+        dismiss: Request,
+        writable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        button(self.theme, "dismiss", "Dismiss", writable).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.answer_request(
+                    dismiss.clone(),
+                    Answer {
+                        decision: None,
+                        answers: None,
+                    },
+                    cx,
+                );
+            },
         ))
     }
 
     fn question(
         &self,
         question: &Question,
-        step: usize,
         count: usize,
         draft: &QuestionDraft,
         writable: bool,
+        request: Request,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
+        let step = draft.step;
         let answered = !draft.answer(step, question).is_empty();
         div()
             .flex()
             .flex_col()
             .gap_1p5()
+            .child(hint(theme, format!("Question {} of {count}", step + 1)))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted)
-                    .child(format!("Question {} of {count}", step + 1)),
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(question.text.clone()),
             )
-            .child(question.text.clone())
             .children(question.options.iter().enumerate().map(|(index, choice)| {
                 let label = if choice.description.is_empty() {
                     choice.label.clone()
@@ -439,32 +458,36 @@ impl RemoteServer {
                     format!("{} · {}", choice.label, choice.description)
                 };
                 let selected = draft.selected[step].contains(&index);
-                button(
-                    theme,
-                    ("choice", index),
-                    SharedString::from(label),
-                    writable,
-                )
-                .when(selected, |choice| {
-                    choice.bg(theme.selected).border_color(theme.accent)
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(index, cx)))
+                div()
+                    .id(("choice", index))
+                    .px_3()
+                    .py_1p5()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if selected { theme.accent } else { theme.border })
+                    .when(selected, |choice| choice.bg(theme.selected))
+                    .text_sm()
+                    .when(writable, |choice| {
+                        choice.cursor_pointer().hover(|state| state.bg(theme.hover))
+                    })
+                    .child(SharedString::from(label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_answer(index, cx)))
             }))
             .when(question.custom && !question.secret, |form| {
                 form.child(input(theme, self.answer_input.clone()))
             })
             .when(question.custom && question.secret, |form| {
-                form.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child("Private text answers are unavailable in this view."),
-                )
+                form.child(hint(
+                    theme,
+                    "Private text answers are unavailable in this view.",
+                ))
             })
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .justify_end()
+                    .gap_1p5()
+                    .child(self.dismiss_button(request, writable, cx))
                     .when(step > 0, |row| {
                         row.child(
                             button(theme, "back", "Back", writable).on_click(cx.listener(
@@ -475,7 +498,7 @@ impl RemoteServer {
                         )
                     })
                     .child(
-                        button(
+                        primary(
                             theme,
                             "next",
                             if step + 1 == count {
