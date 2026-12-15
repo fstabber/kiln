@@ -39,7 +39,7 @@ pub fn discover(agent: Agent, dir: &Path) -> Result<Vec<ProviderCommand>, String
             ]);
             codex(cmd, dir)
         }
-        Agent::OpenCode => Ok(vec![]),
+        Agent::OpenCode | Agent::Antigravity => Ok(vec![]),
     }
 }
 

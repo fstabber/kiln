@@ -108,7 +108,29 @@ impl Workspace {
                 let count = self.menu_choices().len().max(1);
                 self.menu_highlight = (self.menu_highlight + down) % count;
             }
-            Action::Models { search } => {
+            Action::Models { search, antigravity: true } => {
+                let id = self.selected.ok_or("models needs a conversation scene")?;
+                let agent = Agent::Antigravity;
+                let choices = [
+                    ("gemini-4-neon", "Gemini 4 Neon"),
+                    ("gemini-4-carbon", "Gemini 4 Carbon"),
+                    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                    ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                    ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+                    ("claude-opus-5-5", "Claude Opus 5.5"),
+                    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+                ].map(|(id, name)| ModelChoice { id: id.into(), name: name.into() }).to_vec();
+                self.antigravity_models = Some(Ok(choices));
+                if let Some(thread) = self.store.thread_mut(id) {
+                    if thread.agent == agent {
+                        thread.reported_model = Some("gemini-4-neon".into());
+                    }
+                }
+                self.model_search.update(cx, |input, cx| input.set_text(search, cx));
+                self.menu = Some(Menu::Model { agent });
+                self.model_reveal.set(true);
+            }
+            Action::Models { search, antigravity: false } => {
                 let direct = [
                     ("anthropic", "Anthropic", ["Claude Opus 4.5", "Claude Sonnet 4.5", "Claude Haiku 4.5"].as_slice()),
                     ("openai", "OpenAI", ["GPT-5", "GPT-5 mini", "o4-mini"].as_slice()),

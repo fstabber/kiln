@@ -44,7 +44,8 @@ pub(crate) struct UsageState {
     reset_task: Option<Task<()>>,
     reset_message: Option<String>,
     tab: UsageTab,
-    provider: Option<Agent>,
+    /// Providers left out of the view; never all of the ones on show.
+    hidden: Vec<Agent>,
     days: usize,
     /// The chart bucket under the pointer.
     hovered: Option<usize>,
@@ -93,9 +94,10 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| {
                     let mut changed = false;
                     if let Some(usage) = report.as_ref().ok().filter(|usage| !usage.windows.is_empty()) {
-                        let reset = usage.windows.iter().filter(|window| window.used_percent >= 100)
-                            .filter_map(|window| window.resets_at)
-                            .filter(|&at| at > now()).max();
+                        let resets = usage.windows.iter().filter(|window| window.used_percent >= 100)
+                            .filter_map(|window| window.resets_at).filter(|&at| at > now());
+                        // Antigravity limits each model group on its own, so the first refill frees something.
+                        let reset = if agent == Agent::Antigravity { resets.min() } else { resets.max() };
                         for thread in this.store.projects.iter_mut().flat_map(|project| &mut project.threads) {
                             for limit in thread.subscription_limits.iter_mut().filter(|limit| limit.agent == agent) {
                                 if limit.resets_at != reset {
@@ -235,9 +237,9 @@ impl Workspace {
                     }))
             }))
             .child(label("PROVIDERS"))
-            .children(Agent::USAGE.into_iter().map(|agent| {
-                let on = usage.provider.is_none_or(|p| p == agent);
-                let last = usage.provider == Some(agent);
+            .children(self.usage_providers().into_iter().map(|agent| {
+                let on = !usage.hidden.contains(&agent);
+                let last = on && self.usage_providers().into_iter().filter(|a| !usage.hidden.contains(a)).count() == 1;
                 rail_item(("usage-agent", agent as usize), theme, false)
                     .text_color(if on { theme.text } else { theme.muted })
                     .when(last, |d| d.tooltip(tip("At least one provider stays included", theme)))
@@ -246,12 +248,11 @@ impl Workspace {
                     .child(icon(if on { Icon::SquareCheck } else { Icon::Square }, 14.)
                         .text_color(if on { theme.accent } else { theme.muted }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let other = Agent::USAGE.into_iter().find(|a| *a != agent);
-                        this.usage.provider = match this.usage.provider {
-                            None => other,
-                            Some(p) if p == agent => Some(p),
-                            Some(_) => None,
-                        };
+                        if let Some(at) = this.usage.hidden.iter().position(|a| *a == agent) {
+                            this.usage.hidden.remove(at);
+                        } else if this.usage_providers().into_iter().any(|a| a != agent && !this.usage.hidden.contains(&a)) {
+                            this.usage.hidden.push(agent);
+                        }
                         this.usage.hovered = None;
                         cx.notify();
                     }))
@@ -268,12 +269,20 @@ impl Workspace {
                     }))))
     }
 
+    /// The providers the current page reports on: history has no Antigravity logs.
+    fn usage_providers(&self) -> Vec<Agent> {
+        match self.usage.tab {
+            UsageTab::Limits => Agent::USAGE.to_vec(),
+            _ => Agent::HISTORY.to_vec(),
+        }
+    }
+
     fn usage_limits(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme;
         let usage = &self.usage;
         let now = now();
         let cards = Agent::USAGE.into_iter().zip(&usage.reports)
-            .filter(|(agent, _)| usage.provider.is_none_or(|p| p == *agent))
+            .filter(|(agent, _)| !usage.hidden.contains(agent))
             .map(|(agent, report)| {
                 let ok = report.as_ref().and_then(|r| r.as_ref().ok());
                 let plan = ok.and_then(|r| r.plan.as_deref());
@@ -289,7 +298,7 @@ impl Workspace {
                 let footer = match agent {
                     Agent::Claude => claude_resets(theme),
                     Agent::Codex => self.codex_resets(resets, now, cx),
-                    Agent::OpenCode => div().into_any_element(),
+                    Agent::OpenCode | Agent::Antigravity => div().into_any_element(),
                 };
                 div().flex().flex_col().flex_1().min_w_0().rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
                     .child(div().flex().items_center().gap_2().px_4().py_3().border_b_1().border_color(theme.border)
@@ -371,7 +380,7 @@ impl Workspace {
         let is_cost = usage.tab == UsageTab::Cost;
         let range = Range::new(usage.days.max(1), now());
         let selected: Vec<&UsageRecord> = records.iter()
-            .filter(|r| range.bucket(r.at).is_some() && usage.provider.is_none_or(|a| a == r.agent)).collect();
+            .filter(|r| range.bucket(r.at).is_some() && !usage.hidden.contains(&r.agent)).collect();
         let value = |r: &UsageRecord| if is_cost { r.cost.unwrap_or(0.) } else { r.tokens() as f64 };
         let show = move |n: f64| if is_cost { money(n) } else { compact(n as u64) };
         let known = selected.iter().filter(|r| r.cost.is_some()).count();
@@ -447,7 +456,7 @@ impl Workspace {
             .children(hovered.map(|i| {
                 let b = buckets[i];
                 let left = (i as f32 + 0.5) / range.len as f32;
-                let rows = Agent::USAGE.into_iter().zip(b).filter(|(a, _)| usage.provider.is_none_or(|p| p == *a))
+                let rows = Agent::HISTORY.into_iter().zip(b).filter(|(a, _)| !usage.hidden.contains(a))
                     .map(|(agent, n)| div().flex().items_center().gap_2()
                         .child(div().size(px(7.)).rounded_full().bg(agent_color(theme, agent)))
                         .child(div().flex_1().text_color(theme.muted).child(agent.name()))
@@ -465,7 +474,7 @@ impl Workspace {
         let axis = div().relative().w(px(52.)).h(px(CHART_HEIGHT)).flex_shrink_0()
             .children((1..=3).map(|k| div().absolute().right(px(10.)).top(relative(1. - k as f32 / 3.)).mt(px(-7.))
                 .text_size(px(10.)).text_color(theme.muted).child(show(top * k as f64 / 3.))));
-        let legend = Agent::USAGE.into_iter().filter(|a| usage.provider.is_none_or(|p| p == *a)).map(|agent| {
+        let legend = Agent::HISTORY.into_iter().filter(|a| !usage.hidden.contains(a)).map(|agent| {
             div().flex().items_center().gap_1p5().px_2().py_0p5().rounded(px(6.)).bg(theme.fill).text_xs()
                 .child(div().size(px(7.)).rounded_full().bg(agent_color(theme, agent)))
                 .child(agent.name())
@@ -569,6 +578,8 @@ impl Workspace {
                 resets: Some(UsageResets { available: 1, credits: vec![UsageReset {
                     id: "sample".into(), title: "Full allowance reset".into(), description: None, expires_at: Some(now + 12 * 86_400),
                 }] }) })),
+            Some(Ok(SubscriptionUsage { plan: None, resets: None,
+                windows: vec![window("Gemini Models · 5-hour", 100, 300, 53 * 60), window("Gemini Models · Weekly", 26, 10_080, 6 * 86_400)] })),
         ];
         usage.reset_confirmation = confirm.then_some(Some("sample".into()));
         let models = [(Agent::Claude, "claude-opus-5-5", 0.62), (Agent::Claude, "claude-sonnet-5-5", 0.12),
@@ -887,7 +898,7 @@ fn agent_color(theme: Theme, agent: Agent) -> Rgba {
     match agent {
         Agent::Claude => theme.accent,
         Agent::Codex => theme.text,
-        Agent::OpenCode => theme.muted,
+        Agent::OpenCode | Agent::Antigravity => theme.muted,
     }
 }
 

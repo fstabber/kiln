@@ -1,6 +1,6 @@
 use super::*;
 use kiln_agent::changes::{publish, Destination};
-use kiln_agent::{claude, codex, opencode, AgentEvent};
+use kiln_agent::{antigravity, claude, codex, opencode, AgentEvent};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::Agent;
 use std::time::Duration;
@@ -324,7 +324,7 @@ impl Workspace {
                 (thread.agent, thread.model().to_owned())
             }
         };
-        let Some(effort) = agent.efforts(&model).first() else { return };
+        let effort = agent.efforts(&model).first().copied().unwrap_or_else(|| agent.default_effort());
         let writer = Writer {
             agent,
             model,
@@ -978,6 +978,9 @@ impl Writer {
                 compact: false,
                 fork: false,
                 goal: None,
+            }),
+            Agent::Antigravity => antigravity::run(antigravity::Turn {
+                dir, prompt, attachments: Vec::new(), resume: None, model: self.model, policy, permission_mode: mode, compact: false,
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
                 browser_socket: None, secrets: None,

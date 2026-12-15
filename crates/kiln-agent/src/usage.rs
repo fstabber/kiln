@@ -19,9 +19,6 @@ const CODEX_REQUEST: u64 = 2;
 /// Ask the provider how much of the signed-in subscription is used. The error
 /// is a sentence to show in place of the limits.
 pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
-    if agent == Agent::OpenCode {
-        return Err("OpenCode does not report subscription limits to Kiln.".into());
-    }
     let (cmd, requests) = match agent {
         Agent::Claude => (claude_command(), vec![
             json!({ "type": "control_request", "request_id": "kiln-init", "request": { "subtype": "initialize" } }),
@@ -35,11 +32,13 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
             json!({ "method": "initialized" }),
             json!({ "id": CODEX_REQUEST, "method": "account/rateLimits/read" }),
         ]),
-        Agent::OpenCode => (crate::process::command("opencode"), vec![]),
+        Agent::Antigravity => (antigravity_command(), vec![]),
+        Agent::OpenCode => return Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
     };
     let is_answer = |message: &Value| match agent {
         Agent::Claude => message["type"] == "control_response" && message["response"]["request_id"] == CLAUDE_REQUEST,
         Agent::Codex => message["id"] == CODEX_REQUEST,
+        Agent::Antigravity => message["command"]["name"] == "usage" || message["status"].is_string(),
         Agent::OpenCode => false,
     };
     let answer = ask(cmd, &requests, is_answer).map_err(|e| match e.kind() {
@@ -50,7 +49,8 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
     match agent {
         Agent::Claude => claude_usage(&answer),
         Agent::Codex => codex_usage(&answer),
-        Agent::OpenCode => Err("OpenCode does not report subscription limits to Kiln.".into()),
+        Agent::Antigravity => antigravity_usage(&answer),
+        Agent::OpenCode => Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
     }
 }
 
@@ -76,7 +76,7 @@ fn reset_outcome(answer: &Value) -> Result<String, String> {
     }
 }
 
-fn claude_command() -> Command {
+pub(crate) fn claude_command() -> Command {
     let mut cmd = crate::process::command("claude");
     // Away from any project, so no project settings or hooks apply.
     cmd.current_dir(std::env::temp_dir())
@@ -92,7 +92,13 @@ fn claude_command() -> Command {
     cmd
 }
 
-fn codex_command() -> Command {
+fn antigravity_command() -> Command {
+    let mut cmd = crate::process::command("agy");
+    cmd.current_dir(std::env::temp_dir()).args(["usage", "--json"]);
+    cmd
+}
+
+pub(crate) fn codex_command() -> Command {
     let mut cmd = crate::process::command("codex");
     cmd.current_dir(std::env::temp_dir()).args([
         "app-server", "--listen", "stdio://",
@@ -104,7 +110,7 @@ fn codex_command() -> Command {
 
 /// Send `requests` to a provider and return the first message it answers
 /// with that `is_answer` accepts. The provider is ended before this returns.
-fn ask(mut cmd: Command, requests: &[Value], is_answer: impl Fn(&Value) -> bool) -> io::Result<Value> {
+pub(crate) fn ask(mut cmd: Command, requests: &[Value], is_answer: impl Fn(&Value) -> bool) -> io::Result<Value> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
@@ -227,6 +233,35 @@ fn codex_usage(answer: &Value) -> Result<SubscriptionUsage, String> {
     Ok(SubscriptionUsage { plan: main["planType"].as_str().map(Into::into), windows, resets })
 }
 
+/// The quota buckets `agy usage --json` reports, one pair per model group.
+fn antigravity_usage(answer: &Value) -> Result<SubscriptionUsage, String> {
+    if answer["status"] != "SUCCESS" {
+        return Err("Antigravity could not report usage. Sign in with the Antigravity CLI and refresh.".into());
+    }
+    let mut windows = Vec::new();
+    for group in answer["command"]["data"]["groups"].as_array().into_iter().flatten() {
+        let name = group["name"].as_str().unwrap_or("Antigravity");
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let minutes = match bucket["window"].as_str() {
+                Some("5h") => 300,
+                Some("weekly") => 10_080,
+                _ => continue,
+            };
+            let Some(left) = bucket["remaining_fraction"].as_f64() else { continue };
+            windows.push(UsageWindow {
+                label: format!("{name} · {}", window_label(minutes)),
+                used_percent: percent(&json!((1. - left) * 100.)).unwrap_or(0),
+                resets_at: bucket["reset_time"].as_str().and_then(parse_timestamp),
+                minutes: Some(minutes),
+            });
+        }
+    }
+    if windows.is_empty() {
+        return Err("Antigravity reports no usage limits for this account.".into());
+    }
+    Ok(SubscriptionUsage { plan: None, windows, resets: None })
+}
+
 fn codex_windows(snapshot: &Value, name: Option<&str>) -> Vec<UsageWindow> {
     ["primary", "secondary"].into_iter().filter_map(|key| {
         let window = &snapshot[key];
@@ -253,6 +288,24 @@ fn capitalized(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_antigravity_groups_and_windows() {
+        let answer = json!({ "status": "SUCCESS", "command": { "name": "usage", "data": { "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "window": "weekly", "remaining_fraction": 0.75, "reset_time": "1970-01-01T00:00:10Z" },
+                { "window": "5h", "remaining_fraction": 0, "reset_time": "1970-01-01T00:00:05Z" },
+                { "window": "monthly", "remaining_fraction": 1 },
+            ] },
+        ] } } });
+        let usage = antigravity_usage(&answer).unwrap();
+        assert_eq!(usage.windows.len(), 2);
+        assert_eq!(usage.windows[0].label, "Gemini Models · Weekly");
+        assert_eq!(usage.windows[0].used_percent, 25);
+        assert_eq!(usage.windows[1].used_percent, 100);
+        assert_eq!(usage.windows[1].resets_at, Some(5));
+        assert!(antigravity_usage(&json!({ "status": "ERROR" })).is_err());
+    }
 
     #[test]
     fn reads_banked_resets_without_confusing_unknown_with_empty() {

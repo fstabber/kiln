@@ -19,6 +19,24 @@ impl SubscriptionLimit {
         limit.then_some(Self { agent, resets_at: None })
     }
 
+    /// Seconds until the limit lifts, when the provider says, as in `Resets in 4h50m37s`.
+    pub fn reset_after(error: &str) -> Option<u64> {
+        let after = error.to_ascii_lowercase();
+        let after = after.split("resets in ").nth(1)?;
+        let (mut total, mut number, mut seen) = (0u64, 0u64, false);
+        for c in after.chars() {
+            match c {
+                '0'..='9' => number = number * 10 + u64::from(c as u8 - b'0'),
+                'd' | 'h' | 'm' | 's' => {
+                    total += number * match c { 'd' => 86_400, 'h' => 3_600, 'm' => 60, _ => 1 };
+                    (number, seen) = (0, true);
+                }
+                _ => break,
+            }
+        }
+        seen.then_some(total)
+    }
+
     pub fn blocks(self, agent: crate::Agent, now: u64) -> bool {
         self.agent == agent && self.resets_at.is_some_and(|at| at > now)
     }
@@ -133,6 +151,15 @@ mod tests {
         assert!(!limit.blocks(crate::Agent::Codex, 41));
         assert!(!limit.blocks(crate::Agent::Claude, 42));
         assert!(SubscriptionLimit::from_error(crate::Agent::Claude, "connection reset").is_none());
+    }
+
+    #[test]
+    fn reads_the_time_until_a_limit_lifts() {
+        let text = "5-hour third-party usage limit reached. Resets in 4h50m37s.";
+        assert_eq!(SubscriptionLimit::reset_after(text), Some(4 * 3600 + 50 * 60 + 37));
+        assert_eq!(SubscriptionLimit::reset_after("Resets in 12m."), Some(720));
+        assert_eq!(SubscriptionLimit::reset_after("Resets soon"), None);
+        assert!(SubscriptionLimit::from_error(crate::Agent::Antigravity, text).is_some());
     }
 
     #[test]

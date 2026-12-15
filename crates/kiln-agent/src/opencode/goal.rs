@@ -2,7 +2,7 @@
 //! that set it is answered, and never reach the ACP connection. Kiln reads
 //! them, and the goal itself, from the server's API.
 
-use super::protocol::description;
+use crate::acp::description;
 use crate::AgentEvent;
 use kiln_core::goal::{Goal, GoalState};
 use serde_json::{json, Value};

@@ -2,7 +2,7 @@
 //!
 //! Interface icons come from the Lucide font: draw one with [`icon`]. Brand
 //! marks are local files.
-use gpui::{div, prelude::*, px, App, AssetSource, Div, FontWeight, Result, SharedString};
+use gpui::{div, img, prelude::*, px, App, AssetSource, Div, FontWeight, Result, SharedString};
 pub use lucide_icons::Icon;
 use std::borrow::Cow;
 
@@ -26,9 +26,16 @@ pub const CLAUDE: &str = "icons/claude.svg";
 pub const OPENAI: &str = "icons/openai.svg";
 pub const OPENCODE: &str = "icons/opencode.svg";
 
-/// Model makers' marks, drawn in one color, with the maker keys model ids use.
+pub const GEMINI: &str = "icons/google.svg";
+
+/// Draw the Gemini mark with its original colors.
+pub fn gemini_icon(size: f32) -> impl IntoElement {
+    img(GEMINI).flex_shrink_0().size(px(size))
+}
+
+/// Model makers' marks, with the maker keys model IDs use.
 const MAKER_LOGOS: &[(&[&str], &str, &[u8])] = &[
-    (&["google"], "icons/google.svg", include_bytes!("../assets/icons/google.svg")),
+    (&["google"], GEMINI, include_bytes!("../assets/icons/google.svg")),
     (&["deepseek"], "icons/deepseek.svg", include_bytes!("../assets/icons/deepseek.svg")),
     (&["xai", "x-ai"], "icons/xai.svg", include_bytes!("../assets/icons/xai.svg")),
     (&["qwen"], "icons/qwen.svg", include_bytes!("../assets/icons/qwen.svg")),

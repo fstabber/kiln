@@ -8,10 +8,11 @@ mod goal;
 mod protocol;
 
 use protocol::{
-    cancel, config_option, config_value, description, initialize, is_visualization, model_choices,
-    follow_up_request, goal_request, permission, prompt_request, session_request, steering_request, tick, update_event,
+    is_visualization, model_choices,
+    follow_up_request, goal_request, permission, prompt_request, session_request, steering_request, tick,
     EFFORT, MODEL,
 };
+use crate::acp::{cancel, config_option, config_value, description, initialize, merge_tool_call, update_event};
 use crate::process::{self, Process};
 use crate::{visualization, AgentEvent, ApprovalRequest, BackgroundTask};
 use kiln_core::goal::{Command as GoalCommand, Goal};
@@ -447,7 +448,7 @@ fn drive(
     turn: Turn,
 ) -> io::Result<()> {
     let emit = |event| events.send_blocking(event).map_err(io::Error::other);
-    wire.send(initialize())?;
+    wire.send(initialize(INIT))?;
     let mut state = Driven::default();
     for line in output.lines() {
         let line = line?;
@@ -525,7 +526,7 @@ fn drive(
                     if update["sessionUpdate"] == "tool_call" || update["sessionUpdate"] == "tool_call_update" {
                         let id = update["toolCallId"].as_str().unwrap_or_default().to_owned();
                         let known = state.tools.get(&id).cloned();
-                        let call = merge(known, update);
+                        let call = merge_tool_call(known, update);
                         state.tools.insert(id.clone(), call.clone());
                         if call["rawInput"]["background"] == true
                             && call["status"] == "completed"
@@ -772,20 +773,6 @@ fn background_job(call: &Value) -> Option<BackgroundTask> {
     let mut task = BackgroundTask::new(named.unwrap_or_else(|| command.to_owned()), command);
     task.stoppable = false;
     Some(task)
-}
-
-/// A later update of a tool call, with what was known of it before.
-fn merge(known: Option<Value>, update: &Value) -> Value {
-    let mut merged = known.unwrap_or_else(|| json!({}));
-    let Some(fields) = update.as_object() else { return merged };
-    let Some(target) = merged.as_object_mut() else { return update.clone() };
-    for (key, value) in fields {
-        if key == "sessionUpdate" || (value.is_null() && target.contains_key(key)) {
-            continue;
-        }
-        target.insert(key.clone(), value.clone());
-    }
-    merged
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollStrategy, SharedString, Window,
 };
 use kiln_core::settings::AgentModel;
-use kiln_core::{Agent, Status, Thread};
+use kiln_core::{Agent, ModelChoice, Status, Thread};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -53,6 +53,7 @@ impl Catalog {
     fn build(key: u64, agent: Agent, source: &[(String, String)]) -> Self {
         let mut makers: Vec<Maker> = Vec::new();
         let mut models = Vec::with_capacity(source.len());
+        // Providers list their models in the order they recommend them.
         for (id, name) in source {
             let (route_name, rest) = match name.split_once(" / ") {
                 Some((route, rest)) => (Some(route), rest),
@@ -104,9 +105,8 @@ impl Catalog {
             rows.extend((0..self.models.len()).filter(|&index| self.models[index].maker.is_some()).map(Row::Model));
             return rows;
         }
-        let mut order: Vec<usize> = (0..self.makers.len()).collect();
-        order.sort_by(|&a, &b| self.makers[a].name.to_lowercase().cmp(&self.makers[b].name.to_lowercase()));
-        for maker in order {
+        // Sections follow the catalog, so the provider's first pick leads.
+        for maker in 0..self.makers.len() {
             rows.push(Row::Header(maker));
             rows.extend((0..self.models.len()).filter(|&index| self.models[index].maker == Some(maker)).map(Row::Model));
         }
@@ -202,24 +202,82 @@ fn maker_name(key: &str) -> String {
     }
 }
 
+fn discovers_models(agent: Agent) -> bool {
+    matches!(agent, Agent::OpenCode | Agent::Antigravity)
+}
+
 impl Workspace {
-    /// Read OpenCode's models for the picker, once.
-    pub(crate) fn load_opencode_models(&mut self, cx: &mut Context<Self>) {
-        if self.provider_missing(Agent::OpenCode)
-            || self.opencode_models_load.is_some()
-            || matches!(self.opencode_models, Some(Ok(_)))
-        {
+    /// Models discovered out-of-band for a provider whose catalog is not hardcoded.
+    pub(crate) fn discovered_models(&self, agent: Agent) -> Option<&Result<Vec<ModelChoice>, String>> {
+        match agent {
+            Agent::OpenCode => self.opencode_models.as_ref(),
+            Agent::Antigravity => self.antigravity_models.as_ref(),
+            Agent::Claude => self.claude_models.as_ref(),
+            Agent::Codex => self.codex_models.as_ref(),
+        }
+    }
+
+    /// Read a dynamic provider's models for the picker, once.
+    pub(crate) fn load_provider_models(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        if cfg!(feature = "preview") || self.provider_missing(agent) {
             return;
         }
-        self.opencode_models_load = Some(cx.spawn(async move |this, cx| {
-            let models = blocking::unblock(kiln_agent::opencode::models).await;
-            let _ = this.update(cx, |this, cx| {
-                this.opencode_models = Some(models);
-                this.opencode_models_load = None;
-                this.model_reveal.set(true);
-                cx.notify();
-            });
-        }));
+        match agent {
+            Agent::OpenCode => {
+                if self.opencode_models_load.is_some() || matches!(self.opencode_models, Some(Ok(_))) {
+                    return;
+                }
+                self.opencode_models_load = Some(cx.spawn(async move |this, cx| {
+                    let models = blocking::unblock(kiln_agent::opencode::models).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.opencode_models = Some(models);
+                        this.opencode_models_load = None;
+                        this.model_reveal.set(true);
+                        cx.notify();
+                    });
+                }));
+            }
+            Agent::Antigravity => {
+                if self.antigravity_models_load.is_some() || matches!(self.antigravity_models, Some(Ok(_))) {
+                    return;
+                }
+                self.antigravity_models_load = Some(cx.spawn(async move |this, cx| {
+                    let models = blocking::unblock(kiln_agent::antigravity::models).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.antigravity_models = Some(models);
+                        this.antigravity_models_load = None;
+                        this.model_reveal.set(true);
+                        cx.notify();
+                    });
+                }));
+            }
+            Agent::Claude => {
+                if self.claude_models_load.is_some() || matches!(self.claude_models, Some(Ok(_))) {
+                    return;
+                }
+                self.claude_models_load = Some(cx.spawn(async move |this, cx| {
+                    let models = blocking::unblock(kiln_agent::models::claude).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.claude_models = Some(models);
+                        this.claude_models_load = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Agent::Codex => {
+                if self.codex_models_load.is_some() || matches!(self.codex_models, Some(Ok(_))) {
+                    return;
+                }
+                self.codex_models_load = Some(cx.spawn(async move |this, cx| {
+                    let models = blocking::unblock(kiln_agent::models::codex).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.codex_models = Some(models);
+                        this.codex_models_load = None;
+                        cx.notify();
+                    });
+                }));
+            }
+        }
     }
 
     /// The model menu just opened: start a fresh search on the chosen model.
@@ -234,19 +292,11 @@ impl Workspace {
         if self.provider_missing(agent) {
             return;
         }
-        if let Some(target) = self.store.choose_model(id, agent, model, now()) {
-            // Keep the names the picker already showed for the thread.
-            if agent == Agent::OpenCode {
-                let choices = match &self.opencode_models {
-                    Some(Ok(choices)) => Some(choices.clone()),
-                    _ => None,
-                };
-                if let Some(choices) = choices {
-                    if let Some(thread) = self.store.thread_mut(target).filter(|thread| thread.choices.is_empty()) {
-                        thread.choices = choices;
-                    }
-                }
-            }
+        let choices = match self.discovered_models(agent) {
+            Some(Ok(choices)) => choices.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(target) = self.store.choose_model_from(id, agent, model, &choices, now()) {
             self.select(Some(target), cx);
         }
         cx.notify();
@@ -270,11 +320,14 @@ impl Workspace {
     fn model_source(&self, thread: Option<&Thread>, agent: Agent) -> Option<Vec<(String, String)>> {
         let advertised = if let Some(thread) = thread.filter(|thread| agent == thread.agent && !thread.choices.is_empty()) {
             Some(&thread.choices)
-        } else if agent == Agent::OpenCode {
-            match &self.opencode_models {
+        } else if discovers_models(agent) {
+            match self.discovered_models(agent) {
                 Some(Ok(models)) => Some(models),
                 _ => return None,
             }
+        } else if let Some(Ok(models)) = self.discovered_models(agent) {
+            // Claude Code and Codex list their own models; the built-in list is the fallback.
+            Some(models)
         } else {
             None
         };
@@ -320,7 +373,9 @@ impl Workspace {
             Some(Menu::CommitModel { agent }) => (None, agent, self.commit_model_selected(agent)),
             _ => {
                 let thread = thread?;
-                (Some(thread.id), self.picker_agent(thread), Some(thread.model().to_owned()))
+                let agent = self.picker_agent(thread);
+                let selected = (agent == thread.agent).then(|| thread.display_model().to_owned());
+                (Some(thread.id), agent, selected)
             }
         };
         let catalog = self.model_catalog(thread, agent)?;
@@ -396,11 +451,21 @@ impl Workspace {
         self.reset_model_scroll();
         self.model_highlight.set(FIRST_MATCH);
         self.model_reveal.set(true);
-        if agent == Agent::OpenCode {
-            self.load_opencode_models(cx);
-        }
+        self.load_provider_models(agent, cx);
         window.focus(&self.model_search.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn thread_model_name(&self, thread: &Thread) -> String {
+        let model = thread.display_model();
+        if thread.choices.is_empty() {
+            if let Some(Ok(choices)) = self.discovered_models(thread.agent) {
+                if let Some(choice) = choices.iter().find(|choice| choice.id == model) {
+                    return choice.name.clone();
+                }
+            }
+        }
+        thread.model_name().to_owned()
     }
 
     /// Compact picker in the composer footer; the choice applies from the next turn.
@@ -411,11 +476,11 @@ impl Workspace {
         let button = self.footer_button("model-picker", state, cx)
             .tooltip(crate::tooltip::tip(format!("Model · {}", crate::commands::hint("shift-m")), theme))
             .child(agent_icon(thread.agent, 13., theme.text))
-            .child(div().font_weight(FontWeight::MEDIUM).child(thread.model_name().to_string()));
+            .child(div().font_weight(FontWeight::MEDIUM).child(self.thread_model_name(thread)));
         if self.menu != Some(state) {
             return self.footer_picker(button, None, window, cx);
         }
-        let selected = (agent == thread.agent).then(|| thread.model().to_owned());
+        let selected = (agent == thread.agent).then(|| thread.display_model().to_owned());
         let menu = self.model_menu(Some(thread), true, agent, selected, window, cx);
         self.footer_picker(button, Some(menu), window, cx)
     }
@@ -443,11 +508,16 @@ impl Workspace {
             }
         }
         let missing = self.provider_missing(agent);
-        let loading = agent == Agent::OpenCode && catalog.is_none() && self.opencode_models.is_none();
-        let error = (agent == Agent::OpenCode && catalog.is_none())
-            .then(|| self.opencode_models.as_ref().and_then(|models| models.as_ref().err()).cloned())
+        let loading = discovers_models(agent) && catalog.is_none() && self.discovered_models(agent).is_none();
+        let error = (discovers_models(agent) && catalog.is_none())
+            .then(|| self.discovered_models(agent).and_then(|models| models.as_ref().err()).cloned())
             .flatten();
-        let count = catalog.as_ref().map_or(0, |catalog| catalog.models.len());
+        let count = catalog.as_ref().map_or(0, |catalog| {
+            match catalog.models.as_slice() {
+                [model] if agent == Agent::Antigravity && model.id == agent.default_model() => 0,
+                models => models.len(),
+            }
+        });
         let list_height = (window.viewport_size().height - px(220.)).clamp(px(140.), px(300.));
 
         let search = div().flex().items_center().gap_2().h(px(40.)).px_3().flex_shrink_0()
@@ -465,8 +535,8 @@ impl Workspace {
                     "Not installed".to_owned()
                 } else if let Some(thread) = thread.filter(|thread| provider == thread.agent && !thread.choices.is_empty()) {
                     thread.choices.len().to_string()
-                } else if provider == Agent::OpenCode {
-                    match &self.opencode_models {
+                } else if discovers_models(provider) {
+                    match self.discovered_models(provider) {
                         Some(Ok(models)) => models.len().to_string(),
                         _ => String::new(),
                     }
@@ -521,7 +591,10 @@ impl Workspace {
 
         let switching = thread.filter(|thread| for_thread && !missing && agent != thread.agent && !thread.can_change_agent());
         let hint_id = catalog.as_ref().zip(highlight).and_then(|(catalog, row)| match rows.get(row) {
-            Some(Row::Model(index)) => Some(catalog.models[*index].id.clone()),
+            Some(Row::Model(index)) => {
+                let id = &catalog.models[*index].id;
+                (agent != Agent::Antigravity || id != agent.default_model()).then(|| id.clone())
+            }
             _ => None,
         });
         let footer = div().flex().items_center().gap_3().h(px(30.)).px_3().flex_shrink_0()
@@ -669,6 +742,7 @@ fn maker_icon(maker: Option<&str>, name: Option<&SharedString>, agent: Agent, fo
         Some("anthropic") => logo(assets::CLAUDE).text_color(rgb(0xd97757)).into_any_element(),
         Some("openai") => logo(assets::OPENAI).text_color(foreground).into_any_element(),
         Some("opencode") => logo(assets::OPENCODE).text_color(foreground).into_any_element(),
+        Some("google") => assets::gemini_icon(SIZE).into_any_element(),
         Some(key) => match assets::maker_logo(key) {
             Some(path) => logo(path).text_color(foreground).into_any_element(),
             None => {
@@ -712,6 +786,36 @@ mod tests {
         for maker in KNOWN_MAKERS {
             assert!(matches!(*maker, "anthropic" | "openai") || assets::maker_logo(maker).is_some(), "{maker}");
         }
+    }
+
+    #[test]
+    fn models_keep_the_providers_order() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let data: Vec<_> = agent.models().iter().map(|model| (model.id.into(), model.name.into())).collect();
+            let catalog = Catalog::build(0, agent, &data);
+            let ids: Vec<_> = catalog.models.iter().map(|model| model.id.as_str()).collect();
+            let expected: Vec<_> = agent.models().iter().map(|model| model.id).collect();
+            assert_eq!(ids, expected);
+        }
+        let catalog = Catalog::build(0, Agent::Antigravity, &source(&[
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ]));
+        let ids: Vec<_> = catalog.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-4-neon", "claude-opus-5-5", "gemini-4-carbon"]);
+    }
+
+    #[test]
+    fn routed_sections_follow_the_catalog() {
+        let catalog = Catalog::build(0, Agent::OpenCode, &source(&[
+            ("openai/gpt-6.3-astra", "OpenAI / GPT-6.3 Astra"),
+            ("anthropic/claude-opus-5-5", "Anthropic / Claude Opus 5.5"),
+            ("openrouter/openai/gpt-6.2-sol", "OpenRouter / GPT-6.2 Sol"),
+        ]));
+        let ids: Vec<_> = catalog.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["openai/gpt-6.3-astra", "anthropic/claude-opus-5-5", "openrouter/openai/gpt-6.2-sol"]);
+        assert_eq!(catalog.rows(""), [Row::Header(0), Row::Model(0), Row::Model(2), Row::Header(1), Row::Model(1)]);
     }
 
     #[test]

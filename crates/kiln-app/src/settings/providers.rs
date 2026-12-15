@@ -33,6 +33,12 @@ impl Workspace {
         if self.providers.pending > 0 {
             return;
         }
+        if self.opencode_models_load.is_none() && matches!(self.opencode_models, Some(Err(_))) {
+            self.opencode_models = None;
+        }
+        if self.antigravity_models_load.is_none() && matches!(self.antigravity_models, Some(Err(_))) {
+            self.antigravity_models = None;
+        }
         self.providers.pending = Agent::ALL.len();
         self.providers.checking = Agent::ALL
             .into_iter()
@@ -80,6 +86,14 @@ impl Workspace {
             })),
             Some(None),
             Some(None),
+            Some(Some(Installed {
+                path: if cfg!(windows) {
+                    r"C:\Users\you\.local\bin\agy.exe".into()
+                } else {
+                    "/Users/you/.local/bin/agy".into()
+                },
+                version: Some("1.5.29".into()),
+            })),
         ];
         self.settings_modal = Some(super::SettingsModal {
             focus: cx.focus_handle(),
@@ -130,6 +144,11 @@ impl Workspace {
                     .child(div().font_family(MONO).child(installed.path.display().to_string()))
                     .into_any_element(),
             ),
+            Some(None) if agent == Agent::Antigravity => (
+                "Unavailable",
+                theme.warn,
+                hint(theme, "Install or update agy on PATH to a version with ACP, sandboxing and the telemetry opt-out."),
+            ),
             Some(None) => (
                 "Not installed",
                 theme.warn,
@@ -143,13 +162,18 @@ impl Workspace {
             ),
         };
         let lead = row_tile(theme).child(agent_icon(agent, 15., theme.text));
-        let about = if agent == Agent::OpenCode && matches!(found, Some(Some(_))) {
+        let sign_in = match agent {
+            Agent::OpenCode => Some("Uses the providers you signed in to with `opencode auth login`."),
+            Agent::Antigravity => Some("Uses the account configured in the Antigravity CLI. Requires an eligible account."),
+            _ => None,
+        };
+        let about = if let (Some(sign_in), Some(Some(_))) = (sign_in, found) {
             div()
                 .flex()
                 .flex_col()
                 .gap_0p5()
                 .child(about)
-                .child(hint(theme, "Uses the providers you signed in to with `opencode auth login`."))
+                .child(hint(theme, sign_in))
                 .into_any_element()
         } else {
             about
@@ -268,6 +292,14 @@ fn install(agent: Agent) -> (&'static [Step], &'static str) {
                 &[NPM_CODEX]
             },
             "https://developers.openai.com/codex/cli",
+        ),
+        Agent::Antigravity => (
+            if cfg!(windows) {
+                &[Step { shell: "PowerShell", command: "irm https://antigravity.google/cli/install.ps1 | iex" }]
+            } else {
+                &[Step { shell: "Terminal", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash" }]
+            },
+            "https://antigravity.google/docs/cli/acp/",
         ),
         Agent::OpenCode => (
             if cfg!(target_os = "macos") {

@@ -118,6 +118,9 @@ impl Store {
             if let Some(m) = t.agent.models().iter().find(|m| t.model.as_deref() == Some(m.alias)) {
                 t.model = Some(m.id.to_string());
             }
+            if t.agent == Agent::Antigravity {
+                t.choices.retain(|choice| choice.id != t.agent.default_model());
+            }
         }
         // A side chat whose parent is gone cannot be reached from anywhere.
         let ids: std::collections::HashSet<u64> = self.threads().map(|t| t.id).collect();
@@ -166,10 +169,15 @@ impl Store {
         self.next_id += 1;
         let id = self.next_id;
         let mut thread = Thread::new(id, agent, now);
+        let runtime_choice = self.last_agent == Some(agent)
+            && matches!(agent, Agent::OpenCode | Agent::Antigravity);
         thread.model = self
             .last_model
             .as_ref()
-            .filter(|id| agent.models().iter().any(|model| model.id == id.as_str()))
+            .filter(|id| {
+                !id.is_empty()
+                    && (runtime_choice || agent.models().iter().any(|model| model.id == id.as_str()))
+            })
             .cloned();
         thread.effort = self.last_effort;
         if agent.permission_modes().contains(&self.settings.permission_mode) {
@@ -376,19 +384,43 @@ impl Store {
     /// Select the next model in the same thread. Provider sessions cannot cross
     /// providers, so a switch starts a fresh session with a conversation handoff.
     pub fn choose_model(&mut self, id: u64, agent: Agent, model: &str, now: u64) -> Option<u64> {
+        self.choose_model_from(id, agent, model, &[], now)
+    }
+
+    pub fn choose_model_from(
+        &mut self,
+        id: u64,
+        agent: Agent,
+        model: &str,
+        choices: &[ModelChoice],
+        now: u64,
+    ) -> Option<u64> {
         let known = agent.models().iter().any(|choice| choice.id == model)
-            // OpenCode advertises its models at runtime; the picker only offers known ids.
-            || (agent == Agent::OpenCode && !model.is_empty());
+            || choices.iter().any(|choice| choice.id == model)
+            // ACP providers advertise their models at runtime; the picker only offers known ids.
+            || (matches!(agent, Agent::OpenCode | Agent::Antigravity) && !model.is_empty());
         if !known {
             return None;
         }
+        let inherited = self.thread(id)
+            .filter(|thread| thread.agent != agent && thread.fork_from.is_some())
+            .and_then(|thread| thread.side_of)
+            .and_then(|parent| self.thread(parent))
+            .map(|parent| parent.messages.clone());
         let source = self.thread_mut(id)?;
         let changed = source.agent != agent || source.model() != model;
-        let source_name = source.choices.iter().find(|choice| choice.id == source.model())
-            .map_or_else(|| source.agent.model_name(source.model()).to_owned(), |choice| choice.name.clone());
-        let target_name = source.choices.iter().find(|choice| choice.id == model)
+        let visible_change = source.agent != agent || source.display_model() != model;
+        let source_name = source.model_name().to_owned();
+        let target_choices: &[ModelChoice] = if !choices.is_empty() {
+            choices
+        } else if source.agent == agent {
+            &source.choices
+        } else {
+            &[]
+        };
+        let target_name = target_choices.iter().find(|choice| choice.id == model)
             .map_or_else(|| agent.model_name(model).to_owned(), |choice| choice.name.clone());
-        let notice = (changed && !source.messages.is_empty()).then(|| format!(
+        let notice = (visible_change && !source.messages.is_empty()).then(|| format!(
             "Switched from {} · {} to {} · {}",
             source.agent.name(), source_name, agent.name(), target_name,
         ));
@@ -397,11 +429,21 @@ impl Store {
                 return None;
             }
             source.agent = agent;
+            if !agent.permission_modes().contains(&source.permission_mode) {
+                source.permission_mode = crate::policy::PermissionMode::Manual;
+            }
             source.session_id = None;
+            source.fork_from = None;
+            if let Some(inherited) = inherited {
+                source.inherited = inherited;
+            }
             source.reported_model = None;
             source.choices.clear();
             source.effort = None;
-            source.handoff = !source.messages.is_empty();
+            source.handoff = !source.messages.is_empty() || !source.inherited.is_empty();
+        }
+        if !choices.is_empty() && source.choices.is_empty() {
+            source.choices = choices.to_vec();
         }
         if changed {
             // Another model has another window; the next turn reports it.
@@ -558,6 +600,20 @@ mod tests {
         assert_eq!(t.agent.model_name("claude-mystery-9"), "claude-mystery-9");
     }
 
+    #[test]
+    fn antigravity_shows_the_reported_model_until_the_user_picks_one() {
+        let mut thread = Thread::new(1, Agent::Antigravity, 0);
+        let default = thread.agent.default_model();
+        assert_eq!(thread.model_name(), "Antigravity");
+        thread.choices.push(crate::ModelChoice { id: "gemini-neon".into(), name: "Gemini Neon".into() });
+        thread.reported_model = Some("gemini-neon".into());
+        assert_eq!(thread.model(), default);
+        assert_eq!(thread.display_model(), "gemini-neon");
+        assert_eq!(thread.model_name(), "Gemini Neon");
+        thread.model = Some("gemini-carbon".into());
+        assert_eq!(thread.display_model(), "gemini-carbon");
+    }
+
     fn started_thread(store: &mut Store, agent: Agent) -> u64 {
         let id = store.add_thread(0, agent, 1).unwrap();
         let thread = store.thread_mut(id).unwrap();
@@ -606,6 +662,20 @@ mod tests {
         chat.messages.push(Message::user("Why?"));
         let recap: Vec<_> = chat.recap_messages().iter().map(|m| m.body.clone()).collect();
         assert_eq!(recap, ["Add a cache", "Done.", "Why?"]);
+    }
+
+    #[test]
+    fn switching_a_pending_side_chat_to_antigravity_keeps_the_recap() {
+        let mut store = Store::sample();
+        let parent = started_thread(&mut store, Agent::Claude);
+        let side = store.fork_side_chat(parent, 5).unwrap();
+        let agent = Agent::Antigravity;
+        assert_eq!(store.choose_model(side, agent, agent.default_model(), 6), Some(side));
+        let chat = store.thread(side).unwrap();
+        assert!(chat.fork_from.is_none() && chat.handoff);
+        let recap: Vec<_> = chat.inherited.iter().map(|message| message.body.as_str()).collect();
+        assert_eq!(recap, ["Add a cache", "Done."]);
+        assert_eq!(chat.permission_mode, crate::policy::PermissionMode::Auto);
     }
 
     #[test]
@@ -795,22 +865,21 @@ mod tests {
     fn old_codex_default_resolves_to_a_named_model() {
         let mut store = Store::sample();
         let id = store.add_thread(0, Agent::Codex, 0).unwrap();
-        assert_eq!(store.thread(id).unwrap().model(), "gpt-6.2-sol");
+        assert_eq!(store.thread(id).unwrap().model(), "gpt-6.3-astra");
         assert!(store.select_model(id, "default"));
         store.normalize();
-        assert_eq!(store.thread(id).unwrap().model(), "gpt-6.2-sol");
-        assert_eq!(store.last_model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(store.thread(id).unwrap().model(), "gpt-6.3-astra");
+        assert_eq!(store.last_model.as_deref(), Some("gpt-6.3-astra"));
         assert!(Agent::Codex.models().iter().all(|model| model.id != "default"));
     }
 
     #[test]
-    fn codex_uses_supported_effort_after_changing_models() {
+    fn codex_keeps_effort_across_its_models() {
         let mut store = Store::sample();
         let id = store.add_thread(0, Agent::Codex, 0).unwrap();
         assert!(store.select_effort(id, Effort::Max));
-        assert_eq!(store.choose_model(id, Agent::Codex, "gpt-5.5", 1), Some(id));
-        assert_eq!(store.thread(id).unwrap().effort(), Effort::Medium);
-        assert!(!store.select_effort(id, Effort::Max));
+        assert_eq!(store.choose_model(id, Agent::Codex, "gpt-5.6-luna", 1), Some(id));
+        assert_eq!(store.thread(id).unwrap().effort(), Effort::Max);
         assert_eq!(store.choose_model(id, Agent::Codex, "gpt-6-luna", 2), Some(id));
         assert_eq!(store.thread(id).unwrap().effort(), Effort::Max);
     }
@@ -879,6 +948,15 @@ mod tests {
         assert_eq!(store.last_agent(), Agent::Codex);
         let id = store.add_thread(0, store.last_agent(), 2).unwrap();
         assert_eq!(store.thread(id).unwrap().model(), "gpt-6.2-astra");
+
+        let choices = [ModelChoice { id: "gemini-4-carbon".into(), name: "Gemini 4 Carbon".into() }];
+        store.thread_mut(id).unwrap().messages.push(Message::user("Hi"));
+        assert_eq!(store.choose_model_from(id, Agent::Antigravity, "gemini-4-carbon", &choices, 3), Some(id));
+        assert_eq!(store.thread(id).unwrap().messages[1].body, "Switched from Codex · GPT-6.2-Astra to Antigravity · Gemini 4 Carbon");
+        let next = store.add_thread(0, store.last_agent(), 4).unwrap();
+        assert_eq!(store.thread(next).unwrap().model(), "gemini-4-carbon");
+        let claude = store.add_thread(0, Agent::Claude, 5).unwrap();
+        assert_eq!(store.thread(claude).unwrap().model(), Agent::Claude.default_model());
     }
 
     #[test]

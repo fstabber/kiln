@@ -24,6 +24,7 @@ pub fn program(agent: Agent) -> &'static str {
         Agent::Claude => "claude",
         Agent::Codex => "codex",
         Agent::OpenCode => "opencode",
+        Agent::Antigravity => "agy",
     }
 }
 
@@ -31,17 +32,23 @@ pub fn program(agent: Agent) -> &'static str {
 /// Runs a process; call off the main thread.
 pub fn detect(agent: Agent) -> Option<Installed> {
     let path = crate::process::find(program(agent))?;
-    let version = version(agent, &path);
+    if agent == Agent::Antigravity {
+        let help = output(agent, &path, &["acp", "--help"], true)?;
+        if !help.contains("--disable-telemetry") || !help.contains("--sandbox") {
+            return None;
+        }
+    }
+    let version = output(agent, &path, &["--version"], false).as_deref().and_then(first_line);
     Some(Installed { path, version })
 }
 
-fn version(agent: Agent, path: &std::path::Path) -> Option<String> {
+fn output(agent: Agent, path: &std::path::Path, args: &[&str], help: bool) -> Option<String> {
     let mut cmd = crate::process::command(path);
-    cmd.arg("--version")
+    cmd.args(args)
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if help { Stdio::piped() } else { Stdio::null() });
     if agent == Agent::Claude {
         cmd.env("DISABLE_TELEMETRY", "1")
             .env("DISABLE_ERROR_REPORTING", "1")
@@ -54,7 +61,8 @@ fn version(agent: Agent, path: &std::path::Path) -> Option<String> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
             Ok(None) if start.elapsed() < VERSION_TIMEOUT => thread::sleep(Duration::from_millis(20)),
             _ => {
                 // Only the child spawned above is killed.
@@ -66,7 +74,10 @@ fn version(agent: Agent, path: &std::path::Path) -> Option<String> {
     }
     let mut out = String::new();
     child.stdout.take()?.read_to_string(&mut out).ok()?;
-    first_line(&out)
+    if let Some(mut stderr) = child.stderr.take() {
+        stderr.read_to_string(&mut out).ok()?;
+    }
+    Some(out)
 }
 
 fn first_line(out: &str) -> Option<String> {
@@ -84,9 +95,9 @@ mod tests {
     }
 
     #[test]
-    fn programs_match_provider_labels() {
+    fn programs_match_provider_commands() {
         for agent in Agent::ALL {
-            assert_eq!(program(agent), agent.label());
+            assert_eq!(program(agent), if agent == Agent::Antigravity { "agy" } else { agent.label() });
         }
     }
 }

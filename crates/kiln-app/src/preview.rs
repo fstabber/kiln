@@ -97,6 +97,8 @@ pub(crate) enum Action {
     Models {
         #[serde(default)]
         search: String,
+        #[serde(default)]
+        antigravity: bool,
     },
     /// Settle the shown thread.
     Settle,
@@ -405,7 +407,7 @@ pub(crate) fn run() {
     cx.allow_parking();
     // Images such as the sidebar's lockup load in the background, so wait for
     // the bundled ones before drawing the first frame.
-    let bundled = [crate::assets::LOCKUP_DARK, crate::assets::LOCKUP_LIGHT].map(|path| {
+    let bundled = [crate::assets::LOCKUP_DARK, crate::assets::LOCKUP_LIGHT, crate::assets::GEMINI].map(|path| {
         match gpui::ImageSource::from(path) {
             gpui::ImageSource::Resource(resource) => resource,
             _ => unreachable!("bundled images are resources"),

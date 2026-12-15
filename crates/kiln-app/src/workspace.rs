@@ -47,7 +47,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window,
 };
 use kiln_agent::{
-    claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
+    antigravity, claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
     ApprovalRequest, Client,
 };
 use kiln_core::goal as goals;
@@ -215,7 +215,15 @@ pub struct Workspace {
     pub(crate) providers: crate::settings::providers::ProvidersState,
     /// OpenCode's models for its picker, read the first time it is needed.
     pub(crate) opencode_models: Option<Result<Vec<ModelChoice>, String>>,
-    opencode_models_load: Option<Task<()>>,
+    pub(crate) opencode_models_load: Option<Task<()>>,
+    /// Antigravity's models for its picker, read the first time it is needed.
+    pub(crate) antigravity_models: Option<Result<Vec<ModelChoice>, String>>,
+    pub(crate) antigravity_models_load: Option<Task<()>>,
+    /// What Claude Code and Codex report; the built-in lists stand in until then.
+    pub(crate) claude_models: Option<Result<Vec<ModelChoice>, String>>,
+    pub(crate) claude_models_load: Option<Task<()>>,
+    pub(crate) codex_models: Option<Result<Vec<ModelChoice>, String>>,
+    pub(crate) codex_models_load: Option<Task<()>>,
     pub(crate) image_lightbox: Option<crate::media::image_lightbox::ImageLightbox>,
     pub(crate) image_menu: Option<crate::media::image_save::ImageMenu>,
     pub(crate) save_notice: Option<crate::media::image_save::SaveNotice>,
@@ -671,6 +679,12 @@ impl Workspace {
             providers: Default::default(),
             opencode_models: None,
             opencode_models_load: None,
+            antigravity_models: None,
+            antigravity_models_load: None,
+            claude_models: None,
+            claude_models_load: None,
+            codex_models: None,
+            codex_models_load: None,
             image_lightbox: None,
             image_menu: None,
             save_notice: None,
@@ -1314,7 +1328,10 @@ impl Workspace {
         self.data_dir.join("tmp").join(id.to_string())
     }
 
-    fn follow_up_mode(&self, alternate: bool) -> FollowUp {
+    fn follow_up_mode(&self, agent: Agent, alternate: bool) -> FollowUp {
+        if !agent.supports_steering() {
+            return FollowUp::Queue;
+        }
         let mode = self.store.settings.follow_up;
         if alternate { mode.other() } else { mode }
     }
@@ -1342,11 +1359,12 @@ impl Workspace {
             self.start_side_chat(id, Prompt { body, attachments: prompt.attachments, quotes: prompt.quotes }, cx);
             return;
         }
-        if let Some(command) = goals::parse_command(&prompt.body) {
+        let Some(thread) = self.store.thread(id) else { return };
+        let (running, agent) = (thread.status == Status::Running, thread.agent);
+        if let Some(command) = goals::parse_command(&prompt.body).filter(|_| agent != Agent::Antigravity) {
             self.goal_command(id, command, cx);
             return;
         }
-        let running = self.store.thread(id).is_some_and(|thread| thread.status == Status::Running);
         // Other commands wait for the turn to finish; one would not make sense as guidance.
         if running && queue::is_slash_command(&prompt.body) {
             if let Some(thread) = self.store.thread_mut(id) {
@@ -1361,7 +1379,7 @@ impl Workspace {
             return;
         }
         if running {
-            match self.follow_up_mode(alternate) {
+            match self.follow_up_mode(agent, alternate) {
                 FollowUp::Steer => self.steer(id, prompt, cx),
                 FollowUp::Queue => {
                     if let Some(thread) = self.store.thread_mut(id) {
@@ -1788,6 +1806,9 @@ impl Workspace {
                 dir: dir.clone(), prompt, attachments, resume, model: Some(model.to_string()),
                 effort, permission_mode, policy, compact, fork,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
+            }),
+            Agent::Antigravity => antigravity::run(antigravity::Turn {
+                dir: dir.clone(), prompt, attachments, resume, model: model.to_owned(), policy, permission_mode, compact,
             }),
             Agent::OpenCode => opencode::run(opencode::Turn {
                 browser_socket, secrets: None,
@@ -2319,7 +2340,15 @@ impl Workspace {
                 thread.inherited.clear();
             }
             AgentEvent::Model(model) => thread.reported_model = Some(model),
-            AgentEvent::Models(choices) => thread.choices = choices,
+            AgentEvent::Models(choices) => {
+                if thread.agent == Agent::Antigravity
+                    && !choices.is_empty()
+                    && !matches!(self.antigravity_models, Some(Ok(_)))
+                {
+                    self.antigravity_models = Some(Ok(choices.clone()));
+                }
+                thread.choices = choices;
+            }
             AgentEvent::PermissionMode(mode) => {
                 if mode != permission_mode {
                     thread.messages.push(Message::notice(format!(
@@ -2463,7 +2492,8 @@ impl Workspace {
                 thread.touch(now());
                 if let Some(e) = error {
                     thread.status = Status::NeedsInput;
-                    if let Some(limit) = kiln_core::usage::SubscriptionLimit::from_error(thread.agent, &e) {
+                    if let Some(mut limit) = kiln_core::usage::SubscriptionLimit::from_error(thread.agent, &e) {
+                        limit.resets_at = kiln_core::usage::SubscriptionLimit::reset_after(&e).map(|secs| now() + secs);
                         thread.subscription_limits.retain(|prior| prior.agent != limit.agent);
                         thread.subscription_limits.push(limit);
                     }
@@ -2607,8 +2637,8 @@ impl Workspace {
             self.reset_model_scroll();
         }
         self.menu = (self.menu != Some(menu)).then_some(menu);
-        if let Some(Menu::Model { agent: Agent::OpenCode } | Menu::CommitModel { agent: Agent::OpenCode }) = self.menu {
-            self.load_opencode_models(cx);
+        if let Some(Menu::Model { agent } | Menu::CommitModel { agent }) = self.menu {
+            self.load_provider_models(agent, cx);
         }
         self.icon_rejected = false;
         cx.notify();
@@ -2812,6 +2842,7 @@ pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> gpu
             .text_color(rgb(0xd97757)).into_any_element(),
         Agent::Codex => svg().path(assets::OPENAI).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
+        Agent::Antigravity => assets::gemini_icon(size).into_any_element(),
         Agent::OpenCode => svg().path(assets::OPENCODE).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
     }

@@ -21,7 +21,8 @@ the context they read to their model providers, as they do on the desktop.
   Fedora 36 or newer), or Nix.
 - The command-line tool for at least one agent, installed and signed in for the
   account the server runs as: `claude` for Claude Code, `codex` for Codex, or
-  `opencode` for OpenCode.
+  `opencode` for OpenCode, or `agy` for Antigravity. Antigravity uses the server
+  account’s own CLI sign-in and the [same ACP configuration as the desktop](../README.md#installing).
 - Git, for worktrees.
 - Optionally, Chromium or Google Chrome, to render previews of the
   visualizations agents publish.
@@ -347,7 +348,7 @@ carries `Authorization: Bearer <token>`. Errors return
 | `POST /v1/devices/approve` `{"code": "..."}` | Approve a pending device |
 | `GET /v1/devices`, `DELETE /v1/devices/<id>` | List or revoke devices |
 | `POST /v1/projects` `{"dir"}` | Add a folder on the server as a project |
-| `POST /v1/threads` `{"project", "agent", "checkout", "request_id"}` | New thread; `agent` is `Claude`, `Codex` or `OpenCode`, and `checkout` is `project` or `worktree` |
+| `POST /v1/threads` `{"project", "agent", "checkout", "request_id"}` | New thread; `agent` is `Claude`, `Codex`, `OpenCode` or `Antigravity`, and `checkout` is `project` or `worktree` |
 | `GET /v1/threads/<id>` | The thread with its transcript, waiting requests, and the reply being written |
 | `POST /v1/threads/<id>/messages` `{"text", "attachments", "request_id"}` | Send a message. The response is `{"sent": "started"}`, or `"queued"` behind the running turn |
 | `POST /v1/threads/<id>/approvals/<n>` `{"decision"}` or `{"answers"}` | Answer a request with `allow`, `always` or `deny`, or answer its questions. `409` if it was already answered |

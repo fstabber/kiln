@@ -171,8 +171,8 @@ impl Workspace {
 
     /// The commit message model's display name, as the providers name it.
     fn commit_model_name(&self, chosen: &AgentModel) -> String {
-        let advertised = match (&self.opencode_models, chosen.agent) {
-            (Some(Ok(models)), Agent::OpenCode) => models.iter().find(|m| m.id == chosen.model).map(|m| m.name.clone()),
+        let advertised = match self.discovered_models(chosen.agent) {
+            Some(Ok(models)) => models.iter().find(|m| m.id == chosen.model).map(|m| m.name.clone()),
             _ => None,
         };
         advertised.unwrap_or_else(|| chosen.agent.model_name(&chosen.model).to_owned())

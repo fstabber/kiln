@@ -599,7 +599,7 @@ impl Workspace {
                         .child(kiln_core::Quote::plain_text(&prompt.body, &prompt.quotes).lines().next()
                             .filter(|line| !line.is_empty()).map_or_else(|| "Attachments".to_owned(), str::to_owned)),
                 )
-                .when(running || i == 0, |d| {
+                .when(if running { thread.agent.supports_steering() } else { i == 0 }, |d| {
                     let label = if running && i == 0 {
                         format!("Send now ({})", hint("shift-enter")).into()
                     } else {
@@ -699,13 +699,14 @@ impl Workspace {
         let loading = self.attachment_jobs.contains_key(&id);
         let typed = self.composer_ready(thread, cx);
         let button = if running && typed && !stopping {
-            let mark = match self.follow_up_mode(window.modifiers().control) {
+            let mark = match self.follow_up_mode(thread.agent, window.modifiers().control) {
                 FollowUp::Steer => assets::Icon::CornerDownRight,
                 FollowUp::Queue => assets::Icon::ListEnd,
             };
-            let hint = match self.store.settings.follow_up {
-                FollowUp::Steer => "Steer the running turn (Enter) · Ctrl+Enter to queue instead",
-                FollowUp::Queue => "Queue for after this turn (Enter) · Ctrl+Enter to steer instead",
+            let hint = match (thread.agent.supports_steering(), self.store.settings.follow_up) {
+                (false, _) => "Queue for after this turn (Enter)",
+                (true, FollowUp::Steer) => "Steer the running turn (Enter) · Ctrl+Enter to queue instead",
+                (true, FollowUp::Queue) => "Queue for after this turn (Enter) · Ctrl+Enter to steer instead",
             };
             self.round_button("follow-up", true)
                 .child(assets::icon(mark, 14.))
@@ -767,7 +768,7 @@ impl Workspace {
                                 .tooltip(tip("Attach text files, images or PDFs", theme))
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick_files(id, cx))))
                             .child(self.model_picker(thread, window, cx))
-                            .child(self.effort_picker(thread, window, cx))
+                            .when(!thread.agent.efforts(thread.model()).is_empty(), |d| d.child(self.effort_picker(thread, window, cx)))
                             .child(self.permission_picker(thread, window, cx)))
                         .child(div().flex_1().min_w_0().truncate().text_xs()
                             .text_color(theme.muted).text_right()

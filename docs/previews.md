@@ -97,7 +97,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `always` | — | Always allow the approval request in front for the rest of the thread. |
 | `permissions` | — | Open the shown thread's Permissions menu. |
 | `effort` | optional `down` | Open the shown thread's reasoning effort menu, moving the keyboard highlight `down` rows. |
-| `models` | optional `search` | Open the model picker on sample OpenCode models, optionally filtered. |
+| `models` | optional `search`, optional `antigravity` (boolean) | Open the model picker with sample models for OpenCode or Antigravity. |
 | `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `pin` | — | Pin the shown thread, with its Undo notice. |
 | `thread_menu` | — | Open the shown thread's context menu in the sidebar. |
