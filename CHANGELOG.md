@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.7](https://github.com/fstabber/kiln/compare/v0.1.6...v0.1.7) (2026-12-15)
+
+
+### Features
+
+* **app:** add trusted project actions ([ace9ad3](https://github.com/fstabber/kiln/commit/ace9ad31cb97f76572acf6b529eed4a4f57e9a4f))
+* **app:** answer server approvals and review checkout changes ([58abffc](https://github.com/fstabber/kiln/commit/58abffc5fdf07021bbd7c94b09cf023b2878dd09))
+* **app:** answer server secret requests from the desktop ([7204064](https://github.com/fstabber/kiln/commit/7204064ade265e4c4e5e8c34901fc6971a6ab049))
+* **app:** capture previews with the headless renderer ([61a8cdf](https://github.com/fstabber/kiln/commit/61a8cdf3890ea008487a0bde6d43083b26411e2c))
+* **app:** commit reviewed changes and hand them off between checkouts ([bc391c2](https://github.com/fstabber/kiln/commit/bc391c28672f5675a7bf3337ac56af9e2869b967))
+* **app:** connect to self-hosted Kiln Server ([895ff6c](https://github.com/fstabber/kiln/commit/895ff6c5778ecbd70105827f168538880853636f))
+* **server:** add self-hosted Kiln Server ([981fc15](https://github.com/fstabber/kiln/commit/981fc158f580e429ad87656004d8335b4a150ab0))
+
+
+### Fixes
+
+* **app:** improve code snippet selection and scrolling ([1e8cf04](https://github.com/fstabber/kiln/commit/1e8cf04b127f9e8b637609581c9804fb869a1585))
+* **app:** improve image attachments in chat ([96b24af](https://github.com/fstabber/kiln/commit/96b24afde219905480938d8424c823cc7d77a7d6))
+
+
+### Performance
+
+* **nix:** speed up Kiln installs and updates ([678851b](https://github.com/fstabber/kiln/commit/678851b0abf19535a21f6073db75bdf9a0c25dee))
+
 ## [0.1.6](https://github.com/fstabber/kiln/compare/v0.1.5...v0.1.6) (2026-12-08)
 
 
