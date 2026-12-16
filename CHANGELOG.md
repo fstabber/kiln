@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.2](https://github.com/fstabber/kiln/compare/v0.2.1...v0.2.2) (2026-12-16)
+
+
+### Features
+
+* **app:** show server threads in the shared sidebar ([3b7eeb1](https://github.com/fstabber/kiln/commit/3b7eeb1599ba01703eb52a8933c0fc7425fbe0a1))
+
+
+### Fixes
+
+* **app:** wrap usage limit cards so rings do not clip ([f9d3430](https://github.com/fstabber/kiln/commit/f9d34308d5f353eaa0b2bc5b5eb124b082dcf3e6))
+
 ## [0.2.1](https://github.com/fstabber/kiln/compare/v0.2.0...v0.2.1) (2026-12-15)
 
 
