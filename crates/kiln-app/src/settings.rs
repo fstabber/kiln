@@ -41,11 +41,12 @@ enum Page {
     Composer,
     Providers,
     Projects,
+    Environments,
     Usage,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Composer, Page::Providers, Page::Projects];
+    const ALL: [Page; 5] = [Page::General, Page::Composer, Page::Providers, Page::Projects, Page::Environments];
 
     fn name(self) -> &'static str {
         match self {
@@ -53,6 +54,7 @@ impl Page {
             Page::Composer => "Composer",
             Page::Providers => "Providers",
             Page::Projects => "Projects",
+            Page::Environments => "Environments",
             Page::Usage => "Usage",
         }
     }
@@ -84,6 +86,20 @@ impl Workspace {
     /// Open settings on the page that shows which providers are installed.
     pub(crate) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(Page::Providers, window, cx);
+    }
+
+    pub(crate) fn open_environments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Page::Environments, window, cx);
+    }
+
+    pub(crate) fn environments_open(&self) -> bool {
+        self.settings_modal.as_ref().is_some_and(|modal| modal.page == Page::Environments)
+    }
+
+    pub(crate) fn reset_settings_restore_focus(&mut self) {
+        if let Some(modal) = &mut self.settings_modal {
+            modal.previous_focus = None;
+        }
     }
 
     /// Open the standalone usage dialog.
@@ -126,6 +142,7 @@ impl Workspace {
         match self.settings_modal.as_ref().map(|modal| modal.page) {
             Some(Page::Usage) => self.refresh_usage_if_stale(cx),
             Some(Page::Providers) => self.detect_providers(cx),
+            Some(Page::Environments) => self.remote.update(cx, |remote, cx| remote.connect_if_needed(cx)),
             _ => {}
         }
         cx.notify();
@@ -178,7 +195,7 @@ impl Workspace {
         advertised.unwrap_or_else(|| chosen.agent.model_name(&chosen.model).to_owned())
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.menu, Some(Menu::CommitModel { .. })) {
             self.menu = None;
         }
@@ -801,6 +818,7 @@ impl Workspace {
                                             "Worktrees",
                                             self.worktree_settings(cx),
                                         )),
+                                    Page::Environments => d.child(self.environment_settings(cx)),
                                     Page::Usage => d,
                                 }),
                         )

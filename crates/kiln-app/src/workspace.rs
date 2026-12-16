@@ -5,6 +5,7 @@ mod events;
 mod goal;
 mod side_chat;
 mod details;
+mod environment;
 mod find;
 mod home;
 pub(crate) use details::app_icon;
@@ -208,6 +209,10 @@ pub struct Workspace {
     /// Palette for the current appearance preference, refreshed every render.
     pub(crate) theme: Theme,
     pub(crate) settings_modal: Option<SettingsModal>,
+    pub(crate) remote: Entity<crate::remote_server::RemoteServer>,
+    pub(crate) showing_remote: bool,
+    pub(crate) remote_threads: HashMap<u64, crate::remote_server::SidebarThread>,
+    remote_sidebar_revision: u64,
     pub(crate) updates: crate::update::Updates,
     pub(crate) spelling: crate::settings::spelling::SpellingState,
     pub(crate) usage: crate::settings::usage::UsageState,
@@ -494,6 +499,28 @@ impl Workspace {
         let sidebar_width = store.settings.sidebar_width.map_or(panel::SIDEBAR_DEFAULT, |w| w as f32);
         let font = ui_font(&cx.text_system().all_font_names());
         let theme = Theme::new(window.appearance(), store.settings.appearance, store.settings.palette, font);
+        let remote = cx.new(|cx| crate::remote_server::RemoteServer::new(theme, isolated, window, cx));
+        cx.observe(&remote, |this, remote, cx| {
+            let remote = remote.read(cx);
+            let sidebar_changed = this.remote_sidebar_revision != remote.sidebar_revision;
+            if sidebar_changed {
+                this.remote_sidebar_revision = remote.sidebar_revision;
+                this.remote_threads = remote.sidebar_threads().map(|thread| (thread.id, thread)).collect();
+                this.sync_rows();
+            }
+            if this.showing_remote && remote.name().is_none() {
+                this.showing_remote = false;
+                this.reset_settings_restore_focus();
+            }
+            if sidebar_changed || this.showing_remote || this.environments_open()
+                || this.menu == Some(Menu::NewThread)
+            {
+                cx.notify();
+            }
+        }).detach();
+        cx.subscribe_in(&remote, window, |this, _, event: &crate::remote_server::ThreadCreated, window, cx| {
+            this.open_sidebar_thread(sidebar::ThreadLocation::Server(event.0), window, cx);
+        }).detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Ask the agent to do something", window, cx).with_tab_stop();
             input.paste_attachments = true;
@@ -673,6 +700,10 @@ impl Workspace {
             focus: cx.focus_handle(),
             theme,
             settings_modal: None,
+            remote,
+            showing_remote: false,
+            remote_threads: HashMap::new(),
+            remote_sidebar_revision: 0,
             updates: Default::default(),
             spelling: Default::default(),
             usage: Default::default(),
@@ -790,6 +821,7 @@ impl Workspace {
         if !isolated {
             this.refresh(cx);
             this.detect_providers(cx);
+            this.remote.update(cx, |remote, cx| remote.connect_if_needed(cx));
         }
         this
     }
@@ -950,6 +982,7 @@ impl Workspace {
     /// thread the sidebar hides. The thread left behind is discarded if
     /// nothing was sent or typed in it.
     pub(crate) fn select(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        self.showing_remote = false;
         self.show_thread(id, true, cx);
     }
 
@@ -1077,6 +1110,14 @@ impl Workspace {
     /// Go to the home view when the shown thread has left the sidebar, as a
     /// settled one does while the settled group is collapsed.
     pub(crate) fn leave_hidden_thread(&mut self, cx: &mut Context<Self>) {
+        if self.showing_remote {
+            if self.store.settled_collapsed && self.remote.read(cx).selected
+                .and_then(|id| self.remote_threads.get(&id)).is_some_and(|thread| thread.settled)
+            {
+                self.showing_remote = false;
+            }
+            return;
+        }
         if self.selected.is_some_and(|id| !self.store.can_open(id)) {
             self.select(None, cx);
         }
@@ -1131,6 +1172,10 @@ impl Workspace {
             {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.showing_remote {
+            self.on_remote_key(ev, window, cx);
             return;
         }
         if self.focused_terminal(window, cx).is_some()
@@ -2856,15 +2901,18 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::browser::hide(window);
+        self.theme = Theme::new(
+            window.appearance(), self.store.settings.appearance, self.store.settings.palette, self.theme.font,
+        );
+        if self.showing_remote || self.environments_open() || self.menu == Some(Menu::NewThread) {
+            self.remote.update(cx, |remote, cx| remote.set_theme(self.theme, cx));
+        }
         self.sync_terminals(window, cx);
         self.sync_project_commands();
         if window.focused(cx).is_none() {
             window.focus(&self.input.focus_handle(cx), cx);
         }
-        crate::browser::hide(window);
-        self.theme = Theme::new(
-            window.appearance(), self.store.settings.appearance, self.store.settings.palette, self.theme.font,
-        );
         let theme = self.theme;
         let selection = gpui::Rgba { a: 0.3, ..theme.accent };
         let checkout = self.selected.and_then(|id| self.checkout_dir(id));
@@ -2913,11 +2961,16 @@ impl Render for Workspace {
         let root = self.terminal_resizing(root, cx);
         self.command_handlers(root, cx)
             .child(self.sidebar(window, cx))
-            .child(match self.host() {
-                Some(id) => self.thread(id, window, cx),
-                None => self.home(cx).into_any_element(),
+            .child(if self.showing_remote {
+                self.remote_thread_view(cx).into_any_element()
+            } else {
+                match self.host() {
+                    Some(id) => self.thread(id, window, cx),
+                    None => self.home(cx).into_any_element(),
+                }
             })
-            .children(self.host().and_then(|id| self.inspector(id, window, cx)))
+            .children((!self.showing_remote).then(|| self.host()).flatten()
+                .and_then(|id| self.inspector(id, window, cx)))
             .children(self.delete_dialog(cx))
             .children(self.render_settings(window, cx))
             .children(self.render_palette(cx))
@@ -2926,7 +2979,7 @@ impl Render for Workspace {
             .children(self.render_image_lightbox(window, cx))
             .children(self.image_menu(window, cx))
             .children(self.save_notice())
-            .children(self.render_file_drop(cx))
+            .children((!self.showing_remote).then(|| self.render_file_drop(cx)).flatten())
             .children(self.window_controls(window))
             .into_any_element()
     }

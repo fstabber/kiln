@@ -5,11 +5,14 @@
 //! the server's state to arrive, and capture PNGs. The device file lives in
 //! `KILN_STATE_DIR`, which must point at a temporary folder.
 
-use super::RemoteServer;
-use crate::theme::{ui_font, Theme};
+use super::{device_file, RemoteServer, SavedDevice};
+use crate::workspace::{
+    sidebar::{Row, ThreadLocation},
+    Workspace,
+};
 use gpui::{px, size, AppContext, HeadlessAppContext, WindowHandle};
 use kiln_core::remote::{Decision, SecretAnswer};
-use kiln_core::{Appearance, Palette, Status};
+use kiln_core::{store::Store, Appearance, Status};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,6 +58,8 @@ enum Step {
     Changes,
     Stop,
     Forget,
+    Local,
+    Server,
     Capture {
         output: PathBuf,
     },
@@ -95,16 +100,39 @@ fn drive(steps: Vec<Step>, dark: bool, width: u32, height: u32) -> Result<(), St
     cx.allow_parking();
     cx.update(|cx| crate::assets::load_icon_font(cx))
         .map_err(|e| e.to_string())?;
-    let font = cx.update(|cx| ui_font(&cx.text_system().all_font_names()));
     let appearance = if dark {
         Appearance::Dark
     } else {
         Appearance::Light
     };
+    let mut store = Store::default();
+    store.settings.appearance = appearance;
+    let sample_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_sub(600);
+    let local = store.add_projectless_thread(kiln_core::Agent::Codex, sample_time);
+    if let Some(thread) = store.thread_mut(local) {
+        thread.title = "Local review notes".into();
+        thread.draft = "Draft on this Mac".into();
+    }
     let window = cx
         .open_window(size(px(width as f32), px(height as f32)), |window, cx| {
-            let theme = Theme::new(window.appearance(), appearance, Palette::Kiln, font);
-            cx.new(|cx| RemoteServer::new(theme, window, cx))
+            cx.new(|cx| {
+                let mut workspace = Workspace::preview(store, window, cx);
+                workspace
+                    .remote
+                    .update(cx, |remote, _| match SavedDevice::load(&device_file()) {
+                        Ok(saved) => remote.saved = saved,
+                        Err(error) => {
+                            remote.connection_notice =
+                                Some(format!("Could not read the saved device. {error}"));
+                        }
+                    });
+                workspace.open_environments(window, cx);
+                workspace
+            })
         })
         .map_err(|e| e.to_string())?;
     pump(&mut cx, Duration::from_millis(50));
@@ -112,7 +140,8 @@ fn drive(steps: Vec<Step>, dark: bool, width: u32, height: u32) -> Result<(), St
         perform(&mut cx, window, step).map_err(|error| {
             let notes = cx
                 .update(|cx| {
-                    window.read_with(cx, |view, _| {
+                    window.read_with(cx, |workspace, cx| {
+                        let view = workspace.remote.read(cx);
                         format!(
                             "\n  connection: {:?}\n  action: {:?}",
                             view.connection_notice, view.action_notice
@@ -122,6 +151,9 @@ fn drive(steps: Vec<Step>, dark: bool, width: u32, height: u32) -> Result<(), St
                 .unwrap_or_default();
             format!("step {}: {error}{notes}", index + 1)
         })?;
+        if cx.update(|cx| cx.windows().len()) != 1 {
+            return Err(format!("step {}: expected one workspace window", index + 1));
+        }
     }
     Ok(())
 }
@@ -141,10 +173,10 @@ fn pump(cx: &mut HeadlessAppContext, real: Duration) {
 
 fn act(
     cx: &mut HeadlessAppContext,
-    window: WindowHandle<RemoteServer>,
+    window: WindowHandle<Workspace>,
     f: impl FnOnce(&mut RemoteServer, &mut gpui::Context<RemoteServer>),
 ) -> Result<(), String> {
-    cx.update(|cx| window.update(cx, |view, _, cx| f(view, cx)))
+    cx.update(|cx| window.update(cx, |workspace, _, cx| workspace.remote.update(cx, f)))
         .map_err(|e| e.to_string())?;
     pump(cx, Duration::from_millis(20));
     Ok(())
@@ -152,7 +184,7 @@ fn act(
 
 fn perform(
     cx: &mut HeadlessAppContext,
-    window: WindowHandle<RemoteServer>,
+    window: WindowHandle<Workspace>,
     step: Step,
 ) -> Result<(), String> {
     match step {
@@ -162,12 +194,26 @@ fn perform(
             view.certificate = cert;
             view.pair(cx);
         }),
-        Step::Select { thread } => act(cx, window, move |view, cx| view.select(thread, cx)),
-        Step::AddProject { dir } => act(cx, window, move |view, cx| {
-            view.project_path
-                .update(cx, |input, cx| input.set_text(&dir, cx));
-            view.add_project(cx);
-        }),
+        Step::Select { thread } => cx
+            .update(|cx| {
+                window.update(cx, |workspace, window, cx| {
+                    workspace.open_sidebar_thread(ThreadLocation::Server(thread), window, cx);
+                })
+            })
+            .map_err(|e| e.to_string()),
+        Step::AddProject { dir } => {
+            cx.update(|cx| {
+                window.update(cx, |workspace, window, cx| {
+                    workspace.close_settings(window, cx)
+                })
+            })
+            .map_err(|e| e.to_string())?;
+            act(cx, window, move |view, cx| {
+                view.project_path
+                    .update(cx, |input, cx| input.set_text(&dir, cx));
+                view.add_project(cx);
+            })
+        }
         Step::NewThread { project } => act(cx, window, move |view, cx| {
             let agent = view
                 .live
@@ -208,11 +254,60 @@ fn perform(
             }
         }),
         Step::Forget => act(cx, window, |view, cx| view.forget(cx)),
+        Step::Local | Step::Server => {
+            cx.update(|cx| {
+                window.update(cx, |workspace, window, cx| match step {
+                    Step::Local => {
+                        if let Some(id) = workspace.store.first_thread_id() {
+                            workspace.open_sidebar_thread(ThreadLocation::Local(id), window, cx);
+                        }
+                    }
+                    _ => {
+                        if let Some(id) = workspace.remote.read(cx).selected {
+                            workspace.open_sidebar_thread(ThreadLocation::Server(id), window, cx);
+                        }
+                    }
+                })
+            })
+            .map_err(|e| e.to_string())?;
+            pump(cx, Duration::from_millis(20));
+            Ok(())
+        }
         Step::Wait { until, seconds } => {
             let deadline = Instant::now() + Duration::from_secs(seconds);
             loop {
                 let done = cx
-                    .update(|cx| window.read_with(cx, |view, _| reached(view, &until)))
+                    .update(|cx| {
+                        window.read_with(cx, |workspace, cx| {
+                            let remote = workspace.remote.read(cx);
+                            if let Some(draft) = until.strip_prefix("draft:") {
+                                workspace.showing_remote && remote.composer.read(cx).text() == draft
+                            } else if let Some(draft) = until.strip_prefix("local_draft:") {
+                                !workspace.showing_remote
+                                    && workspace.input.read(cx).text() == draft
+                            } else if until == "shared_sidebar" {
+                                workspace.rows.iter().any(|row| {
+                                    matches!(
+                                        row,
+                                        Row::Thread {
+                                            location: ThreadLocation::Server(_),
+                                            ..
+                                        }
+                                    )
+                                }) && workspace.rows.iter().any(|row| {
+                                    matches!(
+                                        row,
+                                        Row::Thread {
+                                            location: ThreadLocation::Local(_),
+                                            ..
+                                        }
+                                    )
+                                })
+                            } else {
+                                reached(remote, &until)
+                            }
+                        })
+                    })
                     .map_err(|e| e.to_string())?;
                 if done {
                     return Ok(());

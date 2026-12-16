@@ -24,6 +24,12 @@ pub enum Group {
     Settled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ThreadLocation {
+    Local(u64),
+    Server(u64),
+}
+
 /// One entry of the virtualized list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -31,7 +37,7 @@ pub enum Row {
     Header { group: Group },
     /// `group` and `settled` are part of the row so that a change of either,
     /// which changes its layout, remeasures it.
-    Thread { id: u64, group: Group, settled: bool },
+    Thread { location: ThreadLocation, group: Group, settled: bool },
 }
 
 /// What a dragged thread row carries: the thread's id.
@@ -64,7 +70,7 @@ impl Workspace {
             rows.push(Row::Header { group: Group::Pinned });
             if !self.store.pinned_collapsed {
                 rows.extend(pinned.into_iter().map(|id| {
-                    Row::Thread { id, group: Group::Pinned, settled: is_settled(id) }
+                    Row::Thread { location: ThreadLocation::Local(id), group: Group::Pinned, settled: is_settled(id) }
                 }));
             }
         }
@@ -72,10 +78,10 @@ impl Workspace {
             if settled && self.store.settled_collapsed {
                 continue;
             }
-            let ids = self.store.thread_ids(settled);
-            if !ids.is_empty() {
+            let threads = self.threads_by_activity(settled);
+            if !threads.is_empty() {
                 rows.push(Row::Header { group });
-                rows.extend(ids.into_iter().map(|id| Row::Thread { id, group, settled }));
+                rows.extend(threads.into_iter().map(|location| Row::Thread { location, group, settled }));
             }
         }
         // Replace only what changed, so the list keeps its scroll position.
@@ -88,6 +94,17 @@ impl Workspace {
             self.thread_list.splice(head..old.len() - tail, new.len() - tail - head);
         }
         self.rows = rows;
+    }
+
+    pub(crate) fn threads_by_activity(&self, settled: bool) -> Vec<ThreadLocation> {
+        let local = self.store.threads().filter(|thread| {
+            thread.side_of.is_none() && thread.pin.is_none() && thread.settled == settled
+        }).map(|thread| (thread.updated_at, thread.id, ThreadLocation::Local(thread.id)));
+        let server = self.remote_threads.values().filter(|thread| thread.settled == settled)
+            .map(|thread| (thread.updated_at, thread.id, ThreadLocation::Server(thread.id)));
+        let mut threads: Vec<_> = local.chain(server).collect();
+        threads.sort_unstable_by_key(|&key| std::cmp::Reverse(key));
+        threads.into_iter().map(|(_, _, location)| location).collect()
     }
 
     pub(crate) fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -127,9 +144,10 @@ impl Workspace {
         let usage = footer_button("open-usage")
             .child(assets::icon(Icon::Gauge, 14.)).child("Usage")
             .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)));
-        let server = footer_button("open-server")
-            .child(assets::icon(Icon::Server, 14.)).child("Kiln Server")
-            .on_click(cx.listener(|this, _, _, cx| crate::remote_server::open(this.theme, cx)));
+        let server = footer_button("open-environment")
+            .child(assets::icon(Icon::Server, 14.))
+            .child("Environments")
+            .on_click(cx.listener(|this, _, window, cx| this.open_environments(window, cx)));
         let settings = footer_button("open-settings")
             .child(assets::icon(Icon::Settings, 14.)).child("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
@@ -149,7 +167,7 @@ impl Workspace {
                 }))
         });
         let show_settled_disclosure = self.store.settled_collapsed
-            && self.store.has_settled_threads();
+            && (self.store.has_settled_threads() || self.remote_threads.values().any(|thread| thread.settled));
         div().relative().flex().flex_col().flex_shrink_0().gap_2().w(px(self.shown_sidebar_width(window))).h_full().pt(px(top))
             .bg(theme.sidebar).border_r_1().border_color(theme.border)
             .child(Self::titlebar().absolute().top_0().left_0().w_full().h(px(top)))
@@ -406,6 +424,9 @@ impl Workspace {
                     }),
             );
         }
+        if self.remote.read(cx).name().is_some() {
+            menu = menu.child(self.remote.update(cx, |remote, cx| remote.project_picker(cx)));
+        }
         // Anchored at the button's bottom-right corner, so the menu opens below it.
         picker
             .child(self.backdrop(window, cx))
@@ -428,7 +449,10 @@ impl Workspace {
                     .child(heading)
                     .into_any_element();
             }
-            Some(&Row::Thread { id, .. }) => self.store.thread(id),
+            Some(&Row::Thread { location: ThreadLocation::Local(id), .. }) => self.store.thread(id),
+            Some(&Row::Thread { location: ThreadLocation::Server(id), .. }) => {
+                return self.remote_thread_row(id, cx).into_any_element();
+            }
             None => None,
         };
         let pinned = matches!(self.rows.get(ix), Some(Row::Thread { group: Group::Pinned, .. }));
@@ -439,14 +463,13 @@ impl Workspace {
         let project = self.store.project_of(id);
         let mark = project.map_or_else(|| assets::icon(Icon::MessageSquare, 16.), |p| self.project_mark(p));
         let theme = self.theme;
-        let active = self.host() == Some(id);
+        let active = !self.showing_remote && self.host() == Some(id);
         let workspace = cx.weak_entity();
         let base = div().id(("thread", id)).group(ROW).rounded(px(8.)).px_2().cursor_pointer()
             .when(active, |d| d.bg(theme.selected))
             .when(!active, |d| d.hover(|h| h.bg(theme.hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.select(Some(id), cx);
-                window.focus(&this.input.focus_handle(cx), cx);
+                this.open_sidebar_thread(ThreadLocation::Local(id), window, cx);
             }))
             // A right click, or a two-finger click or Control-click on macOS.
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -534,6 +557,65 @@ impl Workspace {
                 )
         };
         div().px_2p5().pb_0p5().child(row).into_any_element()
+    }
+
+    fn remote_thread_row(&self, id: u64, cx: &mut Context<Self>) -> Div {
+        let Some(thread) = self.remote_threads.get(&id) else { return div() };
+        let theme = self.theme;
+        let server = self.remote.read(cx);
+        let selected = self.showing_remote && server.selected == Some(id);
+        let host = server.name().unwrap_or("Kiln Server").to_owned();
+        let mark = initials_mark(
+            div().flex().flex_shrink_0().items_center().justify_center().size(px(16.)),
+            &thread.project,
+        );
+        let title = div().id(("server-thread-title", id)).flex_1().min_w_0().truncate()
+            .text_sm().child(thread.title.clone());
+        let row = div().id(("server-thread", id)).rounded(px(8.)).px_2().cursor_pointer()
+            .when(selected, |row| row.bg(theme.selected))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.hover)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_sidebar_thread(ThreadLocation::Server(id), window, cx);
+            }));
+        let age = age(thread.updated_at, now());
+        let state = |color| div().flex().items_center().gap_1().flex_shrink_0().text_xs().text_color(color);
+        let state_icon = |color, icon, label| state(color).child(assets::icon(icon, 12.)).child(label);
+        let row = if thread.settled {
+            row.flex().items_center().gap_2().h(px(30.))
+                .child(mark)
+                .child(title.text_color(theme.muted).tooltip(tip(
+                    format!("{} · {} · {host}", thread.title, thread.project), theme,
+                )))
+                .child(state(theme.muted)
+                    .child(div().id(("server-thread-host", id)).tooltip(tip(host, theme))
+                        .child(assets::icon(Icon::Server, 11.)))
+                    .child(age))
+        } else {
+            let state = match (thread.status, thread.awaiting_input) {
+                (_, true) => state_icon(theme.warn, Icon::Hand, "Needs input"),
+                (Status::Running, false) => state(theme.accent).child(working_label(id, theme, None)),
+                (Status::NeedsInput, false) => state_icon(theme.warn, Icon::CircleAlert, "Needs input"),
+                (Status::Paused, false) => state_icon(theme.muted, Icon::CircleStop, "Paused"),
+                (Status::Stopped, false) => state_icon(theme.muted, Icon::CircleStop, "Stopped"),
+                (Status::Idle, false) => state(theme.muted).child(age),
+            };
+            row.flex().flex_col().gap_1().py_2()
+                .child(div().flex().items_center().gap_2()
+                    .child(mark)
+                    .child(div().id(("server-thread-project", id)).flex_1().min_w_0().truncate()
+                        .text_xs().text_color(theme.muted)
+                        .tooltip(tip(thread.project.clone(), theme)).child(thread.project.clone()))
+                    .child(state))
+                .child(title.font_weight(FontWeight::MEDIUM)
+                    .tooltip(tip(thread.title.clone(), theme)))
+                .child(div().flex().items_center().gap_1p5().h(px(16.)).text_xs().text_color(theme.muted)
+                    .child(div().id(("server-thread-host", id)).flex().items_center().gap_1()
+                        .flex_1().min_w_0().tooltip(tip(host.clone(), theme))
+                        .child(assets::icon(Icon::Server, 11.))
+                        .child(div().min_w_0().truncate().child(host)))
+                    .child(agent_icon(thread.agent, 13., theme.text)))
+        };
+        div().px_2p5().pb_0p5().child(row)
     }
 
     /// A thread's title in its row, cut to the row's width with the whole title

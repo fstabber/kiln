@@ -133,16 +133,17 @@ number of changed frames. Playback durations are encoded without sleeping.
 
 ## Kiln Server view
 
-`--server-script steps.json` drives the real Kiln Server view against a live
-server instead of fixtures. Set `KILN_STATE_DIR` to a temporary folder: the
+`--server-script steps.json` drives the desktop workspace against a live server. Set `KILN_STATE_DIR` to a temporary folder: the
 desktop's pairing is saved there. Each step is an object with a `step` field:
 `pair` (`url`, `code`, optional `cert`), `wait` (`until`: `connected`,
-`thread`, `approval`, `secret`, `idle`, `changes`, `unpaired` or `text:…`;
+`thread`, `approval`, `secret`, `idle`, `changes`, `unpaired`, `shared_sidebar`,
+`draft:…`, `local_draft:…` or `text:…`;
 optional `seconds`), `select` (`thread`), `add_project` (`dir`), `new_thread`
 (`project`), `send` (`text`), `answer` (`decision`: `allow`, `always` or
-`deny`), `secret` (`value`; empty declines), `changes`, `stop`, `forget`, and
-`capture` (`output`). Steps act through the same methods as the view's buttons.
-The run fails when a wait times out.
+`deny`), `secret` (`value`; empty declines), `changes`, `stop`, `forget`,
+`local` (open the sample local thread), `server` (reopen the last server thread),
+and `capture` (`output`). Steps act through the same methods as the view's buttons.
+The run fails when a wait times out or the workspace opens another window.
 
 The `changes` script action opens a sample checkout diff. Set `split: true`
 to compare both sides and `wide: true` to show file navigation beside the patch.

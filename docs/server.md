@@ -169,15 +169,17 @@ name and certificate trust with `kiln-server doctor --dry-run` and
 
 ## Connect from Kiln desktop
 
-Open **Kiln Server** in the sidebar and enter the server's HTTPS address and
+Open **Settings → Environments** and enter the server's HTTPS address and
 the code from `kiln-server pair`. For a self-signed certificate, use
-**Choose certificate…** to select a copy of the server's verified `cert.pem`.
+**Choose…** to select a copy of the server's verified `cert.pem`.
 The address must match a name or IP in the certificate. If extra device
 approval is enabled, approve the code the desktop shows on the server.
 
-The server view keeps its own project list and transcript. You can add a
-folder that exists on the server, create a thread with an installed agent,
-and open an existing thread to follow, message, stop, or resume its work.
+After pairing, the sidebar lists server and local threads together in order of
+activity. Each server thread shows its project and server name. Select any
+thread to open it. To add a folder on the server or start a thread there,
+open the sidebar’s **New thread** menu and use the controls under the server
+name. You can follow, message, stop, or resume server threads from the desktop.
 Approval requests and agent questions appear above the composer. If another
 device answers first, the desktop says so and shows the current requests.
 **Changes** shows the checkout's uncommitted changes on the server. When an
@@ -185,7 +187,7 @@ agent asks for a secret, a device with the `secrets:write` scope can type it
 into a masked field or name an allowed 1Password reference. The value goes to
 a private file on the server, not into the thread.
 The desktop remembers one paired server in its own data directory.
-**Forget device** removes the desktop's saved connection. Use the server's
+**Forget device** in **Settings → Environments** removes the saved connection. Use the server's
 session controls to revoke the credential on the host.
 
 ## Pairing devices

@@ -504,7 +504,8 @@ impl Store {
             .collect()
     }
 
-    fn threads(&self) -> impl Iterator<Item = &Thread> {
+    /// All threads, including side chats and threads without a project.
+    pub fn threads(&self) -> impl Iterator<Item = &Thread> {
         self.projects.iter().flat_map(|p| &p.threads).chain(&self.projectless_threads)
     }
 

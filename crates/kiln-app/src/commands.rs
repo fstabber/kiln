@@ -1,5 +1,5 @@
 //! Keyboard shortcuts, the application menu, and the command palette.
-use crate::workspace::sidebar::{Row, NO_PROJECT};
+use crate::workspace::sidebar::{Row, ThreadLocation, NO_PROJECT};
 use crate::workspace::{self, Workspace};
 use gpui::{
     actions, div, prelude::*, px, relative, rgba, App, Context, FocusHandle, Focusable, KeyBinding,
@@ -320,7 +320,7 @@ enum Choice {
     Command(Command),
     ProjectCommand(u64, String),
     AddProjectAction(u64, bool),
-    Thread(u64),
+    Thread(ThreadLocation),
     Project(Option<usize>),
     AddProject,
 }
@@ -376,18 +376,30 @@ impl Workspace {
         if self.settings_modal.is_some() || self.image_lightbox.is_some() || self.project_command_modal_open() {
             return;
         }
+        if self.showing_remote && !self.command_available(command) {
+            return;
+        }
         self.close_palette(window, cx);
         match command {
             Command::Quit | Command::Hide => {}
             Command::Minimize => window.minimize_window(),
+            Command::NewThread if self.showing_remote => self.toggle_menu(workspace::Menu::NewThread, cx),
             Command::NewThread => self.new_thread_here(window, cx),
             Command::GoTo => {
                 self.open_palette(window, cx);
                 self.set_palette_step(PaletteStep::Threads, cx);
             }
-            Command::NextThread => self.step_thread(1, cx),
-            Command::PreviousThread => self.step_thread(-1, cx),
+            Command::NextThread => self.step_thread(1, window, cx),
+            Command::PreviousThread => self.step_thread(-1, window, cx),
+            Command::FocusComposer if self.showing_remote => {
+                self.remote.update(cx, |remote, cx| remote.focus(window, cx));
+            }
             Command::FocusComposer => window.focus(&self.input.focus_handle(cx), cx),
+            Command::StopTurn if self.showing_remote => {
+                if let Some(ThreadLocation::Server(id)) = self.active_sidebar_thread(cx) {
+                    self.remote.update(cx, |remote, cx| remote.turn_action(id, "stop", cx));
+                }
+            }
             Command::StopTurn => {
                 if let Some(id) = self.selected {
                     self.stop(id, cx);
@@ -430,8 +442,8 @@ impl Workspace {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             Command::GoToThread(index) => {
-                if let Some(&id) = self.sidebar_thread_ids().get(index) {
-                    self.select(Some(id), cx);
+                if let Some(&thread) = self.sidebar_threads().get(index) {
+                    self.open_sidebar_thread(thread, window, cx);
                 }
             }
             Command::Back => self.navigate(true, cx),
@@ -448,6 +460,14 @@ impl Workspace {
 
     /// Whether the palette offers `command` for what is shown now.
     fn command_available(&self, command: Command) -> bool {
+        if self.showing_remote {
+            return matches!(command,
+                Command::Quit | Command::Hide | Command::Minimize | Command::NewThread
+                | Command::NewThreadWithoutProject | Command::GoTo | Command::NextThread
+                | Command::PreviousThread | Command::GoToThread(_) | Command::FocusComposer
+                | Command::StopTurn | Command::AddProject | Command::OpenSettings | Command::ShowUsage
+            );
+        }
         let thread = self.selected.and_then(|id| self.store.thread(id));
         let running = thread.is_some_and(|t| t.status == Status::Running);
         match command {
@@ -488,28 +508,25 @@ impl Workspace {
     }
 
     /// The threads in the sidebar, top to bottom.
-    fn sidebar_thread_ids(&self) -> Vec<u64> {
-        self.rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Thread { id, .. } => Some(*id),
-                Row::Header { .. } => None,
-            })
-            .collect()
+    fn sidebar_threads(&self) -> Vec<ThreadLocation> {
+        self.rows.iter().filter_map(|row| match row {
+            Row::Thread { location, .. } => Some(*location),
+            Row::Header { .. } => None,
+        }).collect()
     }
 
     /// Show the thread `by` places down the sidebar, wrapping around.
-    fn step_thread(&mut self, by: isize, cx: &mut Context<Self>) {
-        let ids = self.sidebar_thread_ids();
-        if ids.is_empty() {
+    fn step_thread(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let threads = self.sidebar_threads();
+        if threads.is_empty() {
             return;
         }
-        let next = match self.host().and_then(|id| ids.iter().position(|&i| i == id)) {
-            Some(at) => (at as isize + by).rem_euclid(ids.len() as isize) as usize,
+        let next = match self.active_sidebar_thread(cx).and_then(|thread| threads.iter().position(|&i| i == thread)) {
+            Some(at) => (at as isize + by).rem_euclid(threads.len() as isize) as usize,
             None if by > 0 => 0,
-            None => ids.len() - 1,
+            None => threads.len() - 1,
         };
-        self.select(Some(ids[next]), cx);
+        self.open_sidebar_thread(threads[next], window, cx);
     }
 
     fn set_palette_step(&mut self, step: PaletteStep, cx: &mut Context<Self>) {
@@ -556,7 +573,7 @@ impl Workspace {
                     ));
                 }
             }
-            if let Some(id) = self.selected.filter(|id| self.store.project_of(*id).is_some()) {
+            if let Some(id) = self.selected.filter(|id| !self.showing_remote && self.store.project_of(*id).is_some()) {
                 for (label, app_default) in [("Add project action", false), ("Add app default action", true)] {
                     if matches(label) {
                         choices.push((Choice::AddProjectAction(id, app_default), label.into(), None));
@@ -569,9 +586,13 @@ impl Workspace {
                     }
                 }
             }
-            for (index, id) in self.sidebar_thread_ids().into_iter().take(9).enumerate() {
-                let Some(thread) = self.store.thread(id) else { continue };
-                let label = format!("Go to thread {}: {}", index + 1, thread.title);
+            for (index, location) in self.sidebar_threads().into_iter().take(9).enumerate() {
+                let title = match location {
+                    ThreadLocation::Local(id) => self.store.thread(id).map(|thread| &thread.title),
+                    ThreadLocation::Server(id) => self.remote_threads.get(&id).map(|thread| &thread.title),
+                };
+                let Some(title) = title else { continue };
+                let label = format!("Go to thread {}: {}", index + 1, title);
                 if matches(&label) {
                     let chord = (index + 1).to_string();
                     choices.push((Choice::Command(Command::GoToThread(index)), label.into(), Some(hint(&chord))));
@@ -586,16 +607,21 @@ impl Workspace {
             if settled && (!palette.show_settled || self.store.settled_collapsed) {
                 continue;
             }
-            for id in self.store.thread_ids(settled) {
-                let Some(thread) = self.store.thread(id) else { continue };
-                let project = self.store.project_of(id).map_or(NO_PROJECT, |p| &p.name);
-                let title = &thread.title;
-                if matches(&format!("{title} {project}")) {
-                    choices.push((
-                        Choice::Thread(id),
-                        title.clone().into(),
-                        Some(if settled { format!("{project} · Settled") } else { project.to_owned() }),
-                    ));
+            for location in self.threads_by_activity(settled) {
+                let (title, source) = match location {
+                    ThreadLocation::Local(id) => {
+                        let Some(thread) = self.store.thread(id) else { continue };
+                        (&thread.title, self.store.project_of(id).map_or(NO_PROJECT, |p| &p.name).to_owned())
+                    }
+                    ThreadLocation::Server(id) => {
+                        let Some(thread) = self.remote_threads.get(&id) else { continue };
+                        let server = self.remote.read(cx).name().unwrap_or("Kiln Server");
+                        (&thread.title, format!("{} · {server}", thread.project))
+                    }
+                };
+                if matches(&format!("{title} {source}")) {
+                    let source = if settled { format!("{source} · Settled") } else { source };
+                    choices.push((Choice::Thread(location), title.clone().into(), Some(source)));
                 }
             }
         }
@@ -604,7 +630,7 @@ impl Workspace {
 
     fn pick(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
-            Choice::Command(Command::NewThread) => self.set_palette_step(PaletteStep::Projects, cx),
+            Choice::Command(Command::NewThread) if !self.showing_remote => self.set_palette_step(PaletteStep::Projects, cx),
             Choice::Command(Command::GoTo) => self.set_palette_step(PaletteStep::Threads, cx),
             Choice::Command(command) => self.run(command, window, cx),
             Choice::ProjectCommand(id, name) => {
@@ -624,10 +650,9 @@ impl Workspace {
                 self.close_palette(window, cx);
                 self.add_project_for_thread(cx);
             }
-            Choice::Thread(id) => {
+            Choice::Thread(thread) => {
                 self.close_palette(window, cx);
-                self.select(Some(id), cx);
-                window.focus(&self.input.focus_handle(cx), cx);
+                self.open_sidebar_thread(thread, window, cx);
             }
         }
     }
@@ -717,15 +742,18 @@ impl Workspace {
         on!(root, GoToThread7, Command::GoToThread(6));
         on!(root, GoToThread8, Command::GoToThread(7));
         on!(root, GoToThread9, Command::GoToThread(8));
-        root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+        let root = root.on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
             this.open_palette(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &ProjectCommand1, window, cx| this.project_command_shortcut(1, window, cx)))
-        .on_action(cx.listener(|this, _: &ProjectCommand2, window, cx| this.project_command_shortcut(2, window, cx)))
-        .on_action(cx.listener(|this, _: &ProjectCommand3, window, cx| this.project_command_shortcut(3, window, cx)))
         .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_palette(-1, cx)))
         .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_palette(1, cx)))
-        .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)))
+        .on_action(cx.listener(|this, _: &PaletteToggleSettled, _, cx| this.toggle_palette_settled(cx)));
+        if self.showing_remote {
+            return root;
+        }
+        root.on_action(cx.listener(|this, _: &ProjectCommand1, window, cx| this.project_command_shortcut(1, window, cx)))
+        .on_action(cx.listener(|this, _: &ProjectCommand2, window, cx| this.project_command_shortcut(2, window, cx)))
+        .on_action(cx.listener(|this, _: &ProjectCommand3, window, cx| this.project_command_shortcut(3, window, cx)))
         .on_action(cx.listener(|this, _: &UndoThreadAction, window, cx| this.undo_shortcut(window, cx)))
         .on_action(cx.listener(|this, _: &FindNext, window, cx| {
             if this.diff_has_focus(window, cx) { this.search_diff(1, cx); } else { this.step_find(1, cx); }
