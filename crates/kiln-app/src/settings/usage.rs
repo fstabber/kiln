@@ -291,17 +291,19 @@ impl Workspace {
                     None => quiet(theme, Icon::RefreshCw, "Checking…".into()),
                     Some(Err(error)) => quiet(theme, Icon::TriangleAlert, error.clone()),
                     Some(Ok(report)) if report.windows.is_empty() => quiet(theme, Icon::Gauge, "No usage limits reported.".into()),
-                    Some(Ok(report)) => div().flex().justify_around().gap_4().px_4().py_5()
-                        .children(report.windows.iter().enumerate()
-                            .map(|(i, window)| gauge(theme, agent, plan, resets, i, window, now))),
+                    Some(Ok(report)) => div().flex().flex_1().items_center().px_2p5().py_2()
+                        .child(div().flex().flex_1().flex_wrap().items_start().justify_around().gap_2()
+                            .children(report.windows.iter().enumerate()
+                                .map(|(i, window)| gauge(theme, agent, plan, resets, i, window, now)))),
                 };
                 let footer = match agent {
                     Agent::Claude => claude_resets(theme),
                     Agent::Codex => self.codex_resets(resets, now, cx),
                     Agent::OpenCode | Agent::Antigravity => div().into_any_element(),
                 };
-                div().flex().flex_col().flex_1().min_w_0().rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
-                    .child(div().flex().items_center().gap_2().px_4().py_3().border_b_1().border_color(theme.border)
+                div().flex().flex_col().flex_1().min_w(px(360.)).max_w_full().overflow_hidden()
+                    .rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
+                    .child(div().flex().items_center().gap_2().px_4().py_2p5().border_b_1().border_color(theme.border)
                         .child(agent_icon(agent, 16., theme.text))
                         .child(div().font_weight(FontWeight::MEDIUM).child(agent.name()))
                         .children(plan.map(|plan| div().px_1p5().py_0p5().rounded(px(4.)).bg(theme.selected)
@@ -310,7 +312,7 @@ impl Workspace {
                     .child(footer)
             });
         vec![
-            div().flex().gap_4().children(cards).into_any_element(),
+            div().flex().flex_wrap().gap_4().children(cards).into_any_element(),
             div().flex().items_center().gap_1p5().px_1()
                 .child(div().size(px(7.)).rounded_full().bg(theme.text))
                 .child(hint(theme, "The dot on each ring marks where spending evenly would leave you. Hover a ring for details."))
@@ -359,7 +361,7 @@ impl Workspace {
             let about = if confirming { "Spends this reset now. It can't be undone.".to_string() } else { about };
             footer = footer.child(div().flex().items_center().gap_3().px_4().py_3()
                 .when(confirming, |d| d.bg(alpha(theme.warn, 0.08)))
-                .child(div().flex().items_center().justify_center().size(px(28.)).rounded(px(8.)).bg(alpha(theme.accent, 0.14))
+                .child(div().flex().items_center().justify_center().size(px(28.)).flex_shrink_0().rounded(px(8.)).bg(alpha(theme.accent, 0.14))
                     .child(icon(Icon::Ticket, 14.).text_color(theme.accent)))
                 .child(div().flex().flex_col().gap_0p5().flex_1().min_w_0()
                     .child(div().text_sm().child(title))
@@ -717,16 +719,16 @@ fn gauge(theme: Theme, agent: Agent, plan: Option<&str>, resets: Option<&UsageRe
         _ => None,
     };
     div().id(ElementId::NamedInteger(format!("gauge-{}", agent.label()).into(), i as u64))
-        .flex().flex_col().items_center().gap_1().px_4().py_3().rounded(px(12.)).cursor_default()
+        .flex().flex_col().items_center().gap_1().min_w(px(148.)).px_2p5().py_2().rounded(px(12.)).cursor_default()
         .hover(|d| d.bg(theme.hover))
         .tooltip(rich_tip(theme, agent, format!("{} · {}", agent.name(), window.label), rows))
-        .child(div().relative().size(px(116.))
+        .child(div().relative().size(px(108.))
             .child(ring(left as f32 / 100., pace.map(|p| p as f32 / 100.), color, alpha(color, 0.14), theme.text, theme.card))
             .child(div().absolute().inset_0().flex().flex_col().items_center().justify_center()
-                .child(div().text_size(px(26.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD)
+                .child(div().text_size(px(24.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(if left <= 10 { theme.danger } else { theme.text }).child(format!("{left}%")))
                 .child(div().text_xs().text_color(theme.muted).child("left"))))
-        .child(div().pt_1().text_sm().font_weight(FontWeight::MEDIUM).child(window.label.clone()))
+        .child(div().pt_1().text_sm().font_weight(FontWeight::MEDIUM).text_center().child(window.label.clone()))
         .children(window.resets_at.map(|at| div().flex().items_center().gap_1().text_xs().text_color(theme.muted)
             .child(icon(Icon::RotateCw, 11.)).child(format!("refills in {}", wait_text(at.saturating_sub(now))))))
         .children(status.map(|(glyph, text, color)| div().flex().items_center().gap_1().text_xs().text_color(color)
@@ -792,7 +794,7 @@ fn claude_resets(theme: Theme) -> AnyElement {
 
 fn reset_footer(theme: Theme, title: &'static str, about: String, action: Option<AnyElement>) -> AnyElement {
     div().flex().items_center().gap_3().px_4().py_3()
-        .child(div().flex().items_center().justify_center().size(px(28.)).rounded(px(8.)).bg(theme.fill)
+        .child(div().flex().items_center().justify_center().size(px(28.)).flex_shrink_0().rounded(px(8.)).bg(theme.fill)
             .child(icon(Icon::Ticket, 14.).text_color(theme.muted)))
         .child(div().flex().flex_col().gap_0p5().flex_1().min_w_0()
             .child(div().text_sm().child(title)).child(hint(theme, about)))
@@ -801,7 +803,7 @@ fn reset_footer(theme: Theme, title: &'static str, about: String, action: Option
 }
 
 fn quiet(theme: Theme, glyph: Icon, text: String) -> Div {
-    div().flex().items_center().gap_2().px_4().py_8().justify_center()
+    div().flex().flex_1().items_center().gap_2().px_4().py_8().justify_center()
         .child(icon(glyph, 14.).text_color(theme.muted)).child(hint(theme, text))
 }
 
@@ -851,7 +853,7 @@ fn toggle_group<T: Copy + PartialEq + 'static>(
 }
 
 fn pill_button(id: impl Into<ElementId>, theme: Theme, primary: bool) -> Stateful<Div> {
-    div().id(id).tab_index(0).flex().items_center().h(px(28.)).px_3().rounded(px(7.)).text_sm()
+    div().id(id).tab_index(0).flex().flex_shrink_0().items_center().h(px(28.)).px_3().rounded(px(7.)).text_sm()
         .whitespace_nowrap().cursor_pointer().border_1()
         .when(primary, |d| d.bg(theme.accent).text_color(theme.on_accent).border_color(theme.accent).hover(|d| d.opacity(0.9)))
         .when(!primary, |d| d.border_color(theme.border).hover(|d| d.bg(theme.hover)))
