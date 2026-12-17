@@ -1,9 +1,11 @@
 mod agent;
 mod message;
+mod shared;
 mod thread;
 
 pub use agent::{Agent, Effort, Model, ModelChoice, OPENCODE_DEFAULT_MODEL};
 pub use message::{Attachment, AttachmentContent, Message, Part, Prompt, Quote, Role, QUOTE_COMMENT_LIMIT, QUOTE_CONTEXT, QUOTE_TEXT_LIMIT};
+pub use shared::Shared;
 pub use thread::{ContextUsage, Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
 
 use crate::checkout::Checkout;
@@ -18,7 +20,7 @@ pub struct Project {
     /// Image the user picked as the icon, in place of the one found in `dir`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<PathBuf>,
-    pub threads: Vec<Thread>,
+    pub threads: Vec<Shared<Thread>>,
 }
 
 /// A thread taken out of the store, with where it was.
@@ -27,7 +29,7 @@ pub struct Removed {
     /// Folder of its project, or `None` for a thread without one.
     project: Option<PathBuf>,
     index: usize,
-    pub thread: Thread,
+    pub thread: Shared<Thread>,
 }
 
 /// The workspace arrangement restored on launch.
@@ -53,6 +55,13 @@ pub enum SavedTab {
     SideChat(u64),
 }
 
+/// Thread ids in store order: per project, then those without a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadOrder {
+    pub projects: Vec<Vec<u64>>,
+    pub projectless: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Store {
     #[serde(default)]
@@ -62,7 +71,7 @@ pub struct Store {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_thread: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    projectless_threads: Vec<Thread>,
+    projectless_threads: Vec<Shared<Thread>>,
     #[serde(default)]
     next_id: u64,
     #[serde(default)]
@@ -119,7 +128,8 @@ impl Store {
                 t.model = Some(m.id.to_string());
             }
             if t.agent == Agent::Antigravity {
-                t.choices.retain(|choice| choice.id != t.agent.default_model());
+                let default = t.agent.default_model();
+                t.choices.retain(|choice| choice.id != default);
             }
         }
         // A side chat whose parent is gone cannot be reached from anywhere.
@@ -154,14 +164,14 @@ impl Store {
         self.projects.get(p)?;
         let thread = self.new_thread(agent, now);
         let id = thread.id;
-        self.projects[p].threads.push(thread);
+        self.projects[p].threads.push(thread.into());
         Some(id)
     }
 
     pub fn add_projectless_thread(&mut self, agent: Agent, now: u64) -> u64 {
         let thread = self.new_thread(agent, now);
         let id = thread.id;
-        self.projectless_threads.push(thread);
+        self.projectless_threads.push(thread.into());
         id
     }
 
@@ -218,8 +228,8 @@ impl Store {
         }
         let id = thread.id;
         match project {
-            Some(project) => self.projects[project].threads.push(thread),
-            None => self.projectless_threads.push(thread),
+            Some(project) => self.projects[project].threads.push(thread.into()),
+            None => self.projectless_threads.push(thread.into()),
         }
         Ok(id)
     }
@@ -285,7 +295,7 @@ impl Store {
         }
     }
 
-    fn threads_mut(&mut self) -> impl Iterator<Item = &mut Thread> {
+    fn threads_mut(&mut self) -> impl Iterator<Item = &mut Shared<Thread>> {
         self.projects.iter_mut().flat_map(|p| &mut p.threads).chain(&mut self.projectless_threads)
     }
 
@@ -504,9 +514,32 @@ impl Store {
             .collect()
     }
 
+    /// Take every thread out, keeping where each was, so the rest of the store
+    /// can be saved apart from the threads.
+    pub fn take_threads(&mut self) -> (ThreadOrder, Vec<Shared<Thread>>) {
+        let mut threads = Vec::new();
+        let mut take = |list: &mut Vec<Shared<Thread>>| {
+            let ids = list.iter().map(|t| t.id).collect();
+            threads.append(list);
+            ids
+        };
+        let projects = self.projects.iter_mut().map(|p| take(&mut p.threads)).collect();
+        let projectless = take(&mut self.projectless_threads);
+        (ThreadOrder { projects, projectless }, threads)
+    }
+
+    /// Put threads back where `order` says. Ids without a thread are skipped.
+    pub fn put_threads(&mut self, order: &ThreadOrder, mut threads: std::collections::HashMap<u64, Shared<Thread>>) {
+        let mut put = |ids: &[u64]| ids.iter().filter_map(|id| threads.remove(id)).collect::<Vec<_>>();
+        for (project, ids) in self.projects.iter_mut().zip(&order.projects) {
+            project.threads = put(ids);
+        }
+        self.projectless_threads = put(&order.projectless);
+    }
+
     /// All threads, including side chats and threads without a project.
     pub fn threads(&self) -> impl Iterator<Item = &Thread> {
-        self.projects.iter().flat_map(|p| &p.threads).chain(&self.projectless_threads)
+        self.projects.iter().flat_map(|p| &p.threads).chain(&self.projectless_threads).map(|t| &**t)
     }
 
     /// Whether any thread is working.
@@ -892,7 +925,7 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
         let asks = |t: &Thread| t.policy.network == crate::policy::Decision::Ask;
-        assert!(s.projects[0].threads.iter().all(asks));
+        assert!(s.projects[0].threads.iter().map(|t| &**t).all(asks));
     }
 
     #[test]

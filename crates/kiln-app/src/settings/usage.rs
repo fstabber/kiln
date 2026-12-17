@@ -16,7 +16,7 @@ use gpui::{
 };
 use kiln_agent::usage_history::UsageRecord;
 use kiln_core::usage::{SubscriptionUsage, UsageResets, UsageWindow};
-use kiln_core::Agent;
+use kiln_core::{Agent, Thread};
 
 /// How old a report may be before opening the page reads it again.
 const STALE_SECS: u64 = 60;
@@ -98,7 +98,9 @@ impl Workspace {
                             .filter_map(|window| window.resets_at).filter(|&at| at > now());
                         // Antigravity limits each model group on its own, so the first refill frees something.
                         let reset = if agent == Agent::Antigravity { resets.min() } else { resets.max() };
-                        for thread in this.store.projects.iter_mut().flat_map(|project| &mut project.threads) {
+                        // Borrow mutably only threads that change: that copies them for the next save.
+                        let stale = |thread: &Thread| thread.subscription_limits.iter().any(|limit| limit.agent == agent && limit.resets_at != reset);
+                        for thread in this.store.projects.iter_mut().flat_map(|project| &mut project.threads).filter(|thread| stale(thread)) {
                             for limit in thread.subscription_limits.iter_mut().filter(|limit| limit.agent == agent) {
                                 if limit.resets_at != reset {
                                     limit.resets_at = reset;

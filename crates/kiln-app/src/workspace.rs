@@ -384,6 +384,8 @@ fn answer_note(client: &Client, request: &ApprovalRequest, allow: bool, granted:
 pub struct Startup {
     store: Store,
     state_path: Option<PathBuf>,
+    /// The threads on disk at `state_path`, so the first save skips them.
+    written: persist::Written,
     data_dir: PathBuf,
     warning: Option<(&'static str, String)>,
 }
@@ -395,14 +397,25 @@ impl Startup {
 
     fn load_from(path: PathBuf) -> Self {
         let data_dir = path.parent().map(PathBuf::from).unwrap_or_default();
+        let mut written = persist::Written::default();
         let (store, state_path, warning) = match persist::load(&path) {
-            Ok(Loaded::Ok(store)) => (*store, Some(path), None),
+            Ok(Loaded::Ok(store, on_disk, lost)) => {
+                written = on_disk;
+                let warning = (!lost.is_empty()).then(|| ("Some threads could not be read", lost_detail(&lost)));
+                (*store, Some(path), warning)
+            }
             Ok(Loaded::Missing) => (Store::default(), Some(path), None),
-            Ok(Loaded::Corrupt(backup)) => {
-                let detail = format!(
+            Ok(Loaded::Corrupt(backup, threads)) => {
+                let mut detail = format!(
                     "Kiln started with an empty workspace. The original state file was preserved here.\n{}\n\nTo recover your history, quit Kiln and replace the following file with a known-good backup.\n{}",
                     backup.display(), path.display()
                 );
+                if let Some(threads) = threads {
+                    detail.push_str(&format!(
+                        "\n\nThe thread files it listed were moved here. Move them back to the threads folder beside it.\n{}",
+                        threads.display()
+                    ));
+                }
                 (Store::default(), Some(path), Some(("Kiln could not read your history", detail)))
             }
             Ok(Loaded::Unsupported(version)) => {
@@ -420,12 +433,22 @@ impl Startup {
                 (Store::default(), None, Some(("Kiln could not load your history", detail)))
             }
         };
-        Self { store, state_path, data_dir, warning }
+        Self { store, state_path, written, data_dir, warning }
     }
 
     pub fn window_frame(&self) -> Option<WindowFrame> {
         self.store.settings.window
     }
+}
+
+fn lost_detail(lost: &[persist::Lost]) -> String {
+    let mut detail = format!("{} saved thread(s) were missing or unreadable and are not shown.", lost.len());
+    let backups: Vec<String> = lost.iter().filter_map(|l| l.backup.as_ref()).map(|b| b.display().to_string()).collect();
+    if !backups.is_empty() {
+        detail.push_str("\n\nThe unreadable files were preserved here.\n");
+        detail.push_str(&backups.join("\n"));
+    }
+    detail
 }
 
 impl Workspace {
@@ -436,7 +459,8 @@ impl Workspace {
                 drop(window.prompt(gpui::PromptLevel::Warning, title, Some(&detail), &["OK"], cx));
             });
         }
-        Self::from_store(startup.store, startup.state_path, startup.data_dir, false, window, cx)
+        let state = startup.state_path.map(|path| (path, startup.written));
+        Self::from_store(startup.store, state, startup.data_dir, false, window, cx)
     }
 
     #[cfg(feature = "preview")]
@@ -446,7 +470,7 @@ impl Workspace {
 
     fn from_store(
         store: Store,
-        state_path: Option<PathBuf>,
+        state: Option<(PathBuf, persist::Written)>,
         data_dir: PathBuf,
         isolated: bool,
         window: &mut Window,
@@ -669,7 +693,7 @@ impl Workspace {
             #[cfg(feature = "preview")]
             preview_view: crate::preview::View::Workspace,
             store,
-            saver: state_path.map(persist::SaveWorker::new),
+            saver: state.map(|(path, written)| persist::SaveWorker::new(path, written)),
             data_dir,
             selected,
             turns: HashMap::new(),

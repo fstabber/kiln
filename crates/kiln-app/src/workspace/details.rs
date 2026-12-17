@@ -203,7 +203,7 @@ impl Workspace {
 
         // The project's threads, running ones first.
         if let Some(project) = project.filter(|p| p.threads.iter().filter(|t| t.side_of.is_none()).count() > 1) {
-            let mut threads: Vec<&Thread> = project.threads.iter().filter(|t| t.side_of.is_none() && (!t.settled || t.id == id)).collect();
+            let mut threads: Vec<&Thread> = project.threads.iter().map(|t| &**t).filter(|t| t.side_of.is_none() && (!t.settled || t.id == id)).collect();
             threads.sort_by_key(|t| (t.status != Status::Running, std::cmp::Reverse(t.updated_at)));
             let running = threads.iter().filter(|t| t.status == Status::Running).count();
             let heading = if running > 0 { format!("Threads · {running} running") } else { "Threads".into() };

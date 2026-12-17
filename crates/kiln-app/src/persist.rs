@@ -1,12 +1,16 @@
-//! Kiln's local state file. Loads and saves take an explicit path so tests
-//! can use a temporary directory.
+//! Kiln's local state. `state.json` is a small index: settings, layout and the
+//! order of threads. Each thread lives in its own file under `threads/`, so a
+//! save rewrites only the threads that changed. Loads and saves take an
+//! explicit path so tests can use a temporary directory.
 
-use kiln_core::Store;
+use kiln_core::store::{Shared, ThreadOrder};
+use kiln_core::{Store, Thread};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 const BACKUP_LIMIT: usize = 5;
 
 #[derive(Deserialize)]
@@ -14,30 +18,117 @@ struct Header {
     version: u64,
 }
 
+/// Versions 1 and 2 kept every thread in the state file.
 #[derive(Deserialize)]
 struct File {
     store: Store,
 }
 
+#[derive(Deserialize)]
+struct Index {
+    store: Store,
+    threads: ThreadOrder,
+}
+
 #[derive(Serialize)]
-struct SavedFile<'a> {
+struct SavedIndex<'a> {
     version: u64,
     store: &'a Store,
+    threads: &'a ThreadOrder,
+}
+
+/// The threads as they are on disk. A thread that is still the same shared
+/// value has not changed since it was written.
+#[derive(Default)]
+pub(crate) struct Written(Threads);
+
+type Threads = HashMap<u64, Shared<Thread>>;
+
+impl std::fmt::Debug for Written {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Written").field(&self.0.len()).finish()
+    }
 }
 
 #[derive(Debug)]
 pub enum Loaded {
     /// No state file yet.
     Missing,
-    Ok(Box<Store>),
-    /// File was unreadable; it was moved aside to the given name.
-    Corrupt(PathBuf),
+    /// The store, what is on disk, and threads that could not be read.
+    Ok(Box<Store>, Written, Vec<Lost>),
+    /// File was unreadable; it was moved aside to the given name, with the
+    /// thread files it named moved to the second.
+    Corrupt(PathBuf, Option<PathBuf>),
     /// The file was left in place and must not be written by this version.
     Unsupported(u64),
 }
 
-/// Write atomically: a crash mid-write never leaves a half file.
-pub fn save(path: &Path, store: &Store) -> io::Result<()> {
+/// A thread named by the index whose file was missing or unreadable.
+#[derive(Debug)]
+pub struct Lost {
+    /// Where an unreadable file was moved aside.
+    pub backup: Option<PathBuf>,
+}
+
+fn threads_dir(path: &Path) -> PathBuf {
+    path.with_file_name("threads")
+}
+
+fn thread_path(dir: &Path, id: u64) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+/// Write the threads that differ from `written`, then the index, then remove
+/// the files of threads that are gone. Each file is synced before it replaces
+/// the old one, so a crash at any point leaves a complete earlier state.
+pub(crate) fn save(path: &Path, store: &Store, written: &mut Written) -> io::Result<()> {
+    let dir = threads_dir(path);
+    std::fs::create_dir_all(&dir)?;
+    let mut index = store.clone();
+    let (order, threads) = index.take_threads();
+    let mut current = HashMap::with_capacity(threads.len());
+    let mut staged = Vec::new();
+    for thread in threads {
+        if !written.0.get(&thread.id).is_some_and(|old| Shared::same(old, &thread)) {
+            staged.push(stage(&thread_path(&dir, thread.id), |w| serde_json::to_writer(w, &*thread))?);
+        }
+        current.insert(thread.id, thread);
+    }
+    // New thread files must be in place before an index names them.
+    if !staged.is_empty() {
+        commit(staged)?;
+        sync_dir(&dir)?;
+    }
+    write_atomic(path, |w| serde_json::to_writer(w, &SavedIndex { version: VERSION, store: &index, threads: &order }))?;
+    let gone: Vec<u64> = written.0.keys().filter(|id| !current.contains_key(id)).copied().collect();
+    if !gone.is_empty() {
+        // Old files go only once the index without them is durable.
+        sync_dir(path.parent().unwrap_or(Path::new(".")))?;
+        for id in gone {
+            match std::fs::remove_file(thread_path(&dir, id)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+    }
+    written.0 = current;
+    Ok(())
+}
+
+/// Replace `path` with a complete, synced file: a crash mid-write never
+/// leaves a half file.
+fn write_atomic(path: &Path, write: impl FnOnce(&mut io::BufWriter<std::fs::File>) -> serde_json::Result<()>) -> io::Result<()> {
+    commit(vec![stage(path, write)?])
+}
+
+/// A complete file written beside the one it will replace.
+struct Staged {
+    file: std::fs::File,
+    tmp: PathBuf,
+    path: PathBuf,
+}
+
+fn stage(path: &Path, write: impl FnOnce(&mut io::BufWriter<std::fs::File>) -> serde_json::Result<()>) -> io::Result<Staged> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -49,23 +140,62 @@ pub fn save(path: &Path, store: &Store) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(&tmp)?;
-    let mut writer = io::BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut writer, &SavedFile { version: VERSION, store })
-        .map_err(io::Error::other)?;
-    writer.flush()?;
-    drop(writer);
-    std::fs::rename(&tmp, path)
+    let mut writer = io::BufWriter::new(options.open(&tmp)?);
+    write(&mut writer).map_err(io::Error::other)?;
+    let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
+    Ok(Staged { file, tmp, path: path.to_path_buf() })
+}
+
+/// Sync staged files, then move them into place.
+fn commit(staged: Vec<Staged>) -> io::Result<()> {
+    // On macOS `sync_all` also flushes the drive's whole cache, which is slow.
+    // Hand each file to the drive, then flush its cache once for all of them.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        for staged in &staged {
+            // SAFETY: the descriptor belongs to a file that is open for the whole call.
+            if unsafe { libc::fsync(staged.file.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if let Some(last) = staged.last() {
+            last.file.sync_all()?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    for staged in &staged {
+        staged.file.sync_all()?;
+    }
+    for staged in staged {
+        std::fs::rename(&staged.tmp, &staged.path)?;
+    }
+    Ok(())
+}
+
+/// Make renames in `dir` durable. Windows has no directory handles to sync.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Checkpoint unfinished replies without adding them to the live transcript.
-pub(crate) fn save_checkpoint(path: &Path, mut store: Store, partials: Vec<(u64, kiln_core::Message)>) -> io::Result<()> {
+/// Only the threads with a partial reply are copied.
+pub(crate) fn save_checkpoint(
+    path: &Path,
+    mut store: Store,
+    partials: Vec<(u64, kiln_core::Message)>,
+    written: &mut Written,
+) -> io::Result<()> {
     for (id, message) in partials {
         if let Some(thread) = store.thread_mut(id) {
             thread.messages.push(message);
         }
     }
-    save(path, &store)
+    save(path, &store, written)
 }
 
 /// One disk writer with at most one pending snapshot. New saves replace pending
@@ -90,7 +220,8 @@ struct Pending {
 }
 
 impl SaveWorker {
-    pub fn new(path: PathBuf) -> Self {
+    /// `written` is what [`load`] found on disk at `path`.
+    pub fn new(path: PathBuf, mut written: Written) -> Self {
         let shared = std::sync::Arc::new((std::sync::Mutex::new(Pending::default()), std::sync::Condvar::new()));
         let worker = shared.clone();
         let thread = std::thread::spawn(move || {
@@ -103,7 +234,7 @@ impl SaveWorker {
                 let Some(store) = pending.store.take() else { break };
                 let revision = pending.revision;
                 drop(pending);
-                let result = save_checkpoint(&path, store.store, store.partials);
+                let result = save_checkpoint(&path, store.store, store.partials, &mut written);
                 if let Err(error) = &result {
                     log::error!("could not save state: {error}");
                 }
@@ -164,27 +295,92 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
         Ok(header) => header.version,
         Err(_) => return preserve_unreadable(path, &bytes),
     };
-    if !matches!(version, 1 | VERSION) {
-        return Ok(Loaded::Unsupported(version));
-    }
-    let mut store = match serde_json::from_slice::<File>(&bytes) {
-        Ok(file) => file.store,
-        Err(_) => return preserve_unreadable(path, &bytes),
+    let (mut store, written, lost) = match version {
+        1 | 2 => {
+            let mut store = match serde_json::from_slice::<File>(&bytes) {
+                Ok(file) => file.store,
+                Err(_) => return preserve_unreadable(path, &bytes),
+            };
+            let backup = backup_state(path, &bytes)?;
+            if version == 1 {
+                migrate_v1_to_v2(&mut store);
+            } else {
+                store.normalize();
+            }
+            let mut written = Written::default();
+            save(path, &store, &mut written).map_err(|error| {
+                io::Error::other(format!(
+                    "Could not migrate state to version {VERSION}. {error}\n\nThe original was backed up at\n{}",
+                    backup.display()
+                ))
+            })?;
+            (store, written, Vec::new())
+        }
+        VERSION => {
+            let Index { mut store, threads: order } = match serde_json::from_slice(&bytes) {
+                Ok(index) => index,
+                Err(_) => return preserve_unreadable(path, &bytes),
+            };
+            let (threads, lost) = read_threads(path, &order)?;
+            let written = Written(threads.clone());
+            store.put_threads(&order, threads);
+            // Changes made here copy the thread, so the next save writes it.
+            store.normalize();
+            (store, written, lost)
+        }
+        _ => return Ok(Loaded::Unsupported(version)),
     };
-    if version == 1 {
-        let backup = backup_state(path, &bytes)?;
-        migrate_v1_to_v2(&mut store);
-        save(path, &store).map_err(|error| {
-            io::Error::other(format!(
-                "Could not migrate state to version {VERSION}. {error}\n\nThe original was backed up at\n{}",
-                backup.display()
-            ))
-        })?;
-    } else {
-        store.normalize();
-    }
     store.recover_interrupted_turns();
-    Ok(Loaded::Ok(Box::new(store)))
+    Ok(Loaded::Ok(Box::new(store), written, lost))
+}
+
+/// Read the threads `order` names, and remove thread files it does not name:
+/// those a crash left behind before their index was written, or after it
+/// stopped naming them.
+fn read_threads(path: &Path, order: &ThreadOrder) -> io::Result<(Threads, Vec<Lost>)> {
+    let dir = threads_dir(path);
+    let mut threads = HashMap::new();
+    let mut lost = Vec::new();
+    for &id in order.projects.iter().flatten().chain(&order.projectless) {
+        let file = thread_path(&dir, id);
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                lost.push(Lost { backup: None });
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match serde_json::from_slice::<Thread>(&bytes) {
+            Ok(thread) if thread.id == id => {
+                threads.insert(id, Shared::new(thread));
+            }
+            _ => {
+                let backup = backup_state(&file, &bytes)?;
+                std::fs::remove_file(&file)?;
+                lost.push(Lost { backup: Some(backup) });
+            }
+        }
+    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((threads, lost)),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let orphan = match name.strip_suffix(".json") {
+            Some(id) => id.parse().is_ok_and(|id: u64| !threads.contains_key(&id)),
+            None => name.ends_with(".json.tmp"),
+        };
+        if orphan {
+            if let Err(error) = std::fs::remove_file(&path) {
+                log::warn!("could not remove {}: {error}", path.display());
+            }
+        }
+    }
+    Ok((threads, lost))
 }
 
 fn migrate_v1_to_v2(store: &mut Store) {
@@ -197,13 +393,23 @@ fn migrate_v1_to_v2(store: &mut Store) {
 
 fn preserve_unreadable(path: &Path, bytes: &[u8]) -> io::Result<Loaded> {
     let backup = backup_state(path, bytes)?;
-    std::fs::remove_file(path).map_err(|error| {
-        io::Error::other(format!(
-            "Could not move the unreadable file aside. {error}\n\nThe original was backed up at\n{}",
-            backup.display()
-        ))
-    })?;
-    Ok(Loaded::Corrupt(backup))
+    let unreadable = |error: io::Error| io::Error::other(format!(
+        "Could not move the unreadable file aside. {error}\n\nThe original was backed up at\n{}",
+        backup.display()
+    ));
+    // New threads reuse ids from 1, so their files must not replace these.
+    let threads = threads_dir(path);
+    let moved = match std::fs::symlink_metadata(&threads) {
+        Ok(_) => {
+            let to = backup.with_extension("threads");
+            std::fs::rename(&threads, &to).map_err(unreadable)?;
+            Some(to)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(unreadable(error)),
+    };
+    std::fs::remove_file(path).map_err(unreadable)?;
+    Ok(Loaded::Corrupt(backup, moved))
 }
 
 fn backup_state(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
@@ -277,6 +483,18 @@ mod tests {
     use kiln_core::policy::{Decision, PermissionMode};
     use kiln_core::{Agent, Appearance, Effort, Settings, Status};
 
+    /// Write every thread, as a first save does.
+    fn save(path: &Path, store: &Store) -> io::Result<()> {
+        super::save(path, store, &mut Written::default())
+    }
+
+    /// The single-file layout of versions 1 and 2.
+    #[derive(Serialize)]
+    struct SavedFile<'a> {
+        version: u64,
+        store: &'a Store,
+    }
+
     fn sample_store() -> Store {
         let mut store = Store::default();
         let project = store.add_project(Path::new("/tmp/kiln-sample"));
@@ -296,7 +514,7 @@ mod tests {
         let path = temp("background-retry");
         let parent = path.parent().unwrap();
         std::fs::write(parent, "not a directory").unwrap();
-        let worker = SaveWorker::new(path.clone());
+        let worker = SaveWorker::new(path.clone(), Written::default());
         let store = sample_store();
         let id = store.first_thread_id().unwrap();
         worker.submit(store.clone(), vec![(id, kiln_core::Message::agent("partial reply"))]);
@@ -306,7 +524,7 @@ mod tests {
         worker.submit(store.clone(), vec![(id, kiln_core::Message::agent("partial reply"))]);
         worker.flush()();
         assert!(!worker.needs_retry());
-        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected checkpoint") };
+        let Loaded::Ok(saved, ..) = load(&path).unwrap() else { panic!("expected checkpoint") };
         assert_eq!(saved.thread(id).unwrap().messages.last().unwrap().body, "partial reply");
         assert!(store.thread(id).unwrap().messages.is_empty());
         drop(worker);
@@ -316,19 +534,19 @@ mod tests {
     #[test]
     fn background_saves_keep_the_latest_snapshot_and_flush_before_drop() {
         let path = temp("background");
-        let worker = SaveWorker::new(path.clone());
+        let worker = SaveWorker::new(path.clone(), Written::default());
         let mut store = sample_store();
         for revision in 0..100 {
             store.settings.sidebar_width = Some(revision);
             worker.submit(store.clone(), vec![]);
         }
         worker.flush()();
-        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected saved state") };
+        let Loaded::Ok(saved, ..) = load(&path).unwrap() else { panic!("expected saved state") };
         assert_eq!(saved.settings.sidebar_width, Some(99));
         store.settings.sidebar_width = Some(321);
         worker.submit(store, vec![]);
         drop(worker);
-        let Loaded::Ok(saved) = load(&path).unwrap() else { panic!("expected final state") };
+        let Loaded::Ok(saved, ..) = load(&path).unwrap() else { panic!("expected final state") };
         assert_eq!(saved.settings.sidebar_width, Some(321));
         assert!(!path.with_extension("json.tmp").exists());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -341,7 +559,7 @@ mod tests {
         let id = store.projects[0].threads[1].id;
         store.last_opened_thread = Some(id);
         save(&path, &store).unwrap();
-        let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(mut back, ..) = load(&path).unwrap() else { panic!("expected state") };
         assert_eq!(back.startup_thread_id(), Some(id));
         assert!(back.delete_thread(id));
         assert_eq!(back.startup_thread_id(), back.first_thread_id());
@@ -350,7 +568,7 @@ mod tests {
         back.last_opened_thread = Some(projectless);
         back.thread_mut(projectless).unwrap().settle();
         save(&path, &back).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected state") };
         assert_eq!(back.startup_thread_id(), Some(projectless));
     }
 
@@ -359,7 +577,7 @@ mod tests {
         let path = temp("legacy-last-opened");
         let store = sample_store();
         save(&path, &store).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected state") };
         assert_eq!(back.last_opened_thread, None);
         assert_eq!(back.startup_thread_id(), back.first_thread_id());
         assert_eq!(Store::default().startup_thread_id(), None);
@@ -381,7 +599,7 @@ mod tests {
         });
         store.settings.thread_details = true;
         save(&path, &store).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected state") };
         assert_eq!(back.workspace.selected, Some(id));
         let panel = &back.workspace.panels[&id];
         assert!(!panel.open);
@@ -389,10 +607,10 @@ mod tests {
         assert!(matches!(&panel.tabs[0], SavedTab::Diff(p) if p == "src/main.rs"));
         assert!(matches!(&panel.tabs[1], SavedTab::Browser { url, .. } if url == "http://localhost:3000/page"));
         assert!(back.settings.thread_details);
-        let mut old = serde_json::to_value(SavedFile { version: VERSION, store: &store }).unwrap();
+        let mut old = serde_json::to_value(SavedFile { version: 2, store: &store }).unwrap();
         old["store"].as_object_mut().unwrap().remove("workspace");
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected legacy state") };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected legacy state") };
         assert!(back.workspace.panels.is_empty());
         assert_eq!(back.workspace.selected, None);
     }
@@ -454,7 +672,7 @@ mod tests {
         assert!(store.select_effort(second, Effort::High));
         save(&path, &store).unwrap();
 
-        let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(mut back, ..) = load(&path).unwrap() else { panic!("expected state") };
         let t = back.thread(id).unwrap();
         assert_eq!(t.session_id.as_deref(), Some("sess-1"));
         assert_eq!(t.model.as_deref(), Some("claude-sonnet-5-5"));
@@ -486,7 +704,7 @@ mod tests {
         thread.enqueue(Prompt { body: "Add a pause button".into(), attachments: vec![], quotes: vec![] });
         save(&path, &store).unwrap();
 
-        let Loaded::Ok(mut back) = load(&path).unwrap() else { panic!("expected a saved thread") };
+        let Loaded::Ok(mut back, ..) = load(&path).unwrap() else { panic!("expected a saved thread") };
         assert_eq!(back.first_thread_id(), Some(id));
         assert_eq!(back.thread(id).unwrap().status, Status::Paused);
         assert_eq!(back.thread(id).unwrap().session_id.as_deref(), Some("old-session"));
@@ -496,7 +714,7 @@ mod tests {
         assert!(back.attach_to_project(id, project));
         assert!(!back.attach_to_project(id, Path::new("/projects/another")));
         save(&path, &back).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!("expected the moved thread") };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected the moved thread") };
         assert_eq!(back.thread_ids(false), vec![id]);
         assert_eq!(back.checkout_dir_of(id).as_deref(), Some(project));
         let thread = back.thread(id).unwrap();
@@ -526,7 +744,7 @@ mod tests {
         store.thread_mut(id).unwrap().messages.push(message);
         save(&path, &store).unwrap();
 
-        let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!("expected state") };
+        let Loaded::Ok(reopened, ..) = load(&path).unwrap() else { panic!("expected state") };
         let message = reopened.thread(id).unwrap().messages.last().unwrap();
         assert_eq!(message.attachments, [attachment]);
     }
@@ -536,11 +754,11 @@ mod tests {
         let path = temp("legacy-permissions");
         let store = sample_store();
         let id = store.projects[0].threads[0].id;
-        save(&path, &store).unwrap();
-        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut json = serde_json::to_value(SavedFile { version: 2, store: &store }).unwrap();
         json["store"]["projects"][0]["threads"][0].as_object_mut().unwrap().remove("permission_mode");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!() };
         assert_eq!(back.thread(id).unwrap().permission_mode, PermissionMode::Manual);
     }
 
@@ -553,7 +771,7 @@ mod tests {
         store.thread_mut(id).unwrap().status = Status::Running;
         store.thread_mut(projectless).unwrap().status = Status::Running;
         save(&path, &store).unwrap();
-        let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!() };
         assert_eq!(back.thread(id).unwrap().status, Status::Paused);
         assert_eq!(back.thread(projectless).unwrap().status, Status::Paused);
     }
@@ -579,7 +797,7 @@ mod tests {
         store.recover_interrupted_turns();
         for _ in 0..2 {
             save(&path, &store).unwrap();
-            let Loaded::Ok(back) = load(&path).unwrap() else { panic!() };
+            let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!() };
             store = *back;
         }
         for (id, status, notice, count) in [
@@ -604,18 +822,18 @@ mod tests {
         thread.status = Status::Running;
         thread.messages.push(Message::user("Go"));
         for text in ["Part", "Partial reply"] {
-            save_checkpoint(&path, store.clone(), vec![(id, Message::agent(text))]).unwrap();
+            save_checkpoint(&path, store.clone(), vec![(id, Message::agent(text))], &mut Written::default()).unwrap();
         }
         assert_eq!(store.thread(id).unwrap().messages.len(), 1);
-        let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
+        let Loaded::Ok(reopened, ..) = load(&path).unwrap() else { panic!() };
         let messages = &reopened.thread(id).unwrap().messages;
         assert_eq!(messages.len(), 3); // Request, latest partial, interruption notice.
         assert_eq!(messages[1].body, "Partial reply");
         let thread = store.thread_mut(id).unwrap();
         thread.status = Status::Idle;
         thread.messages.push(Message::agent("Complete reply"));
-        save_checkpoint(&path, store.clone(), vec![]).unwrap();
-        let Loaded::Ok(reopened) = load(&path).unwrap() else { panic!() };
+        save_checkpoint(&path, store.clone(), vec![], &mut Written::default()).unwrap();
+        let Loaded::Ok(reopened, ..) = load(&path).unwrap() else { panic!() };
         assert_eq!(reopened.thread(id).unwrap().messages.len(), 2);
         assert_eq!(reopened.thread(id).unwrap().messages[1].body, "Complete reply");
     }
@@ -641,7 +859,7 @@ mod tests {
                 thread.messages.push(Message::agent("Partial reply"));
                 thread.enqueue(Prompt { body: "Next request".into(), attachments: vec![], quotes: vec![] });
                 save(&path, &store).unwrap();
-                let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
+                let Loaded::Ok(mut reopened, ..) = load(&path).unwrap() else { panic!() };
                 let thread = reopened.thread_mut(id).unwrap();
                 assert_eq!(thread.status, Status::Paused);
                 assert!(thread.messages.last().unwrap().body.contains("paused because Kiln closed"));
@@ -655,7 +873,7 @@ mod tests {
                 assert_eq!(thread.queue.len(), 1);
                 let count = thread.messages.len();
                 save(&path, &reopened).unwrap();
-                let Loaded::Ok(mut reopened) = load(&path).unwrap() else { panic!() };
+                let Loaded::Ok(mut reopened, ..) = load(&path).unwrap() else { panic!() };
                 assert_eq!(reopened.thread(id).unwrap().status, Status::Paused);
                 reopened.recover_interrupted_turns();
                 assert_eq!(reopened.thread(id).unwrap().messages.len(), count);
@@ -677,7 +895,7 @@ mod tests {
         std::fs::write(&path, &original).unwrap();
 
         for _ in 0..2 {
-            let Loaded::Ok(migrated) = load(&path).unwrap() else { panic!("expected migrated state") };
+            let Loaded::Ok(migrated, ..) = load(&path).unwrap() else { panic!("expected migrated state") };
             assert_eq!(migrated.startup_thread_id(), Some(id));
             let thread = migrated.thread(id).unwrap();
             assert_eq!(thread.session_id.as_deref(), Some("old-session"));
@@ -726,7 +944,7 @@ mod tests {
         for index in 0..(BACKUP_LIMIT + 2) {
             let bytes = format!(r#"{{"version":{VERSION},"store":{{"projects":[{index}"#);
             std::fs::write(&path, &bytes).unwrap();
-            let Loaded::Corrupt(backup) = load(&path).unwrap() else { panic!("expected corrupt state") };
+            let Loaded::Corrupt(backup, None) = load(&path).unwrap() else { panic!("expected corrupt state") };
             assert!(!path.exists());
             assert!(copies.iter().all(|(previous, _)| *previous != backup));
             copies.push((backup, bytes));
@@ -736,6 +954,163 @@ mod tests {
         }
         assert_eq!(backups_in(dir.path()).len(), BACKUP_LIMIT);
         assert_eq!(std::fs::read_to_string(legacy).unwrap(), "older copy");
+    }
+
+    #[test]
+    fn saves_rewrite_only_changed_threads_and_remove_deleted_ones() {
+        use kiln_core::Message;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = sample_store();
+        let [first, second] = [0, 1].map(|t| store.projects[0].threads[t].id);
+        let third = store.add_projectless_thread(Agent::Codex, 0);
+        let Loaded::Missing = load(&path).unwrap() else { panic!("expected no state") };
+        let worker = SaveWorker::new(path.clone(), Written::default());
+        worker.submit(store.clone(), vec![]);
+        worker.flush()();
+        let threads = dir.path().join("threads");
+        // A file the next save rewrites loses this marker.
+        let marked = |id: u64| std::fs::read(thread_path(&threads, id)).unwrap() == b"unchanged";
+        for id in [first, second] {
+            std::fs::write(thread_path(&threads, id), "unchanged").unwrap();
+        }
+        store.thread_mut(second).unwrap().messages.push(Message::user("Only this changed"));
+        assert!(store.delete_thread(third));
+        worker.submit(store.clone(), vec![]);
+        worker.flush()();
+        assert!(marked(first));
+        assert!(!marked(second));
+        assert!(!thread_path(&threads, third).exists());
+        std::fs::write(thread_path(&threads, first), serde_json::to_vec(&*store.projects[0].threads[0]).unwrap()).unwrap();
+        drop(worker);
+        let Loaded::Ok(back, ..) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.thread_ids(false), store.thread_ids(false));
+        assert_eq!(back.thread(second).unwrap().messages[0].body, "Only this changed");
+        assert!(back.thread(third).is_none());
+    }
+
+    #[test]
+    fn the_first_save_after_launch_writes_only_threads_changed_while_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = sample_store();
+        let [idle, running] = [0, 1].map(|t| store.projects[0].threads[t].id);
+        store.thread_mut(running).unwrap().status = Status::Running;
+        save(&path, &store).unwrap();
+        let Loaded::Ok(back, written, lost) = load(&path).unwrap() else { panic!("expected state") };
+        assert!(lost.is_empty());
+        let threads = dir.path().join("threads");
+        std::fs::write(thread_path(&threads, idle), "unchanged").unwrap();
+        let worker = SaveWorker::new(path.clone(), written);
+        worker.submit(*back, vec![]);
+        drop(worker);
+        assert_eq!(std::fs::read(thread_path(&threads, idle)).unwrap(), b"unchanged");
+        let reopened: Thread = serde_json::from_slice(&std::fs::read(thread_path(&threads, running)).unwrap()).unwrap();
+        assert_eq!(reopened.status, Status::Paused);
+    }
+
+    #[test]
+    fn loading_reports_lost_threads_and_removes_files_a_crash_left_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = sample_store();
+        let [kept, missing] = [0, 1].map(|t| store.projects[0].threads[t].id);
+        let unreadable = store.add_projectless_thread(Agent::Codex, 0);
+        save(&path, &store).unwrap();
+        let threads = dir.path().join("threads");
+        std::fs::remove_file(thread_path(&threads, missing)).unwrap();
+        std::fs::write(thread_path(&threads, unreadable), "{\"id\":").unwrap();
+        // A thread written before a crash stopped its index, and a half write.
+        std::fs::write(thread_path(&threads, 99), "{}").unwrap();
+        std::fs::write(threads.join("7.json.tmp"), "{").unwrap();
+        let Loaded::Ok(back, _, lost) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(back.thread_ids(false), vec![kept]);
+        assert_eq!(lost.len(), 2);
+        let backup = lost.iter().find_map(|l| l.backup.clone()).unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), b"{\"id\":");
+        let mut left: Vec<_> = std::fs::read_dir(&threads).unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".json") || name.ends_with(".tmp")).collect();
+        left.sort();
+        assert_eq!(left, vec![format!("{kept}.json")]);
+    }
+
+    #[test]
+    fn migrates_version_two_into_an_index_and_thread_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = sample_store();
+        let id = store.projects[0].threads[0].id;
+        store.thread_mut(id).unwrap().messages.push(kiln_core::Message::user("Keep this"));
+        let original = serde_json::to_vec_pretty(&SavedFile { version: 2, store: &store }).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let Loaded::Ok(migrated, ..) = load(&path).unwrap() else { panic!("expected migrated state") };
+        assert_eq!(migrated.thread(id).unwrap().messages[0].body, "Keep this");
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(index["version"], VERSION);
+        assert!(index["store"]["projects"][0]["threads"].as_array().unwrap().is_empty());
+        assert_eq!(index["threads"]["projects"][0], serde_json::json!(store.projects[0].threads.iter().map(|t| t.id).collect::<Vec<_>>()));
+        assert!(thread_path(&dir.path().join("threads"), id).exists());
+        assert_eq!(std::fs::read(&backups_in(dir.path())[0]).unwrap(), original);
+        let Loaded::Ok(reopened, ..) = load(&path).unwrap() else { panic!("expected state") };
+        assert_eq!(reopened.thread(id).unwrap().messages[0].body, "Keep this");
+        assert_eq!(backups_in(dir.path()).len(), 1);
+    }
+
+    /// `cargo test --release -p kiln-app --bin kiln large_history -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures save cost on a large synthetic history"]
+    fn large_history_save_cost() {
+        use kiln_core::Message;
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = Store::default();
+        let project = store.add_project(Path::new("/tmp/kiln-bench"));
+        let body = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(8);
+        let mut ids = Vec::new();
+        for _ in 0..500 {
+            let id = store.add_thread(project, Agent::Claude, 0).unwrap();
+            let thread = store.thread_mut(id).unwrap();
+            for i in 0..100 {
+                thread.messages.push(if i % 2 == 0 { Message::user(body.clone()) } else { Message::agent(body.clone()) });
+            }
+            ids.push(id);
+        }
+        let mut written = Written::default();
+        let started = Instant::now();
+        super::save(&path, &store, &mut written).unwrap();
+        eprintln!("first save of every thread: {:?}", started.elapsed());
+        let (mut clone, mut write) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for &id in &ids[..20] {
+            store.thread_mut(id).unwrap().messages.push(Message::agent("more"));
+            let started = Instant::now();
+            let snapshot = store.clone();
+            clone += started.elapsed();
+            let started = Instant::now();
+            save_checkpoint(&path, snapshot, vec![(id, Message::agent("partial"))], &mut written).unwrap();
+            write += started.elapsed();
+        }
+        eprintln!("ui snapshot: {:?}", clone / 20);
+        eprintln!("save after one thread changed: {:?}", write / 20);
+    }
+
+    #[test]
+    fn an_unreadable_index_moves_its_thread_files_aside_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let store = sample_store();
+        let id = store.projects[0].threads[0].id;
+        save(&path, &store).unwrap();
+        std::fs::write(&path, format!(r#"{{"version":{VERSION},"store":"#)).unwrap();
+        let Loaded::Corrupt(_, Some(threads)) = load(&path).unwrap() else { panic!("expected moved threads") };
+        assert!(thread_path(&threads, id).exists());
+        assert!(!dir.path().join("threads").exists());
+        let mut fresh = Store::default();
+        assert_eq!(fresh.add_projectless_thread(Agent::Codex, 0), id);
+        save(&path, &fresh).unwrap();
+        let Loaded::Ok(..) = load(&path).unwrap() else { panic!("expected fresh state") };
+        assert!(thread_path(&threads, id).exists());
     }
 
     fn backups_in(dir: &Path) -> Vec<PathBuf> {
