@@ -33,6 +33,8 @@ pub enum AgentEvent {
     Model(String),
     /// Models the provider advertised for this thread.
     Models(Vec<kiln_core::ModelChoice>),
+    /// Settings besides the model the provider offers for this thread.
+    Options(Vec<kiln_core::ProviderOption>),
     /// The permission mode the provider reports at startup.
     PermissionMode(kiln_core::policy::PermissionMode),
     /// A finished message of the agent's reply.

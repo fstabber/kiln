@@ -311,34 +311,17 @@ impl Workspace {
         }
     }
 
-    /// Reasoning level picker beside the model; applies from the next turn.
-    fn effort_picker(&self, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = self.footer_button("effort-picker", Menu::Effort, cx)
-            .tooltip(tip(format!("Reasoning effort · {}", hint("shift-e")), self.theme))
-            .child(assets::icon(assets::Icon::Brain, 13.).text_color(self.theme.muted))
-            .child(div().font_weight(FontWeight::MEDIUM).child(thread.effort().name()));
-        if self.menu != Some(Menu::Effort) {
-            return self.footer_picker(button, None, window, cx);
+    pub(super) fn set_agent_option(&mut self, id: u64, option: &str, value: &str, cx: &mut Context<Self>) {
+        if self.store.select_option(id, option, value) {
+            self.save();
+            cx.notify();
         }
-        let picks = self.menu_choices();
-        let mut menu = self.menu_panel("effort-menu", "Reasoning");
-        for &effort in thread.agent.efforts(thread.model()) {
-            let key = SharedString::from(format!("effort-{}", effort.id()));
-            let pick = Pick::Effort(effort);
-            menu = menu.child(
-                self.menu_item(key, None, effort.name(), None, thread.effort() == effort)
-                    .when(self.highlighted(&picks, &pick), |d| d.bg(self.theme.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| this.apply_pick(pick.clone(), window, cx))),
-            );
-        }
-        let menu = self.picker_keys(menu, cx);
-        self.footer_picker(button, Some(menu), window, cx)
     }
 
     /// A dropdown button in the composer footer. The caller adds its label.
     pub(super) fn footer_button(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         menu: Menu,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -776,7 +759,6 @@ impl Workspace {
                                 .tooltip(tip("Attach text files, images or PDFs", theme))
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick_files(id, cx))))
                             .child(self.model_picker(thread, window, cx))
-                            .when(!thread.agent.efforts(thread.model()).is_empty(), |d| d.child(self.effort_picker(thread, window, cx)))
                             .child(self.permission_picker(thread, window, cx)))
                         .child(div().flex_1().min_w_0().truncate().text_xs()
                             .text_color(theme.muted).text_right()

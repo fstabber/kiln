@@ -1,4 +1,4 @@
-use super::agent::{Agent, Effort, ModelChoice};
+use super::agent::{Agent, Effort, ModelChoice, OptionRole, ProviderOption};
 use super::message::{Attachment, Message, Prompt, Quote, Role};
 use crate::checkout::Checkout;
 use crate::goal::{Goal, GoalState};
@@ -45,6 +45,13 @@ pub struct Thread {
     /// Models the provider advertised for this thread, when it does so at runtime.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ModelChoice>,
+    /// Settings besides the model the provider advertised for this thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ProviderOption>,
+    /// Values the user chose for those settings, by option id, applied
+    /// before each turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_values: Vec<(String, String)>,
     pub status: Status,
     #[serde(default)]
     pub permission_mode: PermissionMode,
@@ -161,6 +168,8 @@ impl Thread {
             effort: None,
             reported_model: None,
             choices: vec![],
+            options: vec![],
+            option_values: vec![],
             status: Status::Idle,
             permission_mode: PermissionMode::default(),
             policy: Policy::default(),
@@ -231,6 +240,28 @@ impl Thread {
         if matches!(self.agent, Agent::Acp(_)) && self.session_id.is_none() && !self.messages.is_empty() {
             self.handoff = true;
         }
+    }
+
+    /// The value option `id` has for the next turn: the user's choice while
+    /// the provider still offers it, else the provider's current value.
+    pub fn option_value(&self, id: &str) -> Option<&str> {
+        let option = self.options.iter().find(|option| option.id == id)?;
+        self.option_values.iter()
+            .find(|(known, value)| known == id && option.accepts(value))
+            .map_or(Some(option.current.as_str()), |(_, value)| Some(value.as_str()))
+    }
+
+    /// The user's choices the provider still offers, to apply before a turn.
+    pub fn chosen_options(&self) -> Vec<(String, String)> {
+        self.option_values.iter()
+            .filter(|(id, value)| self.options.iter().any(|option| &option.id == id && option.accepts(value)))
+            .cloned()
+            .collect()
+    }
+
+    /// The provider option that sets how much the model reasons, if any.
+    pub fn reasoning_option(&self) -> Option<&ProviderOption> {
+        self.options.iter().find(|option| option.role == Some(OptionRole::Reasoning))
     }
 
     /// Model the next turn runs with.

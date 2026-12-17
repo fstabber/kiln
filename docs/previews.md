@@ -76,7 +76,8 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `update` | `state`: `available`, `downloading`, `ready` or `failed` | Open General settings with a sample update, also shown in the sidebar. |
 | `interrupted` | — | Show a failed turn with a partial reply, held follow-up, and recovery actions. |
 | `paused` | — | Show a response paused by closing Kiln, with a Resume button and held follow-up. |
-| `providers` | — | Open Providers settings with Claude Code found and Codex missing. |
+| `providers` | — | Open Providers settings with Claude Code found and Codex missing, and two sample local ACP agents. |
+| `acp_options` | — | Move the shown thread to a sample local ACP agent with reasoning, mode and on/off options, and open the model picker with the mode's values shown. |
 | `tools` | — | Add three sample tool calls, one failed, before the shown thread's final reply, and open its work. |
 | `detail` | `mode`: `full`, `problems`, `messages` or `answers` | Choose how much of the agent's activity the conversation shows. |
 | `goal` | `state`: `active`, `paused` or `achieved` | Give the shown thread a goal. |
@@ -96,7 +97,7 @@ A script is a JSON array. Each step has an `action`, an optional `duration_ms`
 | `clear` | — | Start a fresh agent session in the shown thread, as `/clear` does. |
 | `always` | — | Always allow the approval request in front for the rest of the thread. |
 | `permissions` | — | Open the shown thread's Permissions menu. |
-| `effort` | optional `down` | Open the shown thread's reasoning effort menu, moving the keyboard highlight `down` rows. |
+| `effort` | optional `down` | Open the model picker with the keyboard in its reasoning column, moved `down` rows from the current level. |
 | `models` | optional `search`, optional `antigravity` (boolean) | Open the model picker with sample models for OpenCode or Antigravity. |
 | `settle` | — | Settle the shown thread. In the `home` scene this returns to the home view. |
 | `pin` | — | Pin the shown thread, with its Undo notice. |

@@ -15,6 +15,7 @@ mod checkout_menu;
 mod terminal;
 mod command_menu;
 mod composer;
+mod model_column;
 mod model_picker;
 mod pickers;
 mod history;
@@ -218,6 +219,10 @@ pub struct Workspace {
     pub(crate) usage: crate::settings::usage::UsageState,
     /// Which providers' tools are installed, checked in the background at start.
     pub(crate) providers: crate::settings::providers::ProvidersState,
+    /// The model picker's column has the keyboard, on this row.
+    pub(crate) model_column: Option<usize>,
+    /// The values menu open beside a column option.
+    pub(crate) option_menu: Option<model_column::OptionMenu>,
     /// The Local ACP agents settings: checks and the form.
     pub(crate) acp: crate::settings::acp::AcpState,
     /// OpenCode's models for its picker, read the first time it is needed.
@@ -339,7 +344,6 @@ pub(crate) enum Menu {
     Model { agent: Agent },
     /// The model that writes commit messages, chosen in Settings.
     CommitModel { agent: Agent },
-    Effort,
     Permissions,
     Project,
     Checkout,
@@ -689,7 +693,11 @@ impl Workspace {
                 this.model_highlight.set(model_picker::FIRST_MATCH);
                 cx.notify();
             }
-            InputEvent::Submit => this.choose_highlighted_model(window, cx),
+            InputEvent::Submit => {
+                if !this.choose_in_model_column(cx) {
+                    this.choose_highlighted_model(window, cx);
+                }
+            }
             InputEvent::SubmitAlternate | InputEvent::CaretMoved | InputEvent::Recall(_) | InputEvent::Images(_) | InputEvent::Files(_) | InputEvent::LargePaste(_) | InputEvent::TooLong | InputEvent::Quote(_) | InputEvent::QuotesPasted(_) => {}
         })
         .detach();
@@ -736,6 +744,8 @@ impl Workspace {
             spelling: Default::default(),
             usage: Default::default(),
             providers: Default::default(),
+            model_column: None,
+            option_menu: None,
             acp,
             opencode_models: None,
             opencode_models_load: None,
@@ -1863,6 +1873,7 @@ impl Workspace {
         let resume = thread.session_id.clone().or_else(|| thread.fork_from.clone());
         let model = thread.model();
         let effort = thread.effort().id().to_string();
+        let options = thread.chosen_options();
         #[cfg(target_os = "macos")]
         let browser = crate::browser::Bridge::start(id).ok();
         #[cfg(target_os = "macos")]
@@ -1892,7 +1903,8 @@ impl Workspace {
             }),
             Agent::Acp(_) if compact => Err(std::io::Error::other("this agent cannot compact its context")),
             Agent::Acp(acp) => acp_agent::configured(acp).and_then(|agent| acp_agent::run(acp_agent::Turn {
-                agent, dir: dir.clone(), prompt, attachments, resume, model: model.to_owned(), policy, permission_mode,
+                agent, dir: dir.clone(), prompt, attachments, resume, model: model.to_owned(), options,
+                policy, permission_mode,
             })),
         };
         cx.notify();
@@ -2427,6 +2439,7 @@ impl Workspace {
                 }
                 thread.choices = choices;
             }
+            AgentEvent::Options(options) => thread.options = options,
             AgentEvent::PermissionMode(mode) => {
                 if mode != permission_mode {
                     thread.messages.push(Message::notice(format!(

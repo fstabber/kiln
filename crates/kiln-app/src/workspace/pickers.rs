@@ -6,12 +6,11 @@ use super::{Menu, Workspace};
 use gpui::{prelude::*, Context, Focusable, KeyDownEvent, Window};
 use kiln_core::checkout::{Checkout, SwitchRequest};
 use kiln_core::policy::{Decision, PermissionMode};
-use kiln_core::{Effort, Fetch, Status};
+use kiln_core::{Fetch, Status};
 
 /// A row of an open menu that the keyboard can reach.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Pick {
-    Effort(Effort),
     Permission(PermissionMode),
     /// A Manual rule, by its row; Enter steps to its next decision.
     Policy(usize),
@@ -41,9 +40,6 @@ impl Workspace {
             return self.close_picker(window, cx);
         }
         let Some(thread) = self.selected.and_then(|id| self.store.thread(id)) else { return };
-        if menu == Menu::Effort && thread.agent.efforts(thread.model()).is_empty() {
-            return;
-        }
         if matches!(menu, Menu::Checkout | Menu::Branch) {
             // The toolbar shows these only for an idle thread in a repository.
             let Some(project) = self.store.project_of(thread.id) else { return };
@@ -77,7 +73,6 @@ impl Workspace {
     pub(super) fn menu_choices(&self) -> Vec<Pick> {
         let Some(thread) = self.selected.and_then(|id| self.store.thread(id)) else { return vec![] };
         match self.menu {
-            Some(Menu::Effort) => thread.agent.efforts(thread.model()).iter().map(|&e| Pick::Effort(e)).collect(),
             Some(Menu::Permissions) => {
                 let mut picks: Vec<_> = thread.agent.permission_modes().iter().map(|&m| Pick::Permission(m)).collect();
                 if thread.permission_mode == PermissionMode::Manual {
@@ -119,7 +114,6 @@ impl Workspace {
     pub(super) fn reset_menu_highlight(&mut self) {
         let choices = self.menu_choices();
         let current = self.selected.and_then(|id| self.store.thread(id)).and_then(|thread| match self.menu {
-            Some(Menu::Effort) => Some(Pick::Effort(thread.effort())),
             Some(Menu::Permissions) => Some(Pick::Permission(thread.permission_mode)),
             Some(Menu::Checkout) => {
                 let project = self.store.project_of(thread.id)?;
@@ -189,7 +183,6 @@ impl Workspace {
         let id = thread.id;
         let running = thread.status == Status::Running;
         match pick {
-            Pick::Effort(effort) => self.set_effort(id, effort, cx),
             // Permissions apply from the next turn, so they stay put while one runs.
             Pick::Permission(_) | Pick::Policy(_) if running => return,
             Pick::Permission(mode) => self.set_permission_mode(id, mode),

@@ -30,7 +30,7 @@ palette, with no shortcut of their own.
 | --- | --- |
 | `Mod+L` | Focus the composer |
 | `Mod+Shift+M` | Choose the model |
-| `Mod+Shift+E` | Choose the reasoning effort |
+| `Mod+Shift+E` | Choose the reasoning effort and the agent's options |
 | `Mod+Shift+A` | Choose permissions |
 | `Mod+Shift+X` | Choose the checkout: the project checkout or a worktree |
 | `Mod+Shift+B` | Switch the Git branch of the thread's checkout |
@@ -43,7 +43,9 @@ the draft. The composer holds up to 128 KiB of text.
 Each menu opens with the keyboard in it. `Up` and `Down` (or `Tab` and
 `Shift+Tab`) move the highlight, `Enter` or `Space` picks, and `Esc` closes. In
 the permissions menu, `Left` and `Right` change the highlighted Manual rule. The
-model picker opens with its search field focused.
+model picker opens with its search field focused. Beside the models it lists the
+reasoning levels and any other options the agent offers; `Tab` moves between the
+models and those options, `Enter` opens an option's values, and `Esc` closes them.
 
 The checkout and branch menus open only for an idle thread in a Git repository.
 Switching the branch of the project checkout moves every thread that runs in it,

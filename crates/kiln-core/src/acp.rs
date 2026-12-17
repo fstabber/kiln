@@ -159,6 +159,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_option_applies_while_the_agent_still_offers_it() {
+        use crate::{OptionChoice, OptionKind, ProviderOption};
+        let mut store = crate::Store::default();
+        let id = store.add_projectless_thread(Agent::Acp(AcpId(1)), 0);
+        let value = |id: &str| OptionChoice { id: id.into(), name: id.to_uppercase(), description: None };
+        store.thread_mut(id).unwrap().options = vec![
+            ProviderOption {
+                id: "mode".into(), name: "Mode".into(), description: None, kind: OptionKind::Select, role: None,
+                current: "ask".into(), values: vec![value("ask"), value("code")],
+            },
+            ProviderOption {
+                id: "plan".into(), name: "Plan first".into(), description: None, kind: OptionKind::Toggle, role: None,
+                current: "false".into(), values: vec![],
+            },
+        ];
+        assert!(store.select_option(id, "plan", "true"));
+        assert!(!store.select_option(id, "plan", "maybe"));
+        assert!(!store.select_option(id, "mode", "plan"), "not offered");
+        assert!(!store.select_option(id, "mode", "ask"), "already current");
+        assert!(store.select_option(id, "mode", "code"));
+        let thread = store.thread_mut(id).unwrap();
+        assert_eq!(thread.option_value("mode"), Some("code"));
+        assert_eq!(thread.chosen_options(), [("plan".to_owned(), "true".to_owned()), ("mode".to_owned(), "code".to_owned())]);
+        thread.options[0].values.pop();
+        assert_eq!(thread.option_value("mode"), Some("ask"));
+        assert_eq!(thread.chosen_options(), [("plan".to_owned(), "true".to_owned())]);
+    }
+
+    #[test]
     fn entries_load_disabled_without_arguments_when_unset() {
         let loaded: AcpAgent = serde_json::from_str(r#"{"id":3,"name":"Dev","program":"dsh"}"#).unwrap();
         assert_eq!(loaded, AcpAgent { name: "Dev".into(), ..agent(3, "dsh", &[]) });

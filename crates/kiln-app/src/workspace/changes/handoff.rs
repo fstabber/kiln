@@ -996,7 +996,8 @@ impl Writer {
                 goal: None,
             }),
             Agent::Acp(id) => acp_agent::configured(id).and_then(|agent| acp_agent::run(acp_agent::Turn {
-                agent, dir, prompt, attachments: Vec::new(), resume: None, model: self.model, policy, permission_mode: mode,
+                agent, dir, prompt, attachments: Vec::new(), resume: None, model: self.model, options: Vec::new(), policy,
+                permission_mode: mode,
             })),
         }
         .map_err(|error| {

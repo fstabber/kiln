@@ -18,6 +18,7 @@ You can add as many agents as you like. Editing or removing one doesn't affect a
 ## What Kiln uses from the agent
 
 - **Models.** Models come from the agent's session. Before a thread's first turn, the picker shows **Agent default** plus the models the agent listed in your most recent thread with it.
+- **Options.** Once a session reports them, the agent's other settings appear in the model picker. Its reasoning level is listed like other providers' and shown after the model's name in the composer. Its mode and any other options sit below as rows: a select opens its values, and an on/off option switches in place. A choice applies from the next turn. If the agent refuses one, the thread says so and the turn continues with the agent's own setting.
 - **Commands.** The agent's slash commands appear in the `/` menu once a session starts.
 - **Sessions.** When the agent can resume or reload a session, the thread continues it. Otherwise each turn starts a new session that receives a recap of the conversation.
 - **Questions.** Questions the agent asks through forms appear in the composer.

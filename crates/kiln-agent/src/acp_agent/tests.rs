@@ -31,6 +31,7 @@ fn fixture(
         attachments: vec![],
         resume: resume.map(str::to_owned),
         model: model.into(),
+        options: vec![],
         policy,
         permission_mode,
     };
@@ -173,6 +174,7 @@ fn manual_permissions_ask_and_answer_with_the_one_time_option() {
         attachments: vec![],
         resume: None,
         model: DEFAULT.into(),
+        options: vec![],
         policy: Policy::default(),
         permission_mode: PermissionMode::Manual,
     };
@@ -256,4 +258,91 @@ fn a_check_reports_what_the_agent_supports_without_a_session() {
     let mut silent = Command::new("sh");
     silent.args(["-c", "echo not json"]);
     assert!(check_command(silent).unwrap_err().contains("did not answer as an ACP agent"));
+}
+
+fn with_options(script: &str, options: &[(&str, &str)]) -> Vec<AgentEvent> {
+    let turn = Turn {
+        agent: agent(),
+        dir: std::env::temp_dir(),
+        prompt: "Hello".into(),
+        attachments: vec![],
+        resume: None,
+        model: DEFAULT.into(),
+        options: options.iter().map(|(id, value)| ((*id).into(), (*value).into())).collect(),
+        policy: Policy::default(),
+        permission_mode: PermissionMode::Manual,
+    };
+    let mut command = Command::new("sh");
+    command.args(["-c", script]);
+    events(run_command(command, turn).unwrap().2)
+}
+
+#[test]
+fn chosen_options_are_applied_before_the_prompt() {
+    let script = format!(
+        r#"{}
+        IFS= read -r line
+        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","configOptions":[{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"low","options":[{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}},{{"id":"only","type":"select","currentValue":"x","options":[{{"value":"x","name":"X"}}]}}]}}}}'
+        IFS= read -r line
+        case "$line" in *'"method":"session/set_config_option"'*'"configId":"effort"'*'"value":"high"'*) ;; *) exit 1 ;; esac
+        echo '{{"jsonrpc":"2.0","id":5,"result":{{"configOptions":[{{"id":"effort","name":"Effort","type":"select","currentValue":"high","options":[{{"value":"low","name":"Low"}},{{"value":"high","name":"High"}}]}}]}}}}'
+        IFS= read -r line
+        case "$line" in *'"method":"session/prompt"'*) ;; *) exit 1 ;; esac
+        echo '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+        "#,
+        start("{}")
+    );
+    let received = with_options(&script, &[("effort", "high"), ("gone", "1")]);
+    let options: Vec<_> = received.iter().filter_map(|event| match event {
+        AgentEvent::Options(options) => Some(options),
+        _ => None,
+    }).collect();
+    assert_eq!(options[0].len(), 2);
+    assert_eq!((options[0][0].name.as_str(), options[0][0].current.as_str()), ("Effort", "low"));
+    assert_eq!(options[0][0].role, Some(kiln_core::OptionRole::Reasoning));
+    assert_eq!(options.last().unwrap()[0].current, "high");
+    assert_eq!(received.last(), Some(&AgentEvent::Done { error: None }));
+}
+
+#[test]
+fn session_modes_are_an_option_set_through_set_mode() {
+    let script = format!(
+        r#"{}
+        IFS= read -r line
+        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","modes":{{"currentModeId":"ask","availableModes":[{{"id":"ask","name":"Ask"}},{{"id":"code","name":"Code"}}]}}}}}}'
+        IFS= read -r line
+        case "$line" in *'"method":"session/set_mode"'*'"modeId":"code"'*) ;; *) exit 1 ;; esac
+        echo '{{"jsonrpc":"2.0","id":5,"result":{{}}}}'
+        IFS= read -r line
+        case "$line" in *'"method":"session/prompt"'*) ;; *) exit 1 ;; esac
+        echo '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+        "#,
+        start("{}")
+    );
+    let received = with_options(&script, &[(options::SESSION_MODE, "code")]);
+    let last = received.iter().rev().find_map(|event| match event {
+        AgentEvent::Options(options) => Some(options),
+        _ => None,
+    });
+    assert_eq!(last.map(|options| options[0].current.as_str()), Some("code"));
+    assert_eq!(received.last(), Some(&AgentEvent::Done { error: None }));
+}
+
+#[test]
+fn a_refused_option_is_a_notice_not_a_failure() {
+    let script = format!(
+        r#"{}
+        IFS= read -r line
+        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s","configOptions":[{{"id":"mode","name":"Mode","type":"select","currentValue":"a","options":[{{"value":"a","name":"A"}},{{"value":"b","name":"B"}}]}}]}}}}'
+        IFS= read -r line
+        echo '{{"jsonrpc":"2.0","id":5,"error":{{"code":-32602,"message":"locked"}}}}'
+        IFS= read -r line
+        case "$line" in *'"method":"session/prompt"'*) ;; *) exit 1 ;; esac
+        echo '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+        "#,
+        start("{}")
+    );
+    let received = with_options(&script, &[("mode", "b")]);
+    assert!(received.contains(&AgentEvent::Notice("Dev Agent kept its own setting for Mode: locked".into())));
+    assert_eq!(received.last(), Some(&AgentEvent::Done { error: None }));
 }

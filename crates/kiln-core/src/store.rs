@@ -3,7 +3,7 @@ mod message;
 mod shared;
 mod thread;
 
-pub use agent::{Agent, Effort, Model, ModelChoice, OPENCODE_DEFAULT_MODEL};
+pub use agent::{Agent, Effort, Model, ModelChoice, OptionChoice, OptionKind, OptionRole, ProviderOption, OPENCODE_DEFAULT_MODEL};
 pub use message::{Attachment, AttachmentContent, Message, Part, Prompt, Quote, Role, QUOTE_COMMENT_LIMIT, QUOTE_CONTEXT, QUOTE_TEXT_LIMIT};
 pub use shared::Shared;
 pub use thread::{ContextUsage, Status, Thread, CONTINUE_PROMPT, NEW_THREAD_TITLE};
@@ -449,6 +449,8 @@ impl Store {
             }
             source.reported_model = None;
             source.choices.clear();
+            source.options.clear();
+            source.option_values.clear();
             source.effort = None;
             source.handoff = !source.messages.is_empty() || !source.inherited.is_empty();
         }
@@ -474,6 +476,19 @@ impl Store {
         }
         thread.effort = Some(effort);
         self.last_effort = Some(effort);
+        true
+    }
+
+    /// Choose `value` for the provider option `option` of thread `id`, from
+    /// the next turn. False when the provider does not offer it.
+    pub fn select_option(&mut self, id: u64, option: &str, value: &str) -> bool {
+        let Some(thread) = self.thread_mut(id) else { return false };
+        let offered = thread.options.iter().any(|known| known.id == option && known.accepts(value));
+        if !offered || thread.option_value(option) == Some(value) {
+            return false;
+        }
+        thread.option_values.retain(|(known, _)| known != option);
+        thread.option_values.push((option.to_owned(), value.to_owned()));
         true
     }
 

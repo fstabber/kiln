@@ -433,7 +433,7 @@ impl Workspace {
                     self.open_picker(workspace::Menu::Model { agent }, window, cx);
                 }
             }
-            Command::PickEffort => self.open_picker(workspace::Menu::Effort, window, cx),
+            Command::PickEffort => self.open_model_column(window, cx),
             Command::PickPermissions => self.open_picker(workspace::Menu::Permissions, window, cx),
             Command::PickCheckout => self.open_picker(workspace::Menu::Checkout, window, cx),
             Command::PickBranch => self.open_picker(workspace::Menu::Branch, window, cx),

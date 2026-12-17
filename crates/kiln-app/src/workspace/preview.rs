@@ -102,11 +102,52 @@ impl Workspace {
                 if let Some(id) = self.selected { self.rebuild_transcript(id); }
             }
             Action::Permissions => self.menu = Some(Menu::Permissions),
+            Action::AcpOptions => {
+                let id = self.selected.ok_or("acp_options needs a conversation scene")?;
+                self.preview_acp_agents();
+                let agent = Agent::Acp(kiln_core::acp::AcpId(1));
+                let value = |id: &str, name: &str| ModelChoice { id: id.into(), name: name.into() };
+                let choice = |id: &str, name: &str, description: Option<&str>| kiln_core::OptionChoice {
+                    id: id.into(), name: name.into(), description: description.map(Into::into),
+                };
+                let thread = self.store.thread_mut(id).ok_or("acp_options needs a thread")?;
+                thread.agent = agent;
+                thread.model = Some(agent.default_model().into());
+                thread.choices = vec![value("dev-large", "Dev Large"), value("dev-small", "Dev Small")];
+                thread.reported_model = Some("dev-large".into());
+                thread.options = vec![
+                    kiln_core::ProviderOption {
+                        id: "thinking".into(), name: "Thinking".into(), description: None,
+                        kind: kiln_core::OptionKind::Select, role: Some(kiln_core::OptionRole::Reasoning), current: "medium".into(),
+                        values: vec![choice("low", "Low", None), choice("medium", "Medium", None), choice("high", "High", None)],
+                    },
+                    kiln_core::ProviderOption {
+                        id: "mode".into(), name: "Mode".into(), description: None,
+                        kind: kiln_core::OptionKind::Select, role: Some(kiln_core::OptionRole::Mode), current: "ask".into(),
+                        values: vec![
+                            choice("ask", "Ask", Some("Answers questions without changing files")),
+                            choice("architect", "Architect", Some("Plans changes before making them")),
+                            choice("code", "Code", Some("Edits files and runs commands")),
+                        ],
+                    },
+                    kiln_core::ProviderOption {
+                        id: "plan".into(), name: "Plan before acting".into(), description: None,
+                        kind: kiln_core::OptionKind::Toggle, role: None, current: "true".into(), values: vec![],
+                    },
+                ];
+                thread.option_values = vec![("mode".into(), "code".into())];
+                thread.permission_mode = kiln_core::policy::PermissionMode::Manual;
+                self.menu = Some(Menu::Model { agent });
+                self.preview_model_column(Some(1), cx);
+            }
             Action::Effort { down } => {
-                self.menu = Some(Menu::Effort);
-                self.reset_menu_highlight();
-                let count = self.menu_choices().len().max(1);
-                self.menu_highlight = (self.menu_highlight + down) % count;
+                let id = self.selected.ok_or("effort needs a conversation scene")?;
+                let agent = self.store.thread(id).ok_or("effort needs a thread")?.agent;
+                self.menu = Some(Menu::Model { agent });
+                self.preview_model_column(None, cx);
+                for _ in 0..*down {
+                    self.move_in_model_column(1, cx);
+                }
             }
             Action::Models { search, antigravity: true } => {
                 let id = self.selected.ok_or("models needs a conversation scene")?;

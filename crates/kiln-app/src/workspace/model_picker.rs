@@ -304,6 +304,8 @@ impl Workspace {
 
     /// The model menu just opened: start a fresh search on the chosen model.
     pub(super) fn model_menu_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_column = None;
+        self.option_menu = None;
         self.model_search.update(cx, |input, cx| input.clear(cx));
         self.model_highlight.set(FIRST_MATCH);
         self.model_reveal.set(true);
@@ -500,7 +502,10 @@ impl Workspace {
         let button = self.footer_button("model-picker", state, cx)
             .tooltip(crate::tooltip::tip(format!("Model · {}", crate::commands::hint("shift-m")), theme))
             .child(agent_icon(thread.agent, 13., theme.text))
-            .child(div().font_weight(FontWeight::MEDIUM).child(self.thread_model_name(thread)));
+            .child(div().font_weight(FontWeight::MEDIUM).child(self.thread_model_name(thread)))
+            .when_some(super::model_column::reasoning_word(thread), |d, word| {
+                d.child(div().max_w(px(96.)).truncate().text_color(theme.muted).child(word))
+            });
         if self.menu != Some(state) {
             return self.footer_picker(button, None, window, cx);
         }
@@ -621,10 +626,12 @@ impl Workspace {
             }
             _ => None,
         });
+        let column = thread.filter(|thread| for_thread && thread.agent == agent).and_then(|thread| self.model_column(thread, cx));
         let footer = div().flex().items_center().gap_3().h(px(30.)).px_3().flex_shrink_0()
             .border_t_1().border_color(theme.border).text_xs().text_color(theme.muted)
             .child("↑↓ move")
             .child("Enter choose")
+            .when(column.is_some(), |d| d.child(if self.model_column.is_some() { "Tab models" } else { "Tab options" }))
             .child("Esc close")
             .child(div().flex_1())
             .when_some(switching, |d, thread| d.child(div().text_color(theme.warn).child(if thread.status == Status::Running {
@@ -636,12 +643,23 @@ impl Workspace {
                 d.child(div().max_w(px(260.)).truncate().font_family("monospace").child(id))
             }));
 
-        self.menu_surface("model-menu").w(px(PICKER_WIDTH)).p_0().overflow_hidden()
+        let width = PICKER_WIDTH + if column.is_some() { super::model_column::COLUMN_WIDTH } else { 0. };
+        self.menu_surface("model-menu").w(px(width)).p_0().overflow_hidden()
             .key_context("ModelPicker")
-            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_model_highlight(-1, cx)))
-            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_model_highlight(1, cx)))
+            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| if !this.move_in_model_column(-1, cx) { this.move_model_highlight(-1, cx) }))
+            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| if !this.move_in_model_column(1, cx) { this.move_model_highlight(1, cx) }))
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                let plain = ev.keystroke.modifiers == Default::default();
+                match ev.keystroke.key.as_str() {
+                    "tab" if plain && !ev.is_held && this.toggle_model_column(cx) => cx.stop_propagation(),
+                    "escape" if !ev.is_held && this.close_option_menu(cx) => cx.stop_propagation(),
+                    _ => {}
+                }
+            }))
             .child(search)
-            .child(div().flex().h(list_height).child(rail).child(div().flex_1().min_w_0().h_full().child(list)))
+            .child(div().flex().h(list_height)
+                .child(rail).child(div().flex_1().min_w_0().h_full().child(list))
+                .children(column))
             .child(footer)
     }
 

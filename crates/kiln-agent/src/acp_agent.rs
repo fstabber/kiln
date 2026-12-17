@@ -10,7 +10,7 @@ use crate::process::{self, PipeWriter, Process};
 use crate::{AgentEvent, ApprovalRequest};
 use kiln_core::acp::AcpAgent;
 use kiln_core::policy::{Decision, PermissionMode, Policy};
-use kiln_core::{Agent, Attachment};
+use kiln_core::{Agent, Attachment, ProviderOption};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader};
@@ -24,6 +24,7 @@ const INIT: u64 = 1;
 const SESSION: u64 = 2;
 const MODEL: u64 = 3;
 const PROMPT: u64 = 4;
+const OPTION: u64 = 5;
 
 /// The only protocol version Kiln speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -38,6 +39,8 @@ pub struct Turn {
     pub attachments: Vec<Attachment>,
     pub resume: Option<String>,
     pub model: String,
+    /// Values the user chose for the agent's other options, by option id.
+    pub options: Vec<(String, String)>,
     pub policy: Policy,
     pub permission_mode: PermissionMode,
 }
@@ -165,20 +168,39 @@ fn model_option(options: &[Value]) -> Option<&str> {
         .and_then(|option| option["id"].as_str())
 }
 
-/// What the session reported about its models: the config option to set,
-/// the choices, and the current one. Agents report models either way.
+/// What the session reported about its models and other options, and the
+/// setup still to do before the prompt. Agents report models either as a
+/// config option or as a model list, and modes either as a config option or
+/// as session modes.
 #[derive(Default)]
 struct Models {
     options: Vec<Value>,
     /// Model ids listed under the session's `models` field.
     listed: Vec<String>,
+    /// The session's `modes`, for agents that report no mode config option.
+    modes: Option<Value>,
+    /// The model is selected, or needs no selecting.
+    model_set: bool,
+    /// How many of the turn's chosen options have been tried.
+    tried: usize,
+    /// The session mode just requested; session/set_mode answers with nothing.
+    pending_mode: Option<String>,
 }
 
 impl Models {
     /// Take what `payload` reports and tell the thread.
     fn update(&mut self, payload: &Value, emit: &impl Fn(AgentEvent) -> io::Result<()>) -> io::Result<()> {
+        if payload["modes"].is_object() {
+            self.modes = Some(payload["modes"].clone());
+        }
+        let reported = payload["configOptions"].is_array() || payload["modes"].is_object();
         if let Some(options) = payload["configOptions"].as_array() {
             self.options.clone_from(options);
+        }
+        if reported {
+            emit(AgentEvent::Options(self.other_options()))?;
+        }
+        if payload["configOptions"].is_array() {
             if let Some(id) = model_option(&self.options) {
                 emit(AgentEvent::Models(acp::config_choices(&self.options, id)))?;
                 if let Some(model) = acp::config_value(&self.options, id) {
@@ -202,6 +224,53 @@ impl Models {
             }
         }
         Ok(())
+    }
+
+    /// The agent's options besides the model, as the thread shows them.
+    fn other_options(&self) -> Vec<ProviderOption> {
+        options::describe(&self.options, model_option(&self.options), self.modes.as_ref())
+    }
+
+    /// A mode the agent switched to on its own.
+    fn mode_changed(&mut self, mode: &str, emit: &impl Fn(AgentEvent) -> io::Result<()>) -> io::Result<()> {
+        if let Some(modes) = &mut self.modes {
+            modes["currentModeId"] = json!(mode);
+            emit(AgentEvent::Options(self.other_options()))?;
+        }
+        Ok(())
+    }
+
+    /// The next request that sets the session up as the turn asks, or `None`
+    /// once it is ready for the prompt.
+    fn next_setup(&mut self, session: &str, turn: &Turn) -> io::Result<Option<Value>> {
+        if !self.model_set {
+            self.model_set = true;
+            if turn.model != Agent::Acp(turn.agent.id).default_model() {
+                if let Some(select) = self.select(session, &turn.model).map_err(io::Error::other)? {
+                    return Ok(Some(select));
+                }
+            }
+        }
+        while let Some((id, value)) = turn.options.get(self.tried) {
+            self.tried += 1;
+            let offered = self.other_options();
+            let Some(option) = offered.iter().find(|option| &option.id == id) else { continue };
+            if &option.current == value || !option.accepts(value) {
+                continue;
+            }
+            if id == options::SESSION_MODE {
+                self.pending_mode = Some(value.clone());
+            }
+            return Ok(Some(options::set(OPTION, session, option, value)));
+        }
+        Ok(None)
+    }
+
+    /// The name of the option the last setup request changed.
+    fn last_tried(&self, turn: &Turn) -> Option<String> {
+        let (id, _) = turn.options.get(self.tried.checked_sub(1)?)?;
+        let name = self.other_options().into_iter().find(|option| &option.id == id).map(|option| option.name);
+        Some(name.unwrap_or_else(|| id.clone()))
     }
 
     /// The request that selects `model`, `None` when it is selected already,
@@ -278,9 +347,18 @@ fn drive(
             }
             continue;
         }
-        let Some(id @ (INIT | SESSION | MODEL | PROMPT)) = message["id"].as_u64() else {
+        let Some(id @ (INIT | SESSION | MODEL | PROMPT | OPTION)) = message["id"].as_u64() else {
             continue;
         };
+        if let (OPTION, Some(error)) = (id, message.get("error")) {
+            // An option the agent refuses is not worth failing the turn over.
+            models.pending_mode = None;
+            let option = models.last_tried(turn).unwrap_or_else(|| "an option".into());
+            let why = error["message"].as_str().unwrap_or("no reason given");
+            emit(AgentEvent::Notice(format!("{name} kept its own setting for {option}: {why}")))?;
+            setup_or_prompt(wire, &session, keep, turn, &mut models, &prompt, emit)?;
+            continue;
+        }
         if let Some(error) = message.get("error") {
             flush(&mut reply, emit)?;
             return Err(io::Error::other(error_text(name, id, error)));
@@ -332,19 +410,19 @@ fn drive(
                     return Err(io::Error::other(format!("{name} did not start a session")));
                 }
                 models.update(response, emit)?;
-                if turn.model == Agent::Acp(turn.agent.id).default_model() {
-                    send_prompt(wire, &session, keep, turn, &prompt, emit)?;
-                } else {
-                    match models.select(&session, &turn.model).map_err(io::Error::other)? {
-                        Some(select) => wire.send(select)?,
-                        None => send_prompt(wire, &session, keep, turn, &prompt, emit)?,
-                    }
-                }
+                setup_or_prompt(wire, &session, keep, turn, &mut models, &prompt, emit)?;
             }
             MODEL => {
                 models.update(response, emit)?;
                 emit(AgentEvent::Model(turn.model.clone()))?;
-                send_prompt(wire, &session, keep, turn, &prompt, emit)?;
+                setup_or_prompt(wire, &session, keep, turn, &mut models, &prompt, emit)?;
+            }
+            OPTION => {
+                if let Some(mode) = models.pending_mode.take() {
+                    models.mode_changed(&mode, emit)?;
+                }
+                models.update(response, emit)?;
+                setup_or_prompt(wire, &session, keep, turn, &mut models, &prompt, emit)?;
             }
             PROMPT => {
                 flush(&mut reply, emit)?;
@@ -394,6 +472,11 @@ fn update(
         }
         Some("available_commands_update") => emit(AgentEvent::Commands(crate::commands::acp_commands(update)))?,
         Some("config_option_update") => models.update(update, emit)?,
+        Some("current_mode_update") => {
+            if let Some(mode) = update["currentModeId"].as_str() {
+                models.mode_changed(mode, emit)?;
+            }
+        }
         Some("tool_call" | "tool_call_update") => {
             if let Some(id) = update["toolCallId"].as_str() {
                 // A message after a tool call is a new message.
@@ -417,6 +500,22 @@ fn update(
         _ => {}
     }
     Ok(())
+}
+
+/// Send the next setup request, or the prompt once there is none.
+fn setup_or_prompt(
+    wire: &Client,
+    session: &str,
+    keep: bool,
+    turn: &Turn,
+    models: &mut Models,
+    prompt: &[Value],
+    emit: &impl Fn(AgentEvent) -> io::Result<()>,
+) -> io::Result<()> {
+    match models.next_setup(session, turn)? {
+        Some(setup) => wire.send(setup),
+        None => send_prompt(wire, session, keep, turn, prompt, emit),
+    }
 }
 
 fn flush(reply: &mut String, emit: &impl Fn(AgentEvent) -> io::Result<()>) -> io::Result<()> {
@@ -544,6 +643,8 @@ fn check_command(mut command: Command) -> Result<Report, String> {
     }
     Report::from_initialize(&answer["result"])
 }
+
+mod options;
 
 #[cfg(all(test, unix))]
 mod tests;

@@ -1491,6 +1491,7 @@ fn apply(inner: &mut Inner, id: u64, event: AgentEvent) {
         }
         AgentEvent::Model(model) => thread.reported_model = Some(model),
         AgentEvent::Models(choices) => thread.choices = choices,
+        AgentEvent::Options(options) => thread.options = options,
         AgentEvent::PermissionMode(mode) => {
             if mode != thread.permission_mode {
                 thread.messages.push(Message::notice(format!(

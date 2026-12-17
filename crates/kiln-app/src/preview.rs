@@ -87,8 +87,11 @@ pub(crate) enum Action {
     Always,
     /// Open the shown thread's Permissions menu.
     Permissions,
-    /// Open the shown thread's reasoning effort menu, with the highlight
-    /// moved `down` rows from the current effort as the arrow keys do.
+    /// Move the shown thread to a sample local ACP agent with reasoning, mode
+    /// and on/off options, and open the model picker with the mode's values shown.
+    AcpOptions,
+    /// Open the model picker with the keyboard in its reasoning column, moved
+    /// `down` rows from the current level as the arrow keys do.
     Effort {
         #[serde(default)]
         down: usize,

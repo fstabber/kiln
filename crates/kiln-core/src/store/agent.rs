@@ -188,6 +188,72 @@ pub struct ModelChoice {
     pub name: String,
 }
 
+/// A setting the provider offers for its session besides the model, such
+/// as a mode or a reasoning level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderOption {
+    /// How the provider names the option when it is set.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub kind: OptionKind,
+    /// What the option is for, when Kiln shows it in a place of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<OptionRole>,
+    /// The provider's value now: a choice's id, or `true` or `false` for a toggle.
+    pub current: String,
+    /// The choices of a select; empty for a toggle.
+    #[serde(default)]
+    pub values: Vec<OptionChoice>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    #[default]
+    Select,
+    Toggle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionRole {
+    /// How much the model reasons; shown with the model's reasoning levels.
+    Reasoning,
+    /// The agent's session mode.
+    Mode,
+}
+
+/// One value of a select option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl ProviderOption {
+    /// Whether `value` is one the option accepts.
+    pub fn accepts(&self, value: &str) -> bool {
+        match self.kind {
+            OptionKind::Toggle => matches!(value, "true" | "false"),
+            OptionKind::Select => self.values.iter().any(|choice| choice.id == value),
+        }
+    }
+
+    /// How `value` reads: its choice's name, or On and Off for a toggle.
+    pub fn value_name<'a>(&'a self, value: &'a str) -> &'a str {
+        match (self.kind, value) {
+            (OptionKind::Toggle, "true") => "On",
+            (OptionKind::Toggle, _) => "Off",
+            _ => self.values.iter().find(|choice| choice.id == value).map_or(value, |choice| choice.name.as_str()),
+        }
+    }
+}
+
 /// How much the model reasons before it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
