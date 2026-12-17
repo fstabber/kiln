@@ -59,8 +59,12 @@ impl Workspace {
     }
 
     /// The last check found no tool for `agent`. False while it is unknown.
+    /// A configured ACP agent is missing while it is off or removed.
     pub(crate) fn provider_missing(&self, agent: Agent) -> bool {
-        matches!(self.providers.found[index(agent)], Some(None))
+        match agent {
+            Agent::Acp(id) => !kiln_core::acp::get(id).is_some_and(|agent| agent.enabled),
+            _ => matches!(self.providers.found[index(agent)], Some(None)),
+        }
     }
 
     /// The provider a new thread starts with: the last one chosen, unless it is
@@ -70,7 +74,7 @@ impl Workspace {
         if !self.provider_missing(last) {
             return last;
         }
-        Agent::ALL.into_iter().find(|agent| !self.provider_missing(*agent)).unwrap_or(last)
+        Agent::available().into_iter().find(|agent| !self.provider_missing(*agent)).unwrap_or(last)
     }
 
     #[cfg(feature = "preview")]
@@ -95,6 +99,7 @@ impl Workspace {
                 version: Some("1.5.29".into()),
             })),
         ];
+        self.preview_acp_agents();
         self.settings_modal = Some(super::SettingsModal {
             focus: cx.focus_handle(),
             previous_focus: None,
@@ -163,6 +168,7 @@ impl Workspace {
         };
         let lead = row_tile(theme).child(agent_icon(agent, 15., theme.text));
         let sign_in = match agent {
+            Agent::Acp(_) => None,
             Agent::OpenCode => Some("Uses the providers you signed in to with `opencode auth login`."),
             Agent::Antigravity => Some("Uses the account configured in the Antigravity CLI. Requires an eligible account."),
             _ => None,
@@ -259,8 +265,9 @@ impl Workspace {
     }
 }
 
+/// Where a built-in provider is in `Agent::ALL`.
 fn index(agent: Agent) -> usize {
-    Agent::ALL.iter().position(|a| *a == agent).unwrap_or(0)
+    Agent::ALL.iter().position(|a| *a == agent).expect("a built-in provider")
 }
 
 /// Install commands for `agent` on this system, most direct first, and the
@@ -311,6 +318,8 @@ fn install(agent: Agent) -> (&'static [Step], &'static str) {
             },
             "https://opencode.ai/docs/",
         ),
+        // Configured by the user, not installed by Kiln.
+        Agent::Acp(_) => (&[], "https://agentclientprotocol.com/"),
     }
 }
 

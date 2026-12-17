@@ -47,7 +47,7 @@ impl Workspace {
         let Some(key) = self.command_key(id) else { return };
         // OpenCode lists its commands only to a session, so they come with its
         // turns. Previews start no provider.
-        if matches!(key.0, Agent::OpenCode | Agent::Antigravity) || cfg!(feature = "preview") {
+        if matches!(key.0, Agent::OpenCode | Agent::Antigravity | Agent::Acp(_)) || cfg!(feature = "preview") {
             return;
         }
         if let Some(list) = self.command_lists.get(&key) {

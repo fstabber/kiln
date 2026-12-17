@@ -48,7 +48,7 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity, Window,
 };
 use kiln_agent::{
-    antigravity, claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
+    acp_agent, antigravity, claude, codex, opencode, process::Process, project, worktree, AgentEvent, ApprovalId,
     ApprovalRequest, Client,
 };
 use kiln_core::goal as goals;
@@ -218,6 +218,8 @@ pub struct Workspace {
     pub(crate) usage: crate::settings::usage::UsageState,
     /// Which providers' tools are installed, checked in the background at start.
     pub(crate) providers: crate::settings::providers::ProvidersState,
+    /// The Local ACP agents settings: checks and the form.
+    pub(crate) acp: crate::settings::acp::AcpState,
     /// OpenCode's models for its picker, read the first time it is needed.
     pub(crate) opencode_models: Option<Result<Vec<ModelChoice>, String>>,
     pub(crate) opencode_models_load: Option<Task<()>>,
@@ -476,6 +478,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        kiln_core::acp::configure(&store.settings.acp_agents);
+        let acp = crate::settings::acp::AcpState::new(window, cx);
         cx.on_app_quit(|this, cx| {
             this.close_terminals(cx);
             this.pause_for_quit();
@@ -732,6 +736,7 @@ impl Workspace {
             spelling: Default::default(),
             usage: Default::default(),
             providers: Default::default(),
+            acp,
             opencode_models: None,
             opencode_models_load: None,
             antigravity_models: None,
@@ -1430,7 +1435,7 @@ impl Workspace {
         }
         let Some(thread) = self.store.thread(id) else { return };
         let (running, agent) = (thread.status == Status::Running, thread.agent);
-        if let Some(command) = goals::parse_command(&prompt.body).filter(|_| agent != Agent::Antigravity) {
+        if let Some(command) = goals::parse_command(&prompt.body).filter(|_| agent.supports_goals()) {
             self.goal_command(id, command, cx);
             return;
         }
@@ -1763,7 +1768,7 @@ impl Workspace {
         let project_dir = self.store.project_dir_of(id);
         let scratch_dir = self.scratch_dir(id);
         let Some(thread) = self.store.thread_mut(id) else { return false };
-        if thread.status == Status::Running || thread.session_id.is_none() || thread.handoff {
+        if thread.status == Status::Running || thread.session_id.is_none() || thread.handoff || !thread.agent.compacts() {
             return false;
         }
         let dir = match project_dir {
@@ -1885,6 +1890,10 @@ impl Workspace {
                 effort, permission_mode, policy, compact,
                 goal: match run { Run::Goal(command) => Some(command), _ => None },
             }),
+            Agent::Acp(_) if compact => Err(std::io::Error::other("this agent cannot compact its context")),
+            Agent::Acp(acp) => acp_agent::configured(acp).and_then(|agent| acp_agent::run(acp_agent::Turn {
+                agent, dir: dir.clone(), prompt, attachments, resume, model: model.to_owned(), policy, permission_mode,
+            })),
         };
         cx.notify();
         let (process, client, rx) = match started {
@@ -2572,12 +2581,14 @@ impl Workspace {
                     thread.subscription_limits.retain(|limit| limit.agent != thread.agent);
                     thread.status = Status::Idle;
                 }
+                thread.hand_off_without_session();
             }
             AgentEvent::Stopped => {
                 log::debug!("thread {id}: turn stopped");
                 thread.touch(now());
                 thread.stop_turn();
                 thread.pause_goal_after_stop(now());
+                thread.hand_off_without_session();
             }
         }
     }
@@ -2914,6 +2925,7 @@ pub(crate) fn agent_icon(agent: Agent, size: f32, foreground: gpui::Rgba) -> gpu
         Agent::Antigravity => assets::gemini_icon(size).into_any_element(),
         Agent::OpenCode => svg().path(assets::OPENCODE).flex_shrink_0().size(px(size))
             .text_color(foreground).into_any_element(),
+        Agent::Acp(_) => assets::icon(assets::Icon::Cpu, size).text_color(foreground).into_any_element(),
     }
 }
 
@@ -2947,7 +2959,7 @@ impl Render for Workspace {
         });
         self.update_project_command_terminals(cx);
         let project_input = self.project_actions.editor.iter().flat_map(|editor| [&editor.name, &editor.command, &editor.preview_url]);
-        for input in [&self.input, &self.prefix_input, &self.commit_instructions_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input].into_iter().chain(project_input) {
+        for input in [&self.input, &self.prefix_input, &self.commit_instructions_input, &self.palette_input, &self.answer_input, &self.model_search, &self.rename_input, &self.quote_input, &self.find.input].into_iter().chain(project_input).chain(self.acp.inputs()) {
             input.update(cx, |input, _| {
                 input.colors = text_input::Colors {
                     text: theme.text.into(),

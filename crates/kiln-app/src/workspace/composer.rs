@@ -413,10 +413,13 @@ impl Workspace {
         let id = thread.id;
         let picks = self.menu_choices();
         let mut menu = self.menu_panel("permission-menu", "Permissions for this thread").w(px(300.));
+        let acp = matches!(thread.agent, Agent::Acp(_));
         for &choice in thread.agent.permission_modes() {
             let (key, detail) = match choice {
+                PermissionMode::Manual if acp => ("permissions-manual", "Review what the agent asks to do"),
                 PermissionMode::Manual => ("permissions-manual", "Review approval requests"),
                 PermissionMode::Auto => ("permissions-auto", "Provider reviews actions"),
+                PermissionMode::FullAccess if acp => ("permissions-full", "Allow everything the agent asks"),
                 PermissionMode::FullAccess => ("permissions-full", "Run tools without asking"),
             };
             let (icon, color) = permission_icon(choice, theme);
@@ -429,6 +432,11 @@ impl Workspace {
                     .when(!running, |d| d.cursor_pointer().hover(|h| h.bg(theme.hover))
                         .on_click(cx.listener(move |this, _, window, cx| this.apply_pick(pick.clone(), window, cx)))),
             );
+        }
+        if acp {
+            menu = menu.child(div().px_2().py_1().text_xs().text_color(theme.muted).child(
+                "Kiln does not sandbox this agent. It sees only the requests the agent chooses to send.",
+            ));
         }
         if mode == PermissionMode::Manual {
             menu = menu.child(self.menu_heading("Ask before"));

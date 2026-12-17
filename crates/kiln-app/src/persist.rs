@@ -641,6 +641,9 @@ mod tests {
             branch_prefix: kiln_core::checkout::BranchPrefix::Custom("me".into()),
             fetch: kiln_core::Fetch::Always,
             commit_instructions: "Write in English.".into(),
+            acp_agents: vec![kiln_core::acp::AcpAgent {
+                id: kiln_core::acp::AcpId(2), name: "Dev".into(), program: "dsh".into(), args: vec!["acp".into()], enabled: true,
+            }],
             commit_model: Some(kiln_core::settings::AgentModel {
                 agent: kiln_core::Agent::Claude,
                 model: "claude-haiku-5-5".into(),

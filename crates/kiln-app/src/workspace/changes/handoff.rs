@@ -1,6 +1,6 @@
 use super::*;
 use kiln_agent::changes::{publish, Destination};
-use kiln_agent::{antigravity, claude, codex, opencode, AgentEvent};
+use kiln_agent::{acp_agent, antigravity, claude, codex, opencode, AgentEvent};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::Agent;
 use std::time::Duration;
@@ -995,6 +995,9 @@ impl Writer {
                 compact: false,
                 goal: None,
             }),
+            Agent::Acp(id) => acp_agent::configured(id).and_then(|agent| acp_agent::run(acp_agent::Turn {
+                agent, dir, prompt, attachments: Vec::new(), resume: None, model: self.model, policy, permission_mode: mode,
+            })),
         }
         .map_err(|error| {
             std::io::Error::other(format!("Could not start {}: {error}", self.agent.name()))

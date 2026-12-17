@@ -1,5 +1,6 @@
 //! The workspace's settings dialog.
 
+pub(crate) mod acp;
 pub(crate) mod providers;
 pub(crate) mod spelling;
 mod updates;
@@ -141,7 +142,10 @@ impl Workspace {
     fn show_settings_page(&mut self, cx: &mut Context<Self>) {
         match self.settings_modal.as_ref().map(|modal| modal.page) {
             Some(Page::Usage) => self.refresh_usage_if_stale(cx),
-            Some(Page::Providers) => self.detect_providers(cx),
+            Some(Page::Providers) => {
+                self.detect_providers(cx);
+                self.check_acp_agents(cx);
+            }
             Some(Page::Environments) => self.remote.update(cx, |remote, cx| remote.connect_if_needed(cx)),
             _ => {}
         }
@@ -810,6 +814,11 @@ impl Workspace {
                                             theme,
                                             "Agent tools",
                                             self.provider_settings(cx),
+                                        ))
+                                        .child(settings_section(
+                                            theme,
+                                            "Local ACP agents",
+                                            self.acp_settings(cx),
                                         )),
                                     Page::Projects => d
                                         .child(settings_card(theme, [projects, prefix, fetch, commit_model, commit_instructions]))

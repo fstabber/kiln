@@ -242,7 +242,7 @@ impl Workspace {
             .children(self.usage_providers().into_iter().map(|agent| {
                 let on = !usage.hidden.contains(&agent);
                 let last = on && self.usage_providers().into_iter().filter(|a| !usage.hidden.contains(a)).count() == 1;
-                rail_item(("usage-agent", agent as usize), theme, false)
+                rail_item(SharedString::from(format!("usage-agent-{}", agent.label())), theme, false)
                     .text_color(if on { theme.text } else { theme.muted })
                     .when(last, |d| d.tooltip(tip("At least one provider stays included", theme)))
                     .child(agent_icon(agent, 14., theme.text))
@@ -301,7 +301,7 @@ impl Workspace {
                 let footer = match agent {
                     Agent::Claude => claude_resets(theme),
                     Agent::Codex => self.codex_resets(resets, now, cx),
-                    Agent::OpenCode | Agent::Antigravity => div().into_any_element(),
+                    Agent::OpenCode | Agent::Antigravity | Agent::Acp(_) => div().into_any_element(),
                 };
                 div().flex().flex_col().flex_1().min_w(px(360.)).max_w_full().overflow_hidden()
                     .rounded(px(12.)).border_1().border_color(theme.border).bg(theme.card)
@@ -902,7 +902,7 @@ fn agent_color(theme: Theme, agent: Agent) -> Rgba {
     match agent {
         Agent::Claude => theme.accent,
         Agent::Codex => theme.text,
-        Agent::OpenCode | Agent::Antigravity => theme.muted,
+        Agent::OpenCode | Agent::Antigravity | Agent::Acp(_) => theme.muted,
     }
 }
 

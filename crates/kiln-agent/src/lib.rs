@@ -1,6 +1,7 @@
 //! Adapters that run coding agents as local child processes.
 
 mod acp;
+pub mod acp_agent;
 pub mod antigravity;
 pub mod browser;
 pub mod changes;
@@ -205,6 +206,7 @@ pub enum Client {
     Codex(codex::Client),
     OpenCode(opencode::Client),
     Antigravity(antigravity::Client),
+    Acp(acp_agent::Client),
 }
 
 impl Client {
@@ -214,6 +216,7 @@ impl Client {
             Client::Codex(client) => client.respond(request, allow),
             Client::OpenCode(client) => client.respond(request, allow),
             Client::Antigravity(client) => client.respond(request, allow),
+            Client::Acp(client) => client.respond(request, allow),
         }
     }
 
@@ -225,6 +228,7 @@ impl Client {
             Client::Codex(client) => client.answer_questions(request, answers),
             Client::OpenCode(client) => client.answer_questions(request, answers),
             Client::Antigravity(client) => client.answer(request, answers),
+            Client::Acp(client) => client.answer(request, answers),
         }
     }
 
@@ -235,6 +239,7 @@ impl Client {
             Client::Codex(client) => client.steer_with(text, attachments),
             Client::OpenCode(client) => client.steer_with(text, attachments),
             Client::Antigravity(_) => Err(io::Error::other("Queue a follow-up until the Antigravity turn ends")),
+            Client::Acp(_) => Err(io::Error::other("Queue a follow-up until the agent's turn ends")),
         }
     }
 
@@ -246,6 +251,7 @@ impl Client {
             Client::Codex(client) => client.steer_queued(text, attachments),
             Client::OpenCode(client) => client.steer_queued(text, attachments),
             Client::Antigravity(_) => Err(io::Error::other("Antigravity follow-ups run after the current turn")),
+            Client::Acp(_) => Err(io::Error::other("Follow-ups to this agent run after the current turn")),
         }
     }
 
@@ -256,6 +262,7 @@ impl Client {
             Client::Codex(client) => client.stop_background(id),
             Client::OpenCode(client) => client.stop_background(id),
             Client::Antigravity(_) => Err(io::Error::other("Stop the Antigravity turn to interrupt its tools")),
+            Client::Acp(_) => Err(io::Error::other("Stop the agent's turn to interrupt its tools")),
         }
     }
 
@@ -273,7 +280,7 @@ impl Client {
         match self {
             Client::Codex(client) => client.goal(command, queued),
             Client::OpenCode(client) => client.goal(command, queued),
-            Client::Claude(_) | Client::Antigravity(_) => {
+            Client::Claude(_) | Client::Antigravity(_) | Client::Acp(_) => {
                 Err(io::Error::other("this agent cannot change its goal while it works; stop the turn first"))
             }
         }
@@ -286,6 +293,7 @@ impl Client {
             Client::Codex(client) => client.stop(process),
             Client::OpenCode(client) => client.stop(process),
             Client::Antigravity(client) => client.stop(process),
+            Client::Acp(client) => client.stop(process),
         }
     }
 }

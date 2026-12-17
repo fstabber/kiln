@@ -225,6 +225,14 @@ impl Thread {
         self.handoff = !self.messages.is_empty() || !self.inherited.is_empty();
     }
 
+    /// After a turn: an ACP agent that kept no session it can pick up again
+    /// gets the conversation as a recap with the next turn.
+    pub fn hand_off_without_session(&mut self) {
+        if matches!(self.agent, Agent::Acp(_)) && self.session_id.is_none() && !self.messages.is_empty() {
+            self.handoff = true;
+        }
+    }
+
     /// Model the next turn runs with.
     pub fn model(&self) -> &str {
         self.model.as_deref().unwrap_or(self.agent.default_model())
@@ -234,7 +242,7 @@ impl Thread {
     /// selection while still showing which model it reported for the session.
     pub fn display_model(&self) -> &str {
         let model = self.model();
-        if self.agent == Agent::Antigravity && model == self.agent.default_model() {
+        if self.agent.follows_agent_model() && model == self.agent.default_model() {
             if let Some(reported) = self.reported_model.as_deref()
                 .filter(|&id| self.choices.iter().any(|choice| choice.id == id))
             {

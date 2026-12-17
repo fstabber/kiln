@@ -23,6 +23,8 @@ Install and sign in to the CLI for the agent you want to use and make sure it is
 
 Antigravity uses the official [Antigravity CLI](https://antigravity.google/docs/cli/acp/). Install a version with ACP, sandboxing, and the telemetry opt-out. The CLI handles sign-in and checks account eligibility. Select **Antigravity** in the model picker to load and choose from the models available to your account. Antigravity's own permission rules determine which actions require approval. Its account and plan restrictions apply when using the CLI through Kiln. [Google Antigravity Terms](https://antigravity.google/terms/)
 
+To use another agent that speaks the Agent Client Protocol, add it under **Settings → Providers → Local ACP agents**. See [local ACP agents](docs/acp-agents.md).
+
 The command palette (`Cmd+K`, or `Ctrl+K` on Windows and Linux) lists every command. See [keyboard shortcuts](docs/shortcuts.md) for the full set.
 Use [project commands](docs/project-commands.md) to set up worktrees and run builds, tests, and dev servers from Kiln.
 
@@ -38,6 +40,7 @@ To keep agents working while your computer sleeps, run [Kiln Server](docs/server
 - Kiln disables Claude Code telemetry and non-essential traffic, and Codex analytics and feedback. Agents still send prompts and the context they read to their model providers.
 - Kiln starts Antigravity with optional telemetry disabled and its terminal sandbox enabled. Google still processes interactions to provide and safeguard the service. [Antigravity data policy](https://antigravity.google/terms/)
 - Kiln turns off OpenCode's update checks and automatic session sharing. OpenCode still sends your prompts and the context it reads to the providers you signed in to.
+- Local ACP agents run only the command you enter. Kiln does not download them, look them up in a registry, or sandbox them.
 
 ## Building from source
 

@@ -3,7 +3,8 @@ use serde_json::{json, Map, Value};
 use std::io;
 
 /// The composer can render strings and single- or multiple-choice fields.
-pub(super) fn request(message: &Value, session: &str) -> Option<ApprovalRequest> {
+/// `provider` names the agent asking.
+pub(crate) fn request(message: &Value, session: &str, provider: &str) -> Option<ApprovalRequest> {
     let params = &message["params"];
     if session.is_empty() || params["sessionId"] != session || params["mode"] != "form" {
         return None;
@@ -65,7 +66,7 @@ pub(super) fn request(message: &Value, session: &str) -> Option<ApprovalRequest>
     }
     Some(ApprovalRequest {
         id: ApprovalId(message["id"].clone()),
-        tool: "Antigravity question".into(),
+        tool: format!("{provider} question"),
         summary: params["message"].as_str().unwrap_or_default().into(),
         questions,
         needs: vec![],
@@ -73,19 +74,19 @@ pub(super) fn request(message: &Value, session: &str) -> Option<ApprovalRequest>
     })
 }
 
-pub(super) fn response(
+pub(crate) fn response(
     request: &ApprovalRequest,
     answers: Option<&[Vec<String>]>,
 ) -> io::Result<Value> {
     if request.reply != Reply::AcpForm {
-        return Err(io::Error::other("This is not an Antigravity question"));
+        return Err(io::Error::other("This is not an agent's question"));
     }
     let Some(answers) = answers else {
         return Ok(json!({ "action": "cancel" }));
     };
     if request.questions.len() != answers.len() {
         return Err(io::Error::other(
-            "Answer every Antigravity question before submitting",
+            "Answer every question before submitting",
         ));
     }
     let mut content = Map::new();
@@ -98,7 +99,7 @@ pub(super) fn response(
                     .any(|value| !question.options.iter().any(|option| &option.label == value)))
         {
             return Err(io::Error::other(
-                "Choose a valid answer for each Antigravity question",
+                "Choose a valid answer for each question",
             ));
         }
         let value = if question.multiple {

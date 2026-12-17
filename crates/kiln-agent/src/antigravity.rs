@@ -1,10 +1,8 @@
 //! Google's Antigravity CLI, using its local Agent Client Protocol server.
 
-mod forms;
-
-use crate::acp::{self, description};
+use crate::acp::{self, description, forms, request, result};
 use crate::process::{self, PipeWriter, Process};
-use crate::{AgentEvent, ApprovalRequest, Reply};
+use crate::{AgentEvent, ApprovalRequest};
 use kiln_core::policy::{Decision, PermissionMode, Policy};
 use kiln_core::{Agent, Attachment, ModelChoice};
 use serde_json::{json, Value};
@@ -74,24 +72,7 @@ impl Client {
     }
 
     pub(crate) fn respond(&self, request: &ApprovalRequest, allow: bool) -> io::Result<()> {
-        let Reply::AcpPermission {
-            allow_once,
-            reject_once,
-        } = &request.reply
-        else {
-            return Err(io::Error::other(
-                "This is not an Antigravity permission request",
-            ));
-        };
-        let outcome = match if allow {
-            Some(allow_once)
-        } else {
-            reject_once.as_ref()
-        } {
-            Some(option) => json!({ "outcome": "selected", "optionId": option }),
-            None => json!({ "outcome": "cancelled" }),
-        };
-        self.send(result(&request.id.0, json!({ "outcome": outcome })))
+        self.send(acp::permission_reply(request, allow)?)
     }
 
     pub(crate) fn answer(
@@ -309,14 +290,6 @@ fn run_command(
     Ok((process, client, events))
 }
 
-fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
-}
-
-fn result(id: &Value, value: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": value })
-}
-
 fn drive(
     wire: &Client,
     output: impl BufRead,
@@ -406,7 +379,7 @@ fn drive(
                     }
                 }
                 "session/request_permission" if message.get("id").is_some() => {
-                    if let Some(request) = permission(&message, &session, &tools, turn) {
+                    if let Some(request) = acp::permission(&message, &session, &tools, &turn.dir) {
                         if request.needs.iter().any(|&cap| turn.policy.decide(cap) == Decision::Deny) {
                             wire.respond(&request, false)?;
                         } else {
@@ -417,7 +390,7 @@ fn drive(
                     }
                 }
                 "elicitation/create" if message.get("id").is_some() => {
-                    if let Some(request) = forms::request(&message, &session) {
+                    if let Some(request) = forms::request(&message, &session, "Antigravity") {
                         emit(AgentEvent::ApprovalRequested(request))?;
                     } else {
                         wire.send(result(&message["id"], json!({ "action": "decline" })))?;
@@ -646,36 +619,6 @@ fn publish_models(
         }
     }
     Ok(())
-}
-
-fn permission(
-    message: &Value,
-    session: &str,
-    tools: &HashMap<String, Value>,
-    turn: &Turn,
-) -> Option<ApprovalRequest> {
-    let params = &message["params"];
-    if session.is_empty() || params["sessionId"] != session {
-        return None;
-    }
-    let call = acp::permission_call(&params["toolCall"], tools)?;
-    let find = |kind: &str| {
-        params["options"]
-            .as_array()?
-            .iter()
-            .find(|option| option["kind"] == kind)?["optionId"]
-            .as_str()
-            .map(str::to_owned)
-    };
-    let allow_once = find("allow_once")?;
-    let reject_once = find("reject_once");
-    // A provider can offer standing rules, but Kiln only selects a one-time outcome.
-    let mut request = acp::approval_request(&message["id"], &call, &turn.dir);
-    request.reply = Reply::AcpPermission {
-        allow_once,
-        reject_once,
-    };
-    Some(request)
 }
 
 #[cfg(all(test, unix))]

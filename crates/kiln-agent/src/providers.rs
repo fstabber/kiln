@@ -19,19 +19,21 @@ pub struct Installed {
 }
 
 /// The program Kiln runs for `agent`.
-pub fn program(agent: Agent) -> &'static str {
+pub fn program(agent: Agent) -> std::borrow::Cow<'static, str> {
     match agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-        Agent::OpenCode => "opencode",
-        Agent::Antigravity => "agy",
+        Agent::Claude => "claude".into(),
+        Agent::Codex => "codex".into(),
+        Agent::OpenCode => "opencode".into(),
+        Agent::Antigravity => "agy".into(),
+        Agent::Acp(id) => kiln_core::acp::get(id).map(|agent| agent.program.trim().to_owned()).unwrap_or_default().into(),
     }
 }
 
 /// Look for `agent`'s tool the way a turn would start it, and ask its version.
+/// Configured ACP agents are checked by [`crate::acp_agent::check`] instead.
 /// Runs a process; call off the main thread.
 pub fn detect(agent: Agent) -> Option<Installed> {
-    let path = crate::process::find(program(agent))?;
+    let path = crate::process::find(program(agent).as_ref())?;
     if agent == Agent::Antigravity {
         let help = output(agent, &path, &["acp", "--help"], true)?;
         if !help.contains("--disable-telemetry") || !help.contains("--sandbox") {

@@ -78,7 +78,7 @@ impl Workspace {
         thread.status = Status::Running;
         thread.touch(now());
         let prompt = match thread.agent {
-            Agent::Claude | Agent::OpenCode | Agent::Antigravity => Prompt { body: typed, attachments: vec![], quotes: vec![] },
+            Agent::Claude | Agent::OpenCode | Agent::Antigravity | Agent::Acp(_) => Prompt { body: typed, attachments: vec![], quotes: vec![] },
             Agent::Codex => Prompt::default(),
         };
         self.launch(id, dir.map(|dir| (dir, prompt)), Run::Goal(command), cx);

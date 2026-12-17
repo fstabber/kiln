@@ -1,5 +1,7 @@
+use crate::acp::AcpId;
 use crate::policy::PermissionMode;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Which provider runs a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -9,10 +11,15 @@ pub enum Agent {
     Codex,
     OpenCode,
     Antigravity,
+    /// An Agent Client Protocol agent the user configured on this computer.
+    Acp(AcpId),
 }
 
 const ANTIGRAVITY_DEFAULT_MODEL: &str = "antigravity-default";
 const CODEX_DEFAULT_MODEL: &str = "gpt-6.3-astra";
+
+/// The model id that leaves a configured ACP agent's model as it starts.
+const ACP_DEFAULT_MODEL: &str = "acp-default";
 
 /// The model id that leaves OpenCode's model as the user configured it.
 pub const OPENCODE_DEFAULT_MODEL: &str = "opencode-default";
@@ -31,6 +38,8 @@ const CODEX_MODELS: &[Model] = &[
 ];
 
 impl Agent {
+    /// The providers built into Kiln. Configured ACP agents come from
+    /// [`crate::acp::enabled`].
     pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity];
 
     /// Providers whose subscription limits Kiln reads from local CLI sessions.
@@ -45,16 +54,36 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
             Agent::Antigravity => "antigravity",
+            Agent::Acp(_) => "acp",
         }
     }
 
-    pub fn name(self) -> &'static str {
+    /// The providers a new thread can use: the built-in ones, then each
+    /// configured ACP agent that is enabled.
+    pub fn available() -> Vec<Self> {
+        Self::ALL.into_iter().chain(crate::acp::enabled()).collect()
+    }
+
+    pub fn name(self) -> Cow<'static, str> {
         match self {
-            Agent::Claude => "Claude Code",
-            Agent::Codex => "Codex",
-            Agent::OpenCode => "OpenCode",
-            Agent::Antigravity => "Antigravity",
+            Agent::Claude => "Claude Code".into(),
+            Agent::Codex => "Codex".into(),
+            Agent::OpenCode => "OpenCode".into(),
+            Agent::Antigravity => "Antigravity".into(),
+            Agent::Acp(id) => crate::acp::get(id).map_or("Removed ACP agent".into(), |agent| agent.name.into()),
         }
+    }
+
+    /// The provider lists its models only once a session starts, and a thread
+    /// may keep a model id Kiln has not seen.
+    pub fn runtime_models(self) -> bool {
+        matches!(self, Agent::OpenCode | Agent::Antigravity | Agent::Acp(_))
+    }
+
+    /// The default model id means "whatever the agent picks", so the picker
+    /// shows the model the agent reported instead.
+    pub fn follows_agent_model(self) -> bool {
+        matches!(self, Agent::Antigravity | Agent::Acp(_))
     }
 
     /// The provider can start a new session from a copy of an existing one.
@@ -63,12 +92,29 @@ impl Agent {
         matches!(self, Agent::Claude | Agent::Codex)
     }
 
+    /// Kiln's `/goal` reaches the provider. ACP agents keep their own goals,
+    /// if they have any, behind their own commands.
+    pub fn supports_goals(self) -> bool {
+        !matches!(self, Agent::Antigravity | Agent::Acp(_))
+    }
+
+    /// Kiln can ask the provider to compact its context. ACP has no request
+    /// for it; an agent may still offer its own command.
+    pub fn compacts(self) -> bool {
+        !matches!(self, Agent::Acp(_))
+    }
+
     pub fn supports_steering(self) -> bool {
-        self != Self::Antigravity
+        !matches!(self, Agent::Antigravity | Agent::Acp(_))
     }
 
     pub fn permission_modes(self) -> &'static [PermissionMode] {
-        &[PermissionMode::Manual, PermissionMode::Auto, PermissionMode::FullAccess]
+        match self {
+            // Kiln only answers what an ACP agent asks, so it has no automatic
+            // judgement to offer: it shows each request, or allows them all.
+            Agent::Acp(_) => &[PermissionMode::Manual, PermissionMode::FullAccess],
+            _ => &[PermissionMode::Manual, PermissionMode::Auto, PermissionMode::FullAccess],
+        }
     }
 
     /// Model choices shown in the composer. The list is available offline.
@@ -84,6 +130,7 @@ impl Agent {
             Agent::Codex => CODEX_MODELS,
             Agent::Antigravity => &[Model { id: ANTIGRAVITY_DEFAULT_MODEL, name: "Antigravity", alias: ANTIGRAVITY_DEFAULT_MODEL }],
             Agent::OpenCode => &[Model { id: OPENCODE_DEFAULT_MODEL, name: "OpenCode default", alias: OPENCODE_DEFAULT_MODEL }],
+            Agent::Acp(_) => &[Model { id: ACP_DEFAULT_MODEL, name: "Agent default", alias: ACP_DEFAULT_MODEL }],
         }
     }
 
@@ -94,13 +141,14 @@ impl Agent {
             Agent::Codex => CODEX_DEFAULT_MODEL,
             Agent::OpenCode => OPENCODE_DEFAULT_MODEL,
             Agent::Antigravity => ANTIGRAVITY_DEFAULT_MODEL,
+            Agent::Acp(_) => ACP_DEFAULT_MODEL,
         }
     }
 
     /// Reasoning levels offered for this model, lowest first.
     pub fn efforts(self, model: &str) -> &'static [Effort] {
         match (self, model) {
-            (Agent::Antigravity, _) => &[],
+            (Agent::Antigravity | Agent::Acp(_), _) => &[],
             // OpenCode exposes the model's variants, which stop at extra high.
             (Agent::OpenCode, _) => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
             _ => &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh, Effort::Max],

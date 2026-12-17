@@ -185,6 +185,8 @@ pub struct Settings {
     pub window: Option<WindowFrame>,
     /// Ask GitHub Releases for a newer Kiln now and then. Release builds only.
     pub check_for_updates: bool,
+    /// Local Agent Client Protocol agents, in the order they were added.
+    pub acp_agents: Vec<crate::acp::AcpAgent>,
 }
 
 /// A model of a particular agent.
@@ -239,6 +241,7 @@ impl Default for Settings {
             debug_logs: None,
             window: None,
             check_for_updates: true,
+            acp_agents: Vec::new(),
         }
     }
 }

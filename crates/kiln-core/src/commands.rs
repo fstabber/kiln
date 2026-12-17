@@ -88,7 +88,7 @@ pub struct Suggestion {
 pub fn skill_reference(agent: Agent, skill: &str) -> String {
     match agent {
         Agent::Codex => format!("${skill} "),
-        Agent::Claude | Agent::OpenCode | Agent::Antigravity => format!("/{skill} "),
+        Agent::Claude | Agent::OpenCode | Agent::Antigravity | Agent::Acp(_) => format!("/{skill} "),
     }
 }
 
@@ -99,7 +99,7 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
     let typed = typed.trim_start();
     let Some(query) = typed.strip_prefix('/') else { return vec![] };
     if query.contains(char::is_whitespace) {
-        if agent == Agent::Antigravity {
+        if !agent.supports_goals() {
             return vec![];
         }
         return goal::suggestions(typed).into_iter()
@@ -115,7 +115,7 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
             .collect();
     }
     let kiln = KILN.iter()
-        .filter(|&&(_, kind, _)| kind != Kind::Goal || agent != Agent::Antigravity)
+        .filter(|&&(_, kind, _)| (kind != Kind::Goal || agent.supports_goals()) && (kind != Kind::Compact || agent.compacts()))
         .map(|&(name, kind, about)| Suggestion {
         kind,
         text: if matches!(name, "goal" | "side" | "btw") { format!("/{name} ") } else { format!("/{name}") },
@@ -129,7 +129,9 @@ pub fn slash(typed: &str, agent: Agent, provider: &[ProviderCommand], skills: bo
     });
     let provider = provider.iter()
         .filter(|command| (skills || !command.skill) && !KILN.iter().any(|(name, kind, _)| {
-            *name == command.name && (*kind != Kind::Goal || agent != Agent::Antigravity)
+            *name == command.name
+                && (*kind != Kind::Goal || agent.supports_goals())
+                && (*kind != Kind::Compact || agent.compacts())
         }))
         .map(|command| Suggestion {
             kind: if command.skill { Kind::Skill } else { Kind::Command },

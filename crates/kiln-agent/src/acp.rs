@@ -1,10 +1,64 @@
 //! Shared Agent Client Protocol messages and event translation.
 
+pub(crate) mod forms;
+
 use crate::{project, AgentEvent, ApprovalId, ApprovalRequest, Reply};
 use kiln_core::policy::{Capability, Place};
 use kiln_core::{Attachment, AttachmentContent, ContextUsage};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io;
 use std::path::Path;
+
+pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+pub(crate) fn result(id: &Value, value: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": value })
+}
+
+/// The reply to a permission request: the one-time option the user chose,
+/// or cancelled when no option says no.
+pub(crate) fn permission_reply(request: &ApprovalRequest, allow: bool) -> io::Result<Value> {
+    let Reply::AcpPermission { allow_once, reject_once } = &request.reply else {
+        return Err(io::Error::other("This is not an ACP permission request"));
+    };
+    let outcome = match if allow { Some(allow_once) } else { reject_once.as_ref() } {
+        Some(option) => json!({ "outcome": "selected", "optionId": option }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    Ok(result(&request.id.0, json!({ "outcome": outcome })))
+}
+
+/// A `session/request_permission` for `session` as a request Kiln can show.
+/// `None` when it names another session or offers no one-time allow.
+pub(crate) fn permission(
+    message: &Value,
+    session: &str,
+    tools: &HashMap<String, Value>,
+    dir: &Path,
+) -> Option<ApprovalRequest> {
+    let params = &message["params"];
+    if session.is_empty() || params["sessionId"] != session {
+        return None;
+    }
+    let call = permission_call(&params["toolCall"], tools)?;
+    let find = |kind: &str| {
+        params["options"]
+            .as_array()?
+            .iter()
+            .find(|option| option["kind"] == kind)?["optionId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let allow_once = find("allow_once")?;
+    let reject_once = find("reject_once");
+    // A provider can offer standing rules, but Kiln only selects a one-time outcome.
+    let mut request = approval_request(&message["id"], &call, dir);
+    request.reply = Reply::AcpPermission { allow_once, reject_once };
+    Some(request)
+}
 
 pub(crate) fn initialize(id: u64) -> Value {
     json!({
@@ -118,10 +172,7 @@ pub(crate) fn update_event(update: &Value) -> Option<AgentEvent> {
 }
 
 /// Merge a permission request's fields with the tool call already reported.
-pub(crate) fn permission_call(
-    update: &Value,
-    tools: &std::collections::HashMap<String, Value>,
-) -> Option<Value> {
+pub(crate) fn permission_call(update: &Value, tools: &HashMap<String, Value>) -> Option<Value> {
     let id = update["toolCallId"].as_str()?;
     let known = tools.get(id);
     let field = |name: &str| {

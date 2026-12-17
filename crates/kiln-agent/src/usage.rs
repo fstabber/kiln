@@ -33,13 +33,13 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
             json!({ "id": CODEX_REQUEST, "method": "account/rateLimits/read" }),
         ]),
         Agent::Antigravity => (antigravity_command(), vec![]),
-        Agent::OpenCode => return Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
+        Agent::OpenCode | Agent::Acp(_) => return Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
     };
     let is_answer = |message: &Value| match agent {
         Agent::Claude => message["type"] == "control_response" && message["response"]["request_id"] == CLAUDE_REQUEST,
         Agent::Codex => message["id"] == CODEX_REQUEST,
         Agent::Antigravity => message["command"]["name"] == "usage" || message["status"].is_string(),
-        Agent::OpenCode => false,
+        Agent::OpenCode | Agent::Acp(_) => false,
     };
     let answer = ask(cmd, &requests, is_answer).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => format!("{} is not installed.", agent.name()),
@@ -50,7 +50,7 @@ pub fn read(agent: Agent) -> Result<SubscriptionUsage, String> {
         Agent::Claude => claude_usage(&answer),
         Agent::Codex => codex_usage(&answer),
         Agent::Antigravity => antigravity_usage(&answer),
-        Agent::OpenCode => Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
+        Agent::OpenCode | Agent::Acp(_) => Err(format!("{} does not report subscription limits to Kiln.", agent.name())),
     }
 }
 

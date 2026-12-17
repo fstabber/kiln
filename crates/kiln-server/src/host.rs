@@ -493,6 +493,9 @@ impl Host {
             let project = inner.store.projects.iter().find(|p| p.dir == dir)?;
             Some((project.name.clone(), inner.store.settings.branch_prefix.resolve(None)))
         }).ok_or_else(|| Refusal::NotFound(format!("The server has no project at {}.", request.project)))?;
+        if let Agent::Acp(_) = request.agent {
+            return Err(Refusal::Invalid(LOCAL_ACP.into()));
+        }
         if let Some(mode) = request.permission_mode {
             if !request.agent.permission_modes().contains(&mode) {
                 return Err(Refusal::Invalid(format!("{} does not offer that permission mode.", request.agent.name())));
@@ -550,7 +553,7 @@ impl Host {
     pub fn send(self: &Arc<Self>, id: u64, request: remote::SendMessage) -> Result<Sent> {
         if let Some(command) = goal::parse_command(&request.text).filter(|_| request.attachments.is_empty()) {
             let manages_goal = self.with(|inner| {
-                Ok(inner.store.thread(id).ok_or_else(|| gone(id))?.agent != Agent::Antigravity)
+                Ok(inner.store.thread(id).ok_or_else(|| gone(id))?.agent.supports_goals())
             })?;
             if manages_goal {
                 self.goal_command(id, command)?;
@@ -1462,8 +1465,12 @@ fn run_agent(
             browser_socket: None, secrets: None, dir, prompt, attachments, resume, model, effort,
             permission_mode, policy, compact: false, goal,
         }),
+        Agent::Acp(_) => Err(std::io::Error::other(LOCAL_ACP)),
     }
 }
+
+/// Configured ACP agents belong to the computer that configured them.
+const LOCAL_ACP: &str = "Local ACP agents run only on the computer where they are configured.";
 
 /// The reply written so far, without the line that names the thread.
 fn shown_text(text: &str) -> String {

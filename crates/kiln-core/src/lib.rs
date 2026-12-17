@@ -1,6 +1,7 @@
 //! Domain model for Kiln. No UI and no I/O: everything here is plain data
 //! so the privacy policy can be tested without a window.
 
+pub mod acp;
 pub mod checkout;
 pub mod commands;
 pub mod goal;

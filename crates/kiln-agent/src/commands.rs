@@ -39,7 +39,8 @@ pub fn discover(agent: Agent, dir: &Path) -> Result<Vec<ProviderCommand>, String
             ]);
             codex(cmd, dir)
         }
-        Agent::OpenCode | Agent::Antigravity => Ok(vec![]),
+        // ACP agents report their commands once a session starts.
+        Agent::OpenCode | Agent::Antigravity | Agent::Acp(_) => Ok(vec![]),
     }
 }
 

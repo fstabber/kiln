@@ -202,6 +202,15 @@ fn maker_name(key: &str) -> String {
     }
 }
 
+/// Why a provider cannot be picked.
+fn missing_label(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Acp(id) if kiln_core::acp::get(id).is_none() => "Removed",
+        Agent::Acp(_) => "Turned off",
+        _ => "Not installed",
+    }
+}
+
 fn discovers_models(agent: Agent) -> bool {
     matches!(agent, Agent::OpenCode | Agent::Antigravity)
 }
@@ -214,7 +223,19 @@ impl Workspace {
             Agent::Antigravity => self.antigravity_models.as_ref(),
             Agent::Claude => self.claude_models.as_ref(),
             Agent::Codex => self.codex_models.as_ref(),
+            // An ACP agent lists its models in a session; see `model_source`.
+            Agent::Acp(_) => None,
         }
+    }
+
+    /// The models an ACP agent listed in its most recent thread, so the picker
+    /// offers them before this thread's first turn. Kiln does not start a
+    /// session only to ask.
+    fn acp_models(&self, agent: Agent) -> Option<&Vec<ModelChoice>> {
+        self.store.threads()
+            .filter(|thread| thread.agent == agent && !thread.choices.is_empty())
+            .max_by_key(|thread| thread.updated_at)
+            .map(|thread| &thread.choices)
     }
 
     /// Read a dynamic provider's models for the picker, once.
@@ -264,6 +285,7 @@ impl Workspace {
                     });
                 }));
             }
+            Agent::Acp(_) => {}
             Agent::Codex => {
                 if self.codex_models_load.is_some() || matches!(self.codex_models, Some(Ok(_))) {
                     return;
@@ -328,6 +350,8 @@ impl Workspace {
         } else if let Some(Ok(models)) = self.discovered_models(agent) {
             // Claude Code and Codex list their own models; the built-in list is the fallback.
             Some(models)
+        } else if let Agent::Acp(_) = agent {
+            self.acp_models(agent)
         } else {
             None
         };
@@ -340,7 +364,7 @@ impl Workspace {
     fn model_catalog(&self, thread: Option<&Thread>, agent: Agent) -> Option<Rc<Catalog>> {
         let source = self.model_source(thread, agent)?;
         let mut hasher = DefaultHasher::new();
-        agent.label().hash(&mut hasher);
+        agent.hash(&mut hasher);
         source.hash(&mut hasher);
         let key = hasher.finish();
         let mut cache = self.model_catalog.borrow_mut();
@@ -514,7 +538,7 @@ impl Workspace {
             .flatten();
         let count = catalog.as_ref().map_or(0, |catalog| {
             match catalog.models.as_slice() {
-                [model] if agent == Agent::Antigravity && model.id == agent.default_model() => 0,
+                [model] if agent.follows_agent_model() && model.id == agent.default_model() => 0,
                 models => models.len(),
             }
         });
@@ -528,11 +552,11 @@ impl Workspace {
 
         let rail = div().flex().flex_col().gap_0p5().w(px(RAIL_WIDTH)).flex_shrink_0().p_1()
             .border_r_1().border_color(theme.border)
-            .children(Agent::ALL.map(|provider| {
+            .children(Agent::available().into_iter().chain(Some(agent).filter(|agent| matches!(agent, Agent::Acp(_)) && !Agent::available().contains(agent))).map(|provider| {
                 let missing = self.provider_missing(provider);
                 let unavailable = for_thread && thread.is_some_and(|thread| thread.status == Status::Running && provider != thread.agent);
                 let count = if missing {
-                    "Not installed".to_owned()
+                    missing_label(provider).to_owned()
                 } else if let Some(thread) = thread.filter(|thread| provider == thread.agent && !thread.choices.is_empty()) {
                     thread.choices.len().to_string()
                 } else if discovers_models(provider) {
@@ -563,7 +587,7 @@ impl Workspace {
 
         let notice = |text: String, color| div().px_3().py_2().text_xs().text_color(color).child(text);
         let list: AnyElement = if missing {
-            notice(format!("{} is not installed, so its models can't be chosen.", agent.name()), theme.muted).into_any_element()
+            notice(format!("{} is {}, so its models can't be chosen.", agent.name(), missing_label(agent).to_lowercase()), theme.muted).into_any_element()
         } else if loading {
             notice("Loading models…".into(), theme.muted).into_any_element()
         } else if let Some(error) = error {
@@ -593,7 +617,7 @@ impl Workspace {
         let hint_id = catalog.as_ref().zip(highlight).and_then(|(catalog, row)| match rows.get(row) {
             Some(Row::Model(index)) => {
                 let id = &catalog.models[*index].id;
-                (agent != Agent::Antigravity || id != agent.default_model()).then(|| id.clone())
+                (!agent.follows_agent_model() || id != agent.default_model()).then(|| id.clone())
             }
             _ => None,
         });

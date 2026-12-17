@@ -592,7 +592,7 @@ fn model_switch(summary: &str) -> Option<(Agent, &str, Agent, &str)> {
     let (from, to) = summary.strip_prefix("Switched from ")?.split_once(" to ")?;
     let (from_agent, from_model) = from.split_once(" · ")?;
     let (to_agent, to_model) = to.split_once(" · ")?;
-    let find = |name| Agent::ALL.into_iter().find(|agent| agent.name() == name);
+    let find = |name| Agent::available().into_iter().find(|agent| agent.name() == name);
     Some((find(from_agent)?, from_model, find(to_agent)?, to_model))
 }
 

@@ -127,7 +127,7 @@ impl Store {
             if let Some(m) = t.agent.models().iter().find(|m| t.model.as_deref() == Some(m.alias)) {
                 t.model = Some(m.id.to_string());
             }
-            if t.agent == Agent::Antigravity {
+            if t.agent.follows_agent_model() {
                 let default = t.agent.default_model();
                 t.choices.retain(|choice| choice.id != default);
             }
@@ -180,7 +180,7 @@ impl Store {
         let id = self.next_id;
         let mut thread = Thread::new(id, agent, now);
         let runtime_choice = self.last_agent == Some(agent)
-            && matches!(agent, Agent::OpenCode | Agent::Antigravity);
+            && agent.runtime_models();
         thread.model = self
             .last_model
             .as_ref()
@@ -408,7 +408,7 @@ impl Store {
         let known = agent.models().iter().any(|choice| choice.id == model)
             || choices.iter().any(|choice| choice.id == model)
             // ACP providers advertise their models at runtime; the picker only offers known ids.
-            || (matches!(agent, Agent::OpenCode | Agent::Antigravity) && !model.is_empty());
+            || (agent.runtime_models() && !model.is_empty());
         if !known {
             return None;
         }
