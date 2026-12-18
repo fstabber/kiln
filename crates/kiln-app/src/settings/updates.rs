@@ -62,7 +62,7 @@ impl Workspace {
         };
         let version = setting_row(
             Some(row_icon(theme, Icon::Package)),
-            match release::channel() {
+            match release::badge() {
                 Some(channel) => format!("Kiln {} · {channel}", release::current()),
                 None => format!("Kiln {}", release::current()),
             },

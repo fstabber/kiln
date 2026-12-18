@@ -74,7 +74,8 @@ follows your own Nixpkgs, the cache needs a build for that revision.
 newer one. Copies installed from the DMG, the Windows installer, or the AppImage
 update in the app: choose **Update**, then **Restart**. Kiln installs nothing
 until you ask. Other copies say when a release is out and link to it, and
-copies built from source or with Nix never check.
+copies built from source or with Nix never check. Those copies show a **Dev**
+badge in place of the stage, so they are easy to tell from a release.
 
 While **Check for updates automatically** is on, Kiln asks GitHub for the list
 of releases shortly after launch and then twice a day. The request carries no
