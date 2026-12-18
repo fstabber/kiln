@@ -1,5 +1,13 @@
+#[cfg(not(target_os = "linux"))]
 use crate::theme::Theme;
-use gpui::{canvas, prelude::*, Rgba, Window};
+use gpui::Window;
+#[cfg(not(target_os = "linux"))]
+use gpui::{canvas, prelude::*, Rgba};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{close, close_thread, create, panel, restore, url};
 
 #[cfg(target_os = "macos")]
 fn native_view(window: &Window) -> Option<*mut std::ffi::c_void> {
@@ -24,6 +32,7 @@ pub fn hide(window: &Window) {
 }
 
 /// Colors the native browser chrome takes from the Kiln palette, as `0xRRGGBBAA`.
+#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct NativeTheme {
@@ -35,6 +44,7 @@ struct NativeTheme {
     accent: u32,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl From<&Theme> for NativeTheme {
     fn from(theme: &Theme) -> Self {
         let pack = |c: Rgba| {
@@ -53,6 +63,7 @@ impl From<&Theme> for NativeTheme {
 }
 
 /// The page area of browser tab `tab`.
+#[cfg(not(target_os = "linux"))]
 pub fn panel(tab: u64, theme: &Theme) -> impl IntoElement {
     let theme = NativeTheme::from(theme);
     canvas(
@@ -92,6 +103,7 @@ pub fn panel(tab: u64, theme: &Theme) -> impl IntoElement {
 }
 
 /// Open a new browser tab in `thread` and return its id.
+#[cfg(not(target_os = "linux"))]
 pub fn create(thread: u64) -> u64 {
     #[cfg(target_os = "macos")]
     {
@@ -108,6 +120,7 @@ pub fn create(thread: u64) -> u64 {
 }
 
 /// Reopen a saved address in a fresh native tab.
+#[cfg(not(target_os = "linux"))]
 pub fn restore(thread: u64, url: &str) -> u64 {
     let tab = create(thread);
     #[cfg(target_os = "macos")]
@@ -120,6 +133,7 @@ pub fn restore(thread: u64, url: &str) -> u64 {
     tab
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn url(tab: u64) -> String {
     #[cfg(target_os = "macos")]
     {
@@ -135,6 +149,7 @@ pub fn url(tab: u64) -> String {
 }
 
 /// Discard a browser tab and its browsing data.
+#[cfg(not(target_os = "linux"))]
 pub fn close(tab: u64) {
     #[cfg(target_os = "macos")]
     {
@@ -148,6 +163,7 @@ pub fn close(tab: u64) {
 }
 
 /// Discard every browser tab of a deleted thread.
+#[cfg(not(target_os = "linux"))]
 pub fn close_thread(thread: u64) {
     #[cfg(target_os = "macos")]
     {
@@ -163,6 +179,8 @@ pub fn close_thread(thread: u64) {
 /// What the native browser reports to the tab strip.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Event {
+    #[cfg(target_os = "linux")]
+    Command(linux::Request),
     /// A tab's page title, or its host while the page has none.
     Title { tab: u64, title: String },
     /// The agent sent a command to this tab, which may be new.
@@ -197,7 +215,7 @@ extern "C" fn kiln_browser_event(kind: u32, thread: u64, tab: u64, text: *const 
     let _ = channel().0.try_send(event);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod bridge;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use bridge::Bridge;

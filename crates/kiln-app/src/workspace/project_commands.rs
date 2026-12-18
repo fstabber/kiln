@@ -348,7 +348,7 @@ impl Workspace {
             .command
             .preview_url
             .as_deref()
-            .filter(|_| cfg!(target_os = "macos"))
+            .filter(|_| cfg!(any(target_os = "macos", target_os = "linux")))
         {
             let tab = crate::browser::restore(id, url);
             self.open_tab(

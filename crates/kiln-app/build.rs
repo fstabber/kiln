@@ -11,7 +11,16 @@ fn main() {
         embed_windows_resources();
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        println!("cargo:rerun-if-changed=src/browser/automation.js");
+        let script = include_str!("src/browser/automation.js");
+        std::fs::write(
+            out.join("kiln-automation.h"),
+            format!(r#"static NSString *const AUTOMATION = @R"JS({script})JS";"#),
+        )
+        .expect("write browser automation header");
         cc::Build::new()
+            .include(out)
             .file("src/visualization/macos.m")
             .file("src/media/video.m")
             .file("src/browser/macos.m")

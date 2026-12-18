@@ -102,7 +102,7 @@ enum Run {
 
 /// A turn in progress.
 pub(crate) struct RunningTurn {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     _browser: Option<crate::browser::Bridge>,
     process: Process,
     started: Instant,
@@ -844,9 +844,9 @@ impl Workspace {
             })
             .detach();
             let events = crate::browser::events();
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 while let Ok(event) = events.recv().await {
-                    if this.update(cx, |this, cx| this.apply_browser_event(event, cx)).is_err() {
+                    if this.update_in(cx, |this, window, cx| this.apply_browser_event(event, window, cx)).is_err() {
                         break;
                     }
                 }
@@ -1874,11 +1874,11 @@ impl Workspace {
         let model = thread.model();
         let effort = thread.effort().id().to_string();
         let options = thread.chosen_options();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let browser = crate::browser::Bridge::start(id).ok();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let browser_socket = browser.as_ref().map(crate::browser::Bridge::path);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let browser_socket = None;
         let started = match agent {
             Agent::Claude => claude::run(claude::Turn {
@@ -1923,7 +1923,7 @@ impl Workspace {
             }
         };
         self.turns.insert(id, RunningTurn {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             _browser: browser,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: compact, retitle, produced: false,

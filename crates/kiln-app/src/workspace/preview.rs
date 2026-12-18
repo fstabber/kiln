@@ -446,7 +446,7 @@ impl Workspace {
             .map_err(|e| e.to_string())?;
         let asked = events.recv_blocking().map_err(|e| e.to_string())?;
         self.turns.insert(id, RunningTurn {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             _browser: None,
             process, client, started: Instant::now(), approvals: Vec::new(), answers: None, move_request: None,
             stream: Stream::default(), compacting: false, retitle: false, produced: false,

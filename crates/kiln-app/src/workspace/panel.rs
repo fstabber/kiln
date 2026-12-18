@@ -210,6 +210,8 @@ impl Workspace {
             return;
         }
         let mut side_chat = None;
+        #[cfg(target_os = "linux")]
+        let return_focus = panel.active == Some(index) && matches!(panel.tabs[index], Tab::Browser { .. });
         let closed = match panel.tabs.remove(index) {
             Tab::Changes => SavedTab::Changes,
             Tab::Diff(path) => SavedTab::Diff(path),
@@ -236,6 +238,10 @@ impl Workspace {
         };
         if panel.tabs.is_empty() {
             window.focus(&self.panel_focus, cx);
+        }
+        #[cfg(target_os = "linux")]
+        if return_focus {
+            window.focus(&self.input.focus_handle(cx), cx);
         }
         if let Some(side) = side_chat {
             // A side chat that never got a message is not worth keeping.
@@ -290,8 +296,13 @@ impl Workspace {
         self.open_tab(id, tab, cx);
     }
 
-    pub(super) fn apply_browser_event(&mut self, event: crate::browser::Event, cx: &mut Context<Self>) {
+    pub(super) fn apply_browser_event(&mut self, event: crate::browser::Event, _window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            #[cfg(target_os = "linux")]
+            crate::browser::Event::Command(request) => {
+                request.route(self.theme, self.input.focus_handle(cx), _window, cx);
+                return;
+            }
             crate::browser::Event::Title { tab, title } => {
                 let title: SharedString = if title.is_empty() { "New tab".into() } else { title.into() };
                 for panel in self.panels.values_mut() {
@@ -335,6 +346,11 @@ impl Workspace {
             Some(Tab::Diff(path)) => self.changes_panel(Some(path), window, cx).into_any_element(),
             Some(Tab::SideChat(side)) => self.side_pane(*side, window, cx),
             Some(Tab::Browser { id: tab, .. }) => {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::browser::panel(*tab, &theme, self.input.focus_handle(cx)).into_any_element()
+                }
+                #[cfg(not(target_os = "linux"))]
                 if cfg!(target_os = "macos") {
                     let show = self.settings_modal.is_none() && self.palette.is_none()
                         && !self.project_command_modal_open() && self.image_lightbox.is_none() && self.menu.is_none() && self.resizing.is_none();
@@ -342,7 +358,7 @@ impl Workspace {
                         .into_any_element()
                 } else {
                     div().p_4().text_sm().text_color(theme.muted)
-                        .child("The browser is currently available on macOS.").into_any_element()
+                        .child("The browser is currently available on macOS and Linux.").into_any_element()
                 }
             }
         };

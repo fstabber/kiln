@@ -79,6 +79,7 @@
             }
             // lib.optionalAttrs stdenv.hostPlatform.isLinux {
               nativeBuildInputs = [ pkgs.pkg-config ];
+              KILN_CHROMIUM = lib.getExe pkgs.chromium;
 
               buildInputs = runtimeLibs ++ [
                 pkgs.fontconfig

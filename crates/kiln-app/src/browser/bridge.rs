@@ -43,7 +43,11 @@ impl Bridge {
                     continue;
                 }
                 // The native side replies with one line of JSON.
-                let _ = writeln!(stream, "{}", execute(thread, &request));
+                #[cfg(target_os = "macos")]
+                let result = execute(thread, &request);
+                #[cfg(target_os = "linux")]
+                let result = super::linux::execute(thread, &request, &done, COMMAND_TIMEOUT);
+                let _ = writeln!(stream, "{result}");
             }
         });
         Ok(Self { directory, stop })
@@ -55,6 +59,7 @@ impl Drop for Bridge {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn execute(thread: u64, request: &str) -> String {
     use std::ffi::{c_char, c_void, CStr};
     unsafe extern "C" {

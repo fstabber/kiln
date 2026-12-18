@@ -13,6 +13,7 @@
   libxkbcommon,
   vulkan-loader,
   wayland,
+  chromium,
 }:
 
 let
@@ -149,6 +150,7 @@ craneLib.buildPackage (
   commonArgs
   // {
     inherit src version cargoArtifacts;
+    KILN_CHROMIUM = lib.optionalString stdenv.hostPlatform.isLinux (lib.getExe chromium);
     passthru = { inherit cargoArtifacts server; };
 
     postInstall =
