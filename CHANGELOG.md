@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.3](https://github.com/fstabber/kiln/compare/v0.2.2...v0.2.3) (2026-12-18)
+
+
+### Features
+
+* **app:** enable Linux browser tabs and agent control with cursors on Linux and macOS ([de3bc50](https://github.com/fstabber/kiln/commit/de3bc506a2846f7bf2017cbcde8411f97c785b9f))
+* **app:** run locally configured ACP agents ([0181a02](https://github.com/fstabber/kiln/commit/0181a025dc95d28190b5a9151190a57bd54df74e))
+* **app:** show a Dev badge for source and Nix builds ([b5221ac](https://github.com/fstabber/kiln/commit/b5221ac4d341415f323bf24b4da706eab2269919))
+* **app:** show agent options beside the model picker ([267cd91](https://github.com/fstabber/kiln/commit/267cd918da79839d606c20e10b9674d4c77b0c9d))
+
+
+### Performance
+
+* **app:** save only the threads that changed ([5372c00](https://github.com/fstabber/kiln/commit/5372c0042b7dd85c32ba96511ba759a1897038bd))
+
 ## [0.2.2](https://github.com/fstabber/kiln/compare/v0.2.1...v0.2.2) (2026-12-16)
 
 
